@@ -1,16 +1,82 @@
 # Slimeworld
 
-**[Play Slimeworld in your browser](https://slimeworld-fnr.pages.dev/)**
+**[Play in your browser](https://slimeworld-fnr.pages.dev/)** · [Watch 25 seconds of gameplay](preview/below-the-ridge.mp4) · [First trip and controls](#first-trip) · [Build from source](#rebuild)
 
-Slimeworld is a single-player wilderness game written in [Slime](https://github.com/robzilla1738/slime) 0.0.8. Follow the trail from a glacial lake to a mine in the mountains, dig a tunnel under your camp, or set off through the backcountry. The world grows as you travel.
+**One HTML file. 1.68 MB. About 525 KB with gzip.**
 
-**Play offline.** On GitHub, open [dist/index.html](dist/index.html) and select **Download raw file**. Open the downloaded file in a browser with hardware-accelerated WebGL 2. Click the landscape to look around and start audio. The file contains the entire game.
+Walk from a glacial lake into a mountain, listen for water in the dark, then dig your own way back to daylight. Slimeworld is a single-player wilderness game built with [Slime 0.0.8](https://github.com/robzilla1738/slime). That one file contains the code that grows the forest, moves the deer and synthesizes the sound of a pick striking rock.
 
-[Watch 25 seconds of gameplay](preview/below-the-ridge.mp4) · [Inside the mine](preview/spring.jpg) · [Beyond the valley](preview/ranges.jpg)
+![A stag and a doe on the lakeshore at sunrise, captured in Slimeworld](preview/hart.jpg)
 
-![Red deer at the landing, captured in Chrome](preview/hart.jpg)
+[Inside the mine](preview/spring.jpg) · [Beyond the valley](preview/ranges.jpg) · [Overlook without the HUD](preview/overlook.jpg) · [Sunset](preview/sunset.jpg) · [Moonlight](preview/moonlight.jpg)
 
-[Overlook without the HUD](preview/overlook.jpg) · [Sunset](preview/sunset.jpg) · [Moonlight](preview/moonlight.jpg)
+**Play offline.** Open [dist/index.html](dist/index.html) on GitHub and select **Download raw file**. Open the file in a browser with hardware-accelerated WebGL 2. Click the landscape to look around and start audio.
+
+## What fits in 525 KB?
+
+The most revealing number is **43 KB**. That’s the size of the compiled [botanical painter](botany.slime#L637-L656). At startup it paints conifers, aspen, branches, shrubs, grass and flowers onto eight 1,024 × 1,024 tiles. Arranged in a [4 × 2 texture atlas](web/host.mjs#L26-L36), those pixels occupy **32 MiB**, roughly **779 times** the size of the program that drew them.
+
+| Inside the game | Measured size or count |
+| --- | ---: |
+| [Complete offline game](dist/index.html) | 1,676,227 bytes |
+| Same file compressed with gzip | ≈ 525 KB |
+| Main WebAssembly module | 534,294 bytes |
+| Botany WebAssembly module | 43,087 bytes |
+| Slime source, including tests | 713,351 bytes |
+| Slime files and lines | 21 files · 19,514 lines |
+| GPU entry points written in Slime | 3 vertex · 4 fragment |
+| [Simulation tests](sandbox/src/lib.slime#L2442) | 22 |
+| External game engines | 0 |
+| Textures, models or audio clips fetched at runtime | 0 |
+
+The two WebAssembly modules are embedded in the HTML. The gzip figure is a download estimate. Running the game also takes memory for generated geometry, textures, sound and the world around you.
+
+<details>
+<summary>Reproduce the measurements</summary>
+
+Run these commands from the repository root. The Python snippet measures the modules directly inside the shipped HTML. Compression can vary slightly by gzip version.
+
+```sh
+wc -c < dist/index.html
+gzip -9nc dist/index.html | wc -c
+git ls-files -z '*.slime' | xargs -0 wc -lc
+python3 - <<'PYTHON'
+import base64, re
+from pathlib import Path
+
+html = Path("dist/index.html").read_text()
+for name, data in re.findall(r'<script id="([^"]+)" type="application/wasm">([^<]+)', html):
+    print(name, len(base64.b64decode(data)), "bytes")
+PYTHON
+```
+
+The atlas uses four bytes per pixel. Eight tiles × 1,024 × 1,024 × 4 gives 33,554,432 bytes before the GPU generates smaller copies for distant views.
+
+</details>
+
+## How Slime builds the world
+
+### Follow a deer from the CPU to the GPU
+
+The [CPU code](src/wildlife.slime#L1203) calculates when a hoof should stay planted and when it should lift. It also [grows the antlers](src/wildlife.slime#L1399) one curved tine at a time. On the GPU, [another Slime function](shaders/src/lib.slime#L1167) lays fine guard hairs over the undercoat. The fur follows the moving animal because each limb carries its own texture coordinates. Even the [reflection in the eye](shaders/src/lib.slime#L1144) has its own lighting calculation.
+
+The [build](build.sh) compiles the simulation to WebAssembly and translates Slime shaders to GLSL ES for WebGL 2. A [JavaScript adapter](web/host.mjs) connects them to the browser. The same toolchain handles the lake reflections, mountain shadows and the [eight jointed legs of a cave spider](src/wildlife.slime#L1757).
+
+### Walk for 5,680 years
+
+Start at the lake and head due east. The coordinates wrap after about **825 million kilometres**. At the [default walking speed](sandbox/src/lib.slime#L575) of 4.6 metres per second, that trip would take roughly 5,680 years on level ground without a single stop.
+
+The trick is keeping two sets of coordinates. [Integer region addresses](src/frontier.slime#L106) track which 384-metre patch of wilderness you’re in. The camera and pick work in local metres, so you can still aim at a narrow ledge far from home.
+
+### Hit a rock, then dig beneath it
+
+Break a boulder and the game [cuts the solid into Voronoi fragments](src/fracture.slime#L187). Each piece gets its own shape and [trajectory](src/fracture.slime#L526). Dig into the ground below and the change persists. A [shared calculation](sandbox/src/volume.slime#L141) tells the renderer, the pick and a flying spear where solid rock ends and air begins.
+
+You can dig two tunnels directly above one another and leave a thin floor between them. One of the [simulation tests](sandbox/src/lib.slime#L3184) does exactly that, checks that the rock stops a projectile, reloads the world, then breaks through and checks the same shot again.
+
+### Hear the mountain close around you
+
+Press **B**, then **3**, and walk down the timbered passage. Listen as [bird calls and shoreline sounds](src/sound.slime#L189) fade and [drips and stereo echoes](src/sound.slime#L788) take over. Strike the wall, then walk back outside and strike a boulder. The [audio mixer](src/sound.slime#L817) uses the rock overhead to change how the impact sounds. Slime synthesizes the whole soundscape, including footsteps, animal calls and a campfire that crackles on the side you placed it.
 
 ## First trip
 
