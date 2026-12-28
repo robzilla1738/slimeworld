@@ -1,0 +1,187 @@
+# Slimeworld
+
+Slimeworld is a single-player wilderness game written in [Slime](https://github.com/robzilla1738/slime) 0.0.8. Follow the trail from a glacial lake to a mine in the mountains, dig a tunnel under your camp, or set off through the backcountry. The world grows as you travel.
+
+**Play offline.** On GitHub, open [dist/index.html](dist/index.html) and select **Download raw file**. Open the downloaded file in a browser with hardware-accelerated WebGL 2. Click the landscape to look around and start audio. The file contains the entire game.
+
+[Watch 25 seconds of gameplay](preview/below-the-ridge.mp4) · [Inside the mine](preview/spring.jpg) · [Beyond the valley](preview/ranges.jpg)
+
+![Red deer at the landing, captured in Chrome](preview/hart.jpg)
+
+[Overlook without the HUD](preview/overlook.jpg) · [Sunset](preview/sunset.jpg) · [Moonlight](preview/moonlight.jpg)
+
+## First trip
+
+Press **B**, then **3** for Frostpine. Hold **W** for about seven seconds to walk straight down the [timbered passage](preview/adit.jpg) to the spring. Turn around to walk back out. You can also press **B**, then **7** to travel directly to the chamber.
+
+To cut your own way down, press **R** to return to the overlook. Press **G** for creative mode, select the pick with **1**, look down and hold **Z**. Look level and keep mining to [open a side tunnel](preview/excavation.jpg). Look up to break through the roof. Press **B** to see your work in amber. Press **F** and hold **Space** to fly back up a clear shaft, or use **R** to return to the surface. Press **G** again for survival play.
+
+![The spring in the mountain beneath Frostpine](preview/spring.jpg)
+
+To start building, walk up to a pine or aspen and hold the left mouse button on its trunk. One tree yields four logs. Press **E**, then **1** to turn one log into four boards. Close the backpack with **E**, press **3** and aim at the shoreline. Right-click to start a dock. Aim at the side of a board to extend it or the top to stack another piece.
+
+Press **F** and hold **Space** to rise above the treetops. Try **T** to change the light, **H** for an unobstructed view and **R** to return to the lake with your work intact.
+
+| Action | Desktop |
+| --- | --- |
+| Walk, sprint, jump or swim up | WASD, Shift, Space |
+| Look | Mouse or arrow keys |
+| Strike, harvest, dig or recover a piece | Hold left mouse or Z |
+| Guard with the pick in slot 1 | Hold right mouse or X |
+| Throw a spear | Hold V to aim, then release |
+| Eat a ration | J |
+| Place the selected material | Right mouse or X |
+| Select from the current belt or cycle through every piece | 1–7 or scroll |
+| Switch between building materials and camp equipment | Q |
+| Open or close the backpack | E |
+| Change backpack tab | Left and right arrows or click |
+| Make an item | 1–5 on a recipe tab, click a row or use up/down and Enter |
+| Make all available batches | Shift with a recipe shortcut or click All |
+| Open the local map and travel | B, then 1–9 or select a destination |
+| Enter or leave the mine on foot | Walk through the opening in Frostpine |
+| Open a placed crate | Aim at it and press E |
+| Toggle flight, rise, descend | F, Space, C |
+| Toggle unlimited building supplies and damage protection | G |
+| Change time, hide interface and tool, toggle audio | T, H, M |
+| Return to the overlook | R |
+| Pause or resume, open controls | Escape or P, / |
+
+On a touchscreen, use the left stick to walk, drag the view to look, and tap a material in the bottom row. Use **Mine** to strike or harvest. The right action changes from **Guard** to **Place** when you select a building piece. Hold **Spear** on the ground and release to throw. Tap the arrow on the belt to switch rows. The map, backpack and pause menu are at the top.
+
+## Travel and harvests
+
+The [map](preview/relief.jpg) shows terrain, forests and buildings in the current region. North is up. The gold pointer shows your position and heading. The first six destinations are biomes in the starting valley. Walk, fly or tunnel across a region boundary to continue into the next region.
+
+| Map key | Region | What to look for |
+| --- | --- | --- |
+| 1 | [Lakeshore](preview/overlook.jpg) | Starting pier, pine groves and granite along the water |
+| 2 | [Amberwood](preview/amberwood.jpg) | Golden aspens, falling leaves and extra resin |
+| 3 | [Frostpine](preview/frostpine.jpg) | Snowy ridges and iron-rich boulders |
+| 4 | [Sunsteppe](preview/sunsteppe.jpg) | Sandstone bluffs, agave and iron-rich boulders |
+| 5 | [Bloomfell](preview/bloomfell.jpg) | Flower meadows, drifting petals and extra fibre |
+| 6 | [Cedarfen](preview/cedarfen.jpg) | Marsh channels, fireflies after dark, extra fibre and resin |
+| 7 | [Deepvault](preview/spring.jpg) | The chamber below Frostpine, with a spring, crystal spires and cave spiders |
+| 8 | [The Veil](preview/veil.jpg) | A caldera lit by the aurora, with ash wolves near the lake |
+| 9 | [Backcountry](preview/ranges.jpg) | Return to the last backcountry region or scout another one from there |
+
+Trees yield logs and resin, boulders yield granite and iron ore, and digging yields earth and fibre. Rich deposits yield three units of their secondary material. Dismantling a piece you placed recovers that piece without bonus resources.
+
+Below ground, the [map](preview/cavemap.jpg) shows a horizontal slice at your height. Turquoise marks open passages at this depth. Blue-grey shows caves higher or lower. Amber marks [new openings you dug](preview/tunnelmap.jpg). The marker near the mine points out the exit. Use lanterns to mark a return route when exploring [deeper passages](preview/limestone.jpg).
+
+The pick follows the exposed surface in any direction. Buried rock yields granite and sometimes ore. A tunnel can pass above another without destroying its ceiling. The intervening rock blocks movement and spears until you break through.
+
+## Wildlife and combat
+
+You start with three rations. Sprinting and swimming increase hunger. Eat with **J** to stay fed and recover health. Red deer yield two rations and wild boar yield three. Watch for timber wolves in the wilderness, ash wolves in the Veil and spiders underground. A fall from height also costs health. At zero health you return to the lake with your gear, losing one ration if you have more than one.
+
+- Select the pick with **1**. Face an attacker and hold **right mouse** or **X** to [guard](preview/guard.jpg). A frontal block absorbs 68% of incoming damage. Raise the pick in the last 0.36 seconds before impact to parry, then strike while the attacker is stunned.
+- Hold **V** to draw a spear. Aim above distant targets to account for the drop. Releasing spends one board and one granite. Walk up to a lodged spear to recover the board before it disappears.
+- Release the attack button after a fight. Press again to start digging.
+
+## Set up camp
+
+1. Open **B** and choose **3**. Mine two boulders in Frostpine for six iron ore. Press **R** to return to the overlook.
+2. In the [backpack](preview/backpack.jpg), choose **Camp**. Make a campfire and a workbench. Crafting a placeable selects it. Close the backpack, look down and right-click to place the workbench.
+3. Use the second belt to select the campfire with **2** and place it nearby. Keep both stations within five metres.
+4. Choose **Craft** and use **All** on iron ingots. In **Gear**, make the tempered pick and builder kit. Both equip automatically. Check **Stock** for your supplies.
+
+| Tab | Recipe | Cost | Output or effect |
+| --- | --- | --- | --- |
+| Craft | Boards | 1 log | 4 boards |
+| Craft | Stone bricks | 2 granite | 2 bricks |
+| Craft | Lantern | 2 boards, 1 resin | Portable light to place |
+| Craft | Cord | 3 fibre | 2 cord |
+| Craft | Iron ingot | 2 ore, 1 log | Smelt at a campfire |
+| Camp | Campfire | 2 logs, 3 granite | Smelting and firelight |
+| Camp | Workbench | 4 boards, 1 log | Gear crafting |
+| Camp | Rail fence | 1 log, 2 boards | 3 sections that connect on level ground |
+| Camp | Timber crate | 4 boards, 1 cord | Storage for one material stack |
+| Camp | Flower box | 2 boards, 2 fibre | A planted flower box |
+| Gear | Tempered pick | 2 ingots, 1 log | 35% less time per break |
+| Gear | Trail boots | 2 cord, 2 resin | 25% faster on foot |
+| Gear | Builder kit | 1 ingot, 3 boards | Extend reach from 6.5 m to 10 m |
+| Gear | Glider | 3 cord, 4 boards | Hold jump while falling to glide |
+
+Open **Crate** in the backpack near a timber crate. Select one of your materials to put it inside. Use **One** or **All** to set how much to transfer. Select **Take** to withdraw it. Empty the crate before breaking it. Aim directly at one to choose between adjacent crates.
+
+With **G** active, placement and throwing cost no materials and survival damage is disabled. Recipes and automated stations still use supplies.
+
+## Automate a workshop
+
+Aim at a station and open **E → Mill**. Place crates within three metres of the station to supply materials and collect finished goods. Choose a job, use **Next** to select an output crate and start the job. A full output crate or missing input stalls the job without wasting ingredients.
+
+For a working cord supply, place a flower box and workbench near two empty crates. Set the flower box to produce fibre in the first crate. Set the workbench to make cord and direct its output to the second crate. The workbench takes fibre from the first crate as it becomes available.
+
+Flower boxes also produce resin. Workbenches can make boards, lanterns, fences and crates. Campfires can smelt ingots or fire bricks. Jobs keep their progress when you save and run only while you play in that region.
+
+## Breaking and harvesting
+
+Hold the left mouse button, **Z** or the **Mine** touch control. The hand pivots at the grip, with the steel tip meeting the reticle on contact. Releasing early returns the arm from its current pose. Granite, stone brick, logs and standing trees take two strokes. The first leaves a visible chip. The finishing stroke credits your inventory. Boards, lanterns and earth take a single stroke.
+
+- Walk down and to the right from the starting overlook. Aim at a large boulder just above the lake to collect one granite. The surrounding gravel stays in place.
+- To see the fibres separate, aim low on the pine trunk to the right of the overlook. Its crown falls away from you. Each tree gives four logs.
+- Hold the tool to dismantle adjoining building pieces. Release and press again to excavate the newly exposed ground. Holding on soil continues digging.
+- Release early, switch targets, change tools or open the backpack to cancel an unfinished strike. Pressing mine and place together cancels both until you release them.
+
+Fences separate at their rails and workbenches split into boards and legs. The split pieces, dust, sparks and falling trunks are temporary effects. They can’t damage you or yield more materials. The browser’s reduced-motion setting disables the swings, particle motion, tree falls and camera movement from impacts. The progress indicator, surface damage and harvesting rules stay active.
+
+## Light, weather and motion
+
+The sun follows a daily arc. The high peaks cast shadows across the lake as the sun goes down. Lower mist gathers over the water and a separate cloud layer drifts across the slopes. Local and distant shadow maps follow the light. The lake reflects a second view of the scenery and uses the terrain depth for refraction, colour and the moving bands of light on the bottom.
+
+Deer, boar and wolves have articulated legs, moving ears, layered coats and reflective eyes. Cave spiders move on eight jointed legs. Nearby animals shade the ground as they turn and move across slopes.
+
+Trees grow in clusters. Walk close enough to see branching trunks, exposed roots and separate sprays of needles. Swim or strike the waterline to send ripples across the lake.
+
+## World and saves
+
+The game generates 384-metre regions on demand. It keeps coordinates local so the pick and camera remain precise even after a very long journey. The signed 32-bit region coordinates wrap about 825 million kilometres from the start in each direction. Crossing into another region can cause a brief pause while it loads. There is no fixed edge to walk into.
+
+The surface and the caves below it share terrain, collision and saves. The natural passages vary in width, height and direction. You can cut new shafts, rooms and branches through the surrounding rock down to bedrock about 382 metres below sea level. Digging does not simulate water flowing into new cavities. The Veil loads separately.
+
+A region holds up to 4,096 building pieces and about 49,000 separate vertical excavation intervals. A stroke cuts several neighbouring columns. Overlapping intervals merge. Building pieces use one-metre cells and stop at region boundaries. Your inventory, gear, health, hunger and time follow you. Wildlife repopulates when a region loads.
+
+The game saves to IndexedDB when you build, craft, move items, travel or pause, and every ten seconds during play. Reopen the same address in the same browser profile to resume. Older worlds migrate to the new regions while preserving construction sites and recorded harvests. Depleted boulders and stored crate contents are saved separately from changes to the ground. A local file and a local server have separate saves. The number of regions you can save depends on browser storage. Private browsing and storage restrictions can prevent persistent saves.
+
+![Moonlight at the landing with the interface hidden](preview/moonlight.jpg)
+
+## Slime source
+
+- [src/lib.slime](src/lib.slime) drives the frame loop, camera, time, input, quality scaling and save snapshots.
+- [sandbox/src/lib.slime](sandbox/src/lib.slime) implements movement, collisions, targeting, digging, inventory, construction, crafting, save validation and simulation tests.
+- [src/frontier.slime](src/frontier.slime) generates the surface, translates coordinates across boundaries and stores region addresses.
+- [sandbox/src/volume.slime](sandbox/src/volume.slime) stores excavation intervals, traces rays and finds floors and ceilings. [src/stratum.slime](src/stratum.slime) generates the gallery network and builds the rock mesh from the same samples. [src/shaft.slime](src/shaft.slime) constructs the timber entrance.
+- [src/wildlife.slime](src/wildlife.slime) creates and animates the animals and handles survival and close combat. [src/hunt.slime](src/hunt.slime) drives spear throwing.
+- [src/valley.slime](src/valley.slime), [src/mesh.slime](src/mesh.slime) and [botany.slime](botany.slime) generate the land, structures, vegetation, plant textures, material maps, flock geometry and harvest effects.
+- [src/fracture.slime](src/fracture.slime) clips Voronoi cells to each solid, then advances the resulting fragments against the terrain and building surfaces. The mesh code animates the tree hinge and draws the individual fracture faces.
+- [shaders/src/lib.slime](shaders/src/lib.slime) contains the GPU programs for the sky, landscape, shadows, materials, water, lighting, pick motion, impact marks and airborne dust.
+- [src/pick.slime](src/pick.slime), [src/hud.slime](src/hud.slime) and [src/paint.slime](src/paint.slime) construct the tool, interface and drawing commands.
+- [src/atlas.slime](src/atlas.slime) shades the interactive relief map. [src/pack.slime](src/pack.slime) and [src/panels.slime](src/panels.slime) draw the recipe book, inventory and storage controls.
+- [src/sound.slime](src/sound.slime) synthesizes outdoor ambience, cave reflections, dripping water, directional campfire crackle and interaction sounds.
+
+The [web](web/) directory contains the HTML page and JavaScript adapter for WebAssembly memory, WebGL 2, Canvas 2D, browser events, IndexedDB and Web Audio. Slime compiles the simulation and asset generators to WebAssembly and emits GLSL ES for the GPU. The game needs no external engine, downloaded models, art files or audio samples. The screenshots and gameplay recording are only used in this guide.
+
+## Run locally
+
+Open **dist/index.html** directly, or serve it from the root of this repository to give your saves a stable browser address.
+
+```fish
+python3 -m http.server 4289 --bind 127.0.0.1 --directory dist
+```
+
+Visit [Slimeworld on localhost](http://127.0.0.1:4289/). To reopen a saved world, use the same address and browser profile.
+
+## Rebuild
+
+The build needs [Slime 0.0.8](https://github.com/robzilla1738/slime), Clang, wasm-ld, Node.js and a POSIX shell. Put the compiler on your PATH or set SLIME to its absolute path. The build also recognizes a sibling slime-v008 checkout with a release binary.
+
+```fish
+sh build.sh
+```
+
+The result is [dist/index.html](dist/index.html). To run the simulation tests with Slime on your PATH, allow extra stack space for the terrain arrays in the native JIT.
+
+```fish
+ulimit -s 65520
+slime test sandbox --backend jit --jit-verify --no-record
+```
