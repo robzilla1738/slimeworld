@@ -1,5 +1,7 @@
 # Slimeworld
 
+**[Play Slimeworld in your browser](https://slimeworld-fnr.pages.dev/)**
+
 Slimeworld is a single-player wilderness game written in [Slime](https://github.com/robzilla1738/slime) 0.0.8. Follow the trail from a glacial lake to a mine in the mountains, dig a tunnel under your camp, or set off through the backcountry. The world grows as you travel.
 
 **Play offline.** On GitHub, open [dist/index.html](dist/index.html) and select **Download raw file**. Open the downloaded file in a browser with hardware-accelerated WebGL 2. Click the landscape to look around and start audio. The file contains the entire game.
@@ -185,3 +187,9 @@ The result is [dist/index.html](dist/index.html). To run the simulation tests wi
 ulimit -s 65520
 slime test sandbox --backend jit --jit-verify --no-record
 ```
+
+## Deployment
+
+Each push to `main` runs the [deployment workflow](.github/workflows/deploy.yml). GitHub Actions builds the game from source with Slime 0.0.8 and publishes `dist/` to [Cloudflare Pages](https://slimeworld-fnr.pages.dev/). The checked-in offline copy is separate. Run `sh build.sh` and commit `dist/index.html` to refresh that download.
+
+The workflow uses the `CLOUDFLARE_ACCOUNT_ID` repository variable and the `CLOUDFLARE_API_TOKEN` Actions secret. The token needs Cloudflare Pages Edit on the hosting account.
