@@ -1,0 +1,37 @@
+//! The lake's first jetty. Its posts and planks are pieces of their own, at
+//! their own places. Anywhere else they are a log and a board.
+
+use crate.catalogue.{good, PIER_DECK, PIER_POST}
+
+use crate.game.{Game}
+
+use crate.piece.{item, look as compose, spot}
+
+const LOG: i32 = 2
+
+const PLANK: i32 = 3
+
+/// What a log or a board of the first saves was at its place.
+pub fn first(g: Game, kind: i32, cell: u32) -> i32 {
+    let s = spot(cell)
+    if g.region_x != 0 || g.region_z != 0 || g.realm != 0 || s.z > -8 || s.z < -20 {
+        return kind
+    }
+    if kind == LOG && (s.x == -8 || s.x == -5) && s.z % 4 == 0 {
+        return PIER_POST
+    }
+    if kind == PLANK && s.y == 0 && (s.x == -7 || s.x == -6) {
+        return PIER_DECK
+    }
+    kind
+}
+
+/// A look as it may stand in a cell.
+pub fn native(g: Game, cell: u32, look: u32) -> u32 {
+    let id = item(look)
+    if (id == PIER_POST || id == PIER_DECK) && first(g, good(id), cell) != id {
+        compose(good(id), 0, 0, 0)
+    } else {
+        look
+    }
+}

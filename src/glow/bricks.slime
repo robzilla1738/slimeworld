@@ -1,0 +1,872 @@
+//! Lamp light in the air, kept for every cubic metre that has a surface near.
+//! Each chunk near a lamp or a roof owns a brick: its own cells and one more
+//! all around, so that a reading never has to look into a second brick. The
+//! shader reads the air in front of a surface, which is why nothing shines
+//! through a wall. However many lamps burn, a surface costs one reading.
+
+use sandbox.{Game}
+
+use sandbox.catalogue.{CANDLES, CANDLE_RING}
+
+use sandbox.lamps.{ABOVE, BELOW, SHUT, shine, stops}
+
+use sandbox.piece.{at, corner, chunk, item, key, mark, origin, CHUNKS}
+
+use sandbox.volume.{density, ground, local}
+
+use crate.glow.wicks.{burns, source, wick}
+
+/// Bricks in the texture, six beside each other.
+pub const BRICKS: usize = 678
+
+/// Bricks written in one frame at the most.
+pub const BATCH: usize = 4
+
+/// A brick lies in the texture as eighteen layers beside each other.
+pub const TEXELS: usize = 5832
+
+/// Light is stored as the square root of its share of this.
+const BRIGHTEST: f32 = 8.0
+
+// ---- What stops light ----
+// One byte for each cell: the sides that are shut, and this for ground.
+const SOIL: u32 = 64
+
+const EARTH: u32 = 127
+
+const PAGES: usize = 640
+
+// Chunks of nothing but air or ground need no page.
+const UNKNOWN: u32 = 0
+
+const AIR: u32 = 1
+
+const ROCK: u32 = 2
+
+const FIRST: u32 = 3
+
+// ---- The room around a brick ----
+const MARGIN: i32 = 14
+
+const SIDE: i32 = 44
+
+const ROW: usize = 44
+
+const LAYER: usize = 1936
+
+// The cells that get light: the brick and one more, for the light that walls
+// throw back.
+const INNER: i32 = 12
+
+const OUTER: i32 = 32
+
+/// How far the sky is looked for, in cells.
+const SKYWARD: i32 = 12
+
+// Work for a frame, in cells. About a millisecond.
+const SHIFT: i32 = 150000
+
+@copy
+struct Job {
+    /// The chunk at work, counted from one.
+    chunk: usize,
+    step: usize,
+    /// Cells of the brick that are air, and those that are not.
+    air: i32,
+    firm: i32,
+    /// The layer of the highest piece in the room.
+    top: i32,
+    lit: bool,
+    /// Nothing covers the sky anywhere in the brick.
+    plain: bool,
+}
+
+pub struct Bricks {
+    pub count: usize,
+    /// The brick of each chunk, counted from one, or zero.
+    pub of: [u32; 27648],
+    owner: [u32; 678],
+    /// One bit for each chunk whose brick is out of date.
+    stale: [u32; 864],
+    /// The sum of the lamps in each chunk, to notice a change.
+    lamps: [u32; 27648],
+    /// Whether it is no weather for candles.
+    foul: bool,
+    page: [u32; 27648],
+    tenant: [u32; 640],
+    cells: [u32; 655360],
+    job: Job,
+    room: [u32; 85184],
+    /// Light that comes straight from the lamp, and light that found a way
+    /// round a corner.
+    straight: [f32; 85184],
+    bent: [f32; 85184],
+    light: [vec3; 8000],
+    sheet: [u32; 5832],
+}
+
+fn idle() -> Job {
+    Job { chunk: 0usize, step: 0usize, air: 0, firm: 0, top: 0, lit: false, plain: true }
+}
+
+/// As the page finds it: all zero.
+pub fn empty() -> Bricks {
+    Bricks {
+        count: 0usize,
+        of: [0u32; 27648],
+        owner: [0u32; 678],
+        stale: [0u32; 864],
+        lamps: [0u32; 27648],
+        foul: false,
+        page: [0u32; 27648],
+        tenant: [0u32; 640],
+        cells: [0u32; 655360],
+        job: idle(),
+        room: [0u32; 85184],
+        straight: [0.0; 85184],
+        bent: [0.0; 85184],
+        light: [vec3(0.0); 8000],
+        sheet: [0u32; 5832],
+    }
+}
+
+fn has(bits: [u32], n: usize) -> bool {
+    bits[n / 32usize] >> (n % 32usize).to_u32() & 1u32 != 0u32
+}
+
+fn raise(mut bits: [u32], n: usize) {
+    bits[n / 32usize] |= 1u32 << (n % 32usize).to_u32()
+}
+
+fn lower(mut bits: [u32], n: usize) {
+    bits[n / 32usize] &= ~(1u32 << (n % 32usize).to_u32())
+}
+
+fn middle(chunk: usize) -> vec3 {
+    let o = origin(chunk)
+    vec3(o.x.to_f32(), o.y.to_f32(), o.z.to_f32()) + vec3(8.0)
+}
+
+// The chunk `x`, `y` and `z` chunks away, or CHUNKS outside the region.
+fn next(c: usize, x: i32, y: i32, z: i32) -> usize {
+    let o = origin(c)
+    let k = key(o.x + x * 16, o.y + y * 16, o.z + z * 16)
+    if k == 0xffffffffu32 {
+        return CHUNKS
+    }
+    chunk(k)
+}
+
+// ---- Changes ----
+// Another region: forget everything and look for what needs light.
+fn restart(mut b: Bricks, mut g: Game) {
+    b.count = 0usize
+    b.job = idle()
+    for i in 0usize..BRICKS {
+        b.owner[i] = 0u32
+    }
+    for i in 0usize..PAGES {
+        b.tenant[i] = 0u32
+    }
+    for i in 0usize..b.stale.len() {
+        b.stale[i] = 0u32
+        g.pieces.unlit[i] = 0u32
+    }
+    for i in 0usize..CHUNKS {
+        b.of[i] = 0u32
+        b.page[i] = UNKNOWN
+        b.lamps[i] = 0u32
+        if g.pieces.tally[i] > 0u32 {
+            call(mut b.stale, i, 0)
+        }
+    }
+    for i in 0usize..g.lamps.count {
+        let cell = g.lamps.cells[i]
+        b.lamps[chunk(cell)] = b.lamps[chunk(cell)].wrapping_add(print(cell, at(g.pieces, cell)))
+        mark(mut b.stale, cell, 13)
+    }
+}
+
+// Call a chunk and those around it out of date, up to `over` chunks above it.
+fn call(mut stale: [u32], c: usize, over: i32) {
+    for y in -1..over + 1 {
+        for i in 0..9 {
+            let n = next(c, i % 3 - 1, y, i / 3 - 1)
+            if n < CHUNKS {
+                raise(mut stale, n)
+            }
+        }
+    }
+}
+
+// Where it lies and everything that its light depends on.
+fn print(cell: u32, look: u32) -> u32 {
+    (cell ^ look.wrapping_mul(0x9e3779b1u32)).wrapping_mul(0x85ebca6bu32) | 1u32
+}
+
+// Something changed in or beside a chunk. Light is worked out again only if
+// that has to do with light.
+fn notice(mut b: Bricks, g: Game, h: [f32], c: usize) {
+    let mut lamps = 0u32
+    for i in 0usize..g.lamps.count {
+        let cell = g.lamps.cells[i]
+        if chunk(cell) == c {
+            lamps = lamps.wrapping_add(print(cell, at(g.pieces, cell)))
+        }
+    }
+    let known = b.page[c] != UNKNOWN
+    let changed = if known {
+        survey(mut b, g, h, c)
+    } else {
+        g.pieces.tally[c] > 0u32
+    }
+    if changed || lamps != b.lamps[c] {
+        call(mut b.stale, c, 1)
+    }
+    b.lamps[c] = lamps
+}
+
+// ---- What stands in the way ----
+fn page(mut b: Bricks, c: usize) -> usize {
+    let here = middle(c)
+    let mut best = 0usize
+    let mut far = -1.0
+    for i in 0usize..PAGES {
+        if b.tenant[i] == 0u32 {
+            best = i
+            break
+        }
+        let d = (middle(b.tenant[i].to_usize() - 1usize) - here).len_sq()
+        if d > far {
+            far = d
+            best = i
+        }
+    }
+    if b.tenant[best] != 0u32 {
+        b.page[b.tenant[best].to_usize() - 1usize] = UNKNOWN
+    }
+    b.tenant[best] = c.to_u32() + 1u32
+    b.page[c] = best.to_u32() + FIRST
+    best
+}
+
+// Fill in what every cell of a chunk stops. True if that is news.
+fn survey(mut b: Bricks, g: Game, h: [f32], c: usize) -> bool {
+    let o = origin(c)
+    let low = o.y.to_f32()
+    let before = b.page[c]
+    let built = g.pieces.tally[c] > 0u32
+    let mut tops = [0.0; 256]
+    let mut hollow = [false; 256]
+    let mut air = true
+    let mut rock = true
+    for i in 0usize..256usize {
+        let x = o.x.to_f32() + (i % 16usize).to_f32() + 0.5
+        let z = o.z.to_f32() + (i / 16usize).to_f32() + 0.5
+        tops[i] = ground(h, x, z) - low
+        hollow[i] = local(g.cuts, h, vec2(x, z))
+        air = air && tops[i] < 0.5
+        rock = rock && tops[i] >= 15.5 && !hollow[i]
+    }
+    if !built && (air || rock) {
+        b.page[c] = if air {
+            AIR
+        } else {
+            ROCK
+        }
+        if before >= FIRST {
+            b.tenant[(before - FIRST).to_usize()] = 0u32
+        }
+        return before != b.page[c]
+    }
+    let fresh = before < FIRST
+    let base = 1024usize * if fresh {
+        page(mut b, c)
+    } else {
+        (before - FIRST).to_usize()
+    }
+    let mut news = fresh
+    for y in 0usize..16usize {
+        for z in 0usize..16usize {
+            for w in 0usize..4usize {
+                let mut word = 0u32
+                for k in 0usize..4usize {
+                    let x = w * 4usize + k
+                    let column = z * 16usize + x
+                    let solid = if hollow[column] {
+                        let p = vec3(o.x.to_f32() + x.to_f32(), low + y.to_f32(), o.z.to_f32() + z.to_f32()) + vec3(0.5)
+                        density(g.cuts, h, p) <= 0.0
+                    } else {
+                        y.to_f32() + 0.5 < tops[column]
+                    }
+                    let mut stop = 0u32
+                    if solid {
+                        stop = EARTH
+                    } else if built {
+                        let look = at(g.pieces, key(o.x + x.to_i32(), o.y + y.to_i32(), o.z + z.to_i32()))
+                        if look != 0u32 {
+                            stop = stops(look)
+                        }
+                    }
+                    word |= stop << (k * 8usize).to_u32()
+                }
+                let i = base + y * 64usize + z * 4usize + w
+                news = news || b.cells[i] != word
+                b.cells[i] = word
+            }
+        }
+    }
+    news
+}
+
+// Copy the share of one neighbour into the room around the brick.
+fn furnish(mut b: Bricks, g: Game, h: [f32], n: usize) -> i32 {
+    let step = [n.to_i32() % 3 - 1, n.to_i32() / 9 - 1, n.to_i32() / 3 % 3 - 1]
+    let c = next(b.job.chunk - 1usize, step[0], step[1], step[2])
+    let mut from = [0; 3]
+    let mut to = [0; 3]
+    for i in 0usize..3usize {
+        from[i] = max(0, step[i] * 16 + MARGIN)
+        to[i] = min(SIDE, step[i] * 16 + MARGIN + 16)
+    }
+    let mut work = 0
+    let mut source = AIR
+    if c < CHUNKS {
+        if b.page[c] == UNKNOWN {
+            survey(mut b, g, h, c)
+            work = 12000
+        }
+        source = b.page[c]
+    }
+    for y in from[1]..to[1] {
+        for z in from[2]..to[2] {
+            let row = spot(0, y, z)
+            let inside = y >= INNER + 1 && y < OUTER - 1 && z >= INNER + 1 && z < OUTER - 1
+            for x in from[0]..to[0] {
+                let stop = match source {
+                    AIR => 0u32,
+                    ROCK => EARTH,
+                    _ => {
+                        let q = (y - MARGIN - step[1] * 16) * 256 + (z - MARGIN - step[2] * 16) * 16 + x - MARGIN - step[0] * 16
+                        let word = b.cells[(source - FIRST).to_usize() * 1024usize + (q / 4).to_usize()]
+                        word >> (q % 4 * 8).to_u32() & 127u32
+                    },
+                }
+                b.room[row + x.to_usize()] = stop
+                if stop != 0u32 && stop < SOIL {
+                    b.job.top = max(b.job.top, y)
+                }
+                if inside && x >= INNER + 1 && x < OUTER - 1 {
+                    if stop == 0u32 {
+                        b.job.air += 1
+                    } else {
+                        b.job.firm += 1
+                    }
+                }
+            }
+        }
+    }
+    work + (to[0] - from[0]) * (to[1] - from[1]) * (to[2] - from[2]) / 3
+}
+
+fn spot(x: i32, y: i32, z: i32) -> usize {
+    (y * 1936 + z * SIDE + x).to_usize()
+}
+
+// ---- Light ----
+// The cell `k` steps along an axis when it is walked from `from` outward: up
+// to `high` first, then down to `low`.
+fn outward(from: i32, low: i32, high: i32, k: i32) -> i32 {
+    if k <= high - from {
+        from + k
+    } else {
+        from + high - from - k
+    }
+}
+
+// Add one lamp. Light spreads from cell to cell, always away from the lamp.
+// What a cell gets is the mean of the cells before it, weighted by the
+// direction, so the edge of a shadow grows softer with the distance.
+fn spread(mut b: Bricks, lamp: vec3, color: vec3, reach: f32) -> i32 {
+    let c = [lamp.x.floor().trunc_i32(), lamp.y.floor().trunc_i32(), lamp.z.floor().trunc_i32()]
+    let r = reach.floor().trunc_i32()
+    let mut low = [0; 3]
+    let mut high = [0; 3]
+    for i in 0usize..3usize {
+        low[i] = max(min(c[i], INNER), max(0, c[i] - r))
+        high[i] = min(max(c[i], OUTER - 1), min(SIDE - 1, c[i] + r))
+        if c[i] < 0 || c[i] >= SIDE || low[i] >= OUTER || high[i] < INNER {
+            return 0
+        }
+    }
+    let wide = high[0] - low[0] + 1
+    let limit = reach * reach
+    for j in 0..high[1] - low[1] + 1 {
+        let y = outward(c[1], low[1], high[1], j)
+        let dy = abs(y - c[1])
+        let under = if y > c[1] {
+            LAYER
+        } else {
+            0usize
+        }
+        for k in 0..high[2] - low[2] + 1 {
+            let z = outward(c[2], low[2], high[2], k)
+            let dz = abs(z - c[2])
+            for i in 0..wide {
+                let x = outward(c[0], low[0], high[0], i)
+                let dx = abs(x - c[0])
+                let here = spot(x, y, z)
+                let stop = b.room[here]
+                let sum = dx + dy + dz
+                let mut straight = 0.0
+                let mut bent = 0.0
+                if sum == 0 {
+                    straight = 1.0
+                    bent = 1.0
+                } else if stop & SHUT != SHUT {
+                    if dx > 0 {
+                        let (from, mine, theirs) = if x > c[0] {
+                            (here - 1usize, 1u32, 2u32)
+                        } else {
+                            (here + 1usize, 2u32, 1u32)
+                        }
+                        if stop & mine == 0u32 && b.room[from] & theirs == 0u32 {
+                            straight += b.straight[from] * dx.to_f32()
+                            bent = max(bent, b.bent[from])
+                        }
+                    }
+                    if dy > 0 {
+                        let (from, mine, theirs) = if y > c[1] {
+                            (here - LAYER, BELOW, ABOVE)
+                        } else {
+                            (here + LAYER, ABOVE, BELOW)
+                        }
+                        if stop & mine == 0u32 && b.room[from] & theirs == 0u32 {
+                            straight += b.straight[from] * dy.to_f32()
+                            bent = max(bent, b.bent[from])
+                        }
+                    }
+                    if dz > 0 {
+                        let (from, mine, theirs) = if z > c[2] {
+                            (here - ROW, 16u32, 32u32)
+                        } else {
+                            (here + ROW, 32u32, 16u32)
+                        }
+                        if stop & mine == 0u32 && b.room[from] & theirs == 0u32 {
+                            straight += b.straight[from] * dz.to_f32()
+                            bent = max(bent, b.bent[from])
+                        }
+                    }
+                    straight /= sum.to_f32()
+                    bent = max(straight, bent * 0.8)
+                }
+                b.straight[here] = straight
+                b.bent[here] = bent
+                if bent > 0.0 && x >= INNER && x < OUTER && y >= INNER && y < OUTER && z >= INNER && z < OUTER {
+                    let d = (vec3(x.to_f32(), y.to_f32(), z.to_f32()) + vec3(0.5) - lamp).len_sq()
+                    if d < limit {
+                        let share = (straight + (bent - straight) * 0.16) * (1.0 - d / limit) / (0.64 + d)
+                        b.light[inner(x, y, z)] += color * share
+                        b.job.lit = true
+                    }
+                }
+            }
+        }
+    }
+    wide * (high[1] - low[1] + 1) * (high[2] - low[2] + 1)
+}
+
+fn inner(x: i32, y: i32, z: i32) -> usize {
+    ((y - INNER) * 400 + (z - INNER) * 20 + x - INNER).to_usize()
+}
+
+// What a piece shuts. The ground is left out: the sky inside a hill is told
+// by the way the hill is drawn.
+fn piece(b: Bricks, i: usize) -> u32 {
+    if b.room[i] < SOIL {
+        b.room[i]
+    } else {
+        0u32
+    }
+}
+
+// Whether light passes from a cell into the one beside it, above it or at its
+// corner.
+fn passes(b: Bricks, from: usize, x: i32, y: i32, z: i32) -> bool {
+    let steps = [x, y * LAYER.to_i32(), z * SIDE]
+    let into = piece(b, (from.to_i32() + steps[0] + steps[1] + steps[2]).to_usize())
+    if into == SHUT {
+        return false
+    }
+    let a = piece(b, from)
+    let mut ways = 0
+    let mut barred = 0
+    for i in 0usize..3usize {
+        let way = [x, y, z][i]
+        if way == 0 {
+            continue
+        }
+        let (mine, theirs) = if way > 0 {
+            (2u32 << (i * 2usize).to_u32(), 1u32 << (i * 2usize).to_u32())
+        } else {
+            (1u32 << (i * 2usize).to_u32(), 2u32 << (i * 2usize).to_u32())
+        }
+        if a & mine != 0u32 || into & theirs != 0u32 {
+            return false
+        }
+        ways += 1
+        if piece(b, (from.to_i32() + steps[i]).to_usize()) == SHUT {
+            barred += 1
+        }
+    }
+    // Two walls that meet leave no gap between them.
+    ways == 1 || barred < ways
+}
+
+// The compass in eight parts, none of them along a wall.
+const EAST: [f32; 8] = [1.0, 0.5, -0.5, -1.0, -1.0, -0.5, 0.5, 1.0]
+
+const SOUTH: [f32; 8] = [0.5, 1.0, 1.0, 0.5, -0.5, -1.0, -1.0, -0.5]
+
+// How a ray to the sky climbs with each step, how far it goes sideways, and
+// what it counts for.
+const CLIMBS: [vec3; 4] = [vec3(0.12, 1.0, 0.018), vec3(0.45, 1.0, 0.032), vec3(1.0, 1.0, 0.036), vec3(1.0, 0.5, 0.02)]
+
+// How much of the open sky a cell sees.
+fn sky(b: Bricks, x: i32, y: i32, z: i32) -> f32 {
+    if y >= b.job.top {
+        return 1.0
+    }
+    let here = spot(x, y, z)
+    let mut sum = 0.152 * clear(b, here, y, vec3(0.0, 1.0, 0.0))
+    if !bounded(b, here) {
+        // Nothing near by asks for it.
+        return sum / 0.152
+    }
+    for i in 0usize..4usize {
+        let climb = CLIMBS[i]
+        for k in 0usize..8usize {
+            sum += climb.z * clear(b, here, y, vec3(EAST[k] * climb.y, climb.x, SOUTH[k] * climb.y))
+        }
+    }
+    min(1.0, sum)
+}
+
+// Whether a cell touches anything that light falls on.
+fn bounded(b: Bricks, here: usize) -> bool {
+    for y in 0usize..3usize {
+        for z in 0usize..3usize {
+            let row = here - LAYER - ROW - 1usize + y * LAYER + z * ROW
+            if b.room[row] | b.room[row + 1usize] | b.room[row + 2usize] != 0u32 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+// One where a ray gets out from under all roofs. What stops it far away
+// counts less, because more light comes in beside it.
+fn clear(b: Bricks, here: usize, y: i32, step: vec3) -> f32 {
+    let mut at = here
+    let mut p = vec3(0.5)
+    let mut high = y
+    for t in 0..SKYWARD {
+        let q = p + step
+        let x = q.x.floor().trunc_i32() - p.x.floor().trunc_i32()
+        let up = q.y.floor().trunc_i32() - p.y.floor().trunc_i32()
+        let z = q.z.floor().trunc_i32() - p.z.floor().trunc_i32()
+        if !passes(b, at, x, up, z) {
+            let far = t.to_f32() / SKYWARD.to_f32()
+            return far * far
+        }
+        at = (at.to_i32() + x + up * LAYER.to_i32() + z * SIDE).to_usize()
+        p = q
+        high += up
+        if high >= b.job.top {
+            return 1.0
+        }
+    }
+    1.0
+}
+
+// Light of a cell with what comes back from the walls and the air around it.
+fn returned(b: Bricks, x: i32, y: i32, z: i32) -> vec3 {
+    let own = b.light[inner(x, y, z)]
+    let here = b.room[spot(x, y, z)]
+    let mut sum = vec3(0.0)
+    let steps = [(1, 0, 0, 2u32, 1u32), (-1, 0, 0, 1u32, 2u32), (0, 1, 0, ABOVE, BELOW), (0, -1, 0, BELOW, ABOVE), (0, 0, 1, 32u32, 16u32), (0, 0, -1, 16u32, 32u32)]
+    for i in 0usize..6usize {
+        let (dx, dy, dz, out, into) = steps[i]
+        if here & out == 0u32 && b.room[spot(x + dx, y + dy, z + dz)] & into == 0u32 {
+            sum += b.light[inner(x + dx, y + dy, z + dz)]
+        } else {
+            sum += own * 1.9
+        }
+    }
+    own * 0.7 + sum * 0.05
+}
+
+fn byte(x: f32) -> u32 {
+    (clamp(x, 0.0, 1.0) * 255.0 + 0.5).trunc_i32().to_u32()
+}
+
+// The last byte of a texel: how much of the sky the cell sees, in thirty-one
+// steps, over three bits for its lower sides that nothing passes. Without them
+// a thin wall would glow through at its foot. Zero is no air at all.
+fn openness(b: Bricks, i: usize, open: f32) -> u32 {
+    let mut word = (1.5 + 30.0 * open).trunc_i32().to_u32() << 3u32
+    let back = [1usize, LAYER, ROW]
+    for axis in 0usize..3usize {
+        let low = 1u32 << (axis * 2usize).to_u32()
+        if b.room[i] & low != 0u32 || b.room[i - back[axis]] & low << 1u32 != 0u32 {
+            word |= 1u32 << axis.to_u32()
+        }
+    }
+    word
+}
+
+// The air that a solid cell touches, above it if it can be, or the cell itself.
+// A wall reaches down into a slope and a rim lies close above a table: there
+// the air half a metre ahead is none, and this one's light has to do.
+fn lender(b: Bricks, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
+    let near = [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)]
+    for i in 0usize..6usize {
+        let (dx, dy, dz) = near[i]
+        if b.room[spot(x + dx, y + dy, z + dz)] & SHUT != SHUT {
+            return (x + dx, y + dy, z + dz)
+        }
+    }
+    (x, y, z)
+}
+
+// Write one layer of the brick as texels: the root of the light, and the sky.
+fn write(mut b: Bricks, y: i32) {
+    for z in 0..18 {
+        for x in 0..18 {
+            let i = x + INNER + 1
+            let j = y + INNER + 1
+            let k = z + INNER + 1
+            let mut texel = 0u32
+            let mut light = vec3(0.0)
+            if b.room[spot(i, j, k)] & SHUT != SHUT {
+                let open = sky(b, i, j, k)
+                b.job.plain = b.job.plain && open > 0.98
+                texel = openness(b, spot(i, j, k), open) << 24u32
+                if b.job.lit {
+                    light = returned(b, i, j, k) / BRIGHTEST
+                }
+            } else {
+                let (i, j, k) = lender(b, i, j, k)
+                if b.room[spot(i, j, k)] & SHUT != SHUT {
+                    // Too little to be taken for air.
+                    texel = (1.5 + 6.0 * sky(b, i, j, k)).trunc_i32().to_u32() << 24u32
+                    light = b.light[inner(i, j, k)] / BRIGHTEST
+                }
+            }
+            if b.job.lit {
+                texel |= byte(light.x.sqrt()) | byte(light.y.sqrt()) << 8u32 | byte(light.z.sqrt()) << 16u32
+            }
+            b.sheet[(z * 324 + y * 18 + x).to_usize()] = texel
+        }
+    }
+}
+
+// ---- Work ----
+// A place for one more brick: a free one, or that of a chunk farther away than
+// this one. BRICKS if there is none.
+fn vacancy(b: Bricks, eye: vec3, c: usize) -> usize {
+    let mut best = BRICKS
+    let mut far = (middle(c) - eye).len_sq()
+    for i in 0usize..BRICKS {
+        if b.owner[i] == 0u32 {
+            return i
+        }
+        let d = (middle(b.owner[i].to_usize() - 1usize) - eye).len_sq()
+        if d > far {
+            far = d
+            best = i
+        }
+    }
+    best
+}
+
+// The brick of a chunk goes. The shader has to hear of it.
+fn drop(mut b: Bricks, c: usize, mut news: News) {
+    let brick = b.of[c]
+    if brick != 0u32 {
+        b.of[c] = 0u32
+        b.owner[brick.to_usize() - 1usize] = 0u32
+        b.count -= 1usize
+        news.changes[news.count] = [c.to_u32(), 0u32]
+        news.count += 1usize
+    }
+}
+
+/// What the page has to pass on to the graphics card after a frame.
+pub struct News {
+    /// All bricks are void: another region.
+    pub anew: bool,
+    /// Bricks written, in order, and their numbers.
+    pub written: usize,
+    pub bricks: [u32; 4],
+    /// Chunks and their new brick counted from one, or zero.
+    pub count: usize,
+    pub changes: [[u32; 2]; 32],
+}
+
+pub fn quiet() -> News {
+    News {
+        anew: false,
+        written: 0usize,
+        bricks: [0u32; 4],
+        count: 0usize,
+        changes: [[0u32; 2]; 32],
+    }
+}
+
+// The nearest chunk whose brick is out of date, counted from one.
+fn choose(b: Bricks, eye: vec3) -> usize {
+    let mut best = 0usize
+    let mut near = 1000000.0
+    for w in 0usize..b.stale.len() {
+        if b.stale[w] == 0u32 {
+            continue
+        }
+        for i in w * 32usize..w * 32usize + 32usize {
+            if has(b.stale, i) {
+                let d = (middle(i) - eye).len_sq()
+                if d < near {
+                    near = d
+                    best = i + 1usize
+                }
+            }
+        }
+    }
+    best
+}
+
+fn begin(mut b: Bricks, c: usize) {
+    b.job = Job { chunk: c + 1usize, ..idle() }
+    for i in 0usize..b.light.len() {
+        b.light[i] = vec3(0.0)
+    }
+}
+
+/// Bring the bricks up to date, a little in each frame. `foul` weather puts
+/// out candles in the open.
+pub fn work(mut b: Bricks, mut g: Game, h: [f32], foul: bool, mut texels: [u32]) -> News {
+    let mut news = quiet()
+    if foul != b.foul {
+        b.foul = foul
+        for i in 0usize..g.lamps.count {
+            let cell = g.lamps.cells[i]
+            let id = item(at(g.pieces, cell))
+            if id == CANDLES || id == CANDLE_RING {
+                call(mut b.stale, chunk(cell), 1)
+            }
+        }
+    }
+    let mut left = SHIFT
+    if g.pieces.unlit[0] == 0xffffffffu32 && g.pieces.unlit[863] == 0xffffffffu32 {
+        restart(mut b, mut g)
+        news.anew = true
+    }
+    for w in 0usize..g.pieces.unlit.len() {
+        if g.pieces.unlit[w] == 0u32 {
+            continue
+        }
+        for c in w * 32usize..w * 32usize + 32usize {
+            if left > 0 && has(g.pieces.unlit, c) {
+                lower(mut g.pieces.unlit, c)
+                notice(mut b, g, h, c)
+                left -= 12000
+            }
+        }
+    }
+    while left > 0 && news.written < BATCH && news.count + 2usize < news.changes.len() {
+        if b.job.chunk == 0usize {
+            let c = choose(b, g.eye)
+            if c == 0usize || b.of[c - 1usize] == 0u32 && vacancy(b, g.eye, c - 1usize) == BRICKS {
+                return news
+            }
+            lower(mut b.stale, c - 1usize)
+            begin(mut b, c - 1usize)
+        }
+        let c = b.job.chunk - 1usize
+        let step = b.job.step
+        b.job.step += 1usize
+        if step < 27usize {
+            left -= furnish(mut b, g, h, step)
+            continue
+        }
+        if step == 27usize && (b.job.air == 0 || b.job.firm == 0) {
+            drop(mut b, c, mut news)
+            b.job = idle()
+            continue
+        }
+        if step - 27usize < g.lamps.count {
+            left -= shed(mut b, g, h, c, g.lamps.cells[step - 27usize]) + 40
+            continue
+        }
+        let layer = step - 27usize - g.lamps.count
+        if layer < 18usize {
+            write(mut b, layer.to_i32())
+            left -= if b.job.top > INNER {
+                12000
+            } else {
+                4000
+            }
+            continue
+        }
+        // Without a brick the shader takes a place for dark and open.
+        if b.job.plain && !b.job.lit {
+            drop(mut b, c, mut news)
+            b.job = idle()
+            continue
+        }
+        if b.of[c] == 0u32 {
+            let place = vacancy(b, g.eye, c)
+            if place == BRICKS {
+                b.job = idle()
+                continue
+            }
+            if b.owner[place] != 0u32 {
+                let far = b.owner[place].to_usize() - 1usize
+                drop(mut b, far, mut news)
+                raise(mut b.stale, far)
+            }
+            b.owner[place] = c.to_u32() + 1u32
+            b.of[c] = place.to_u32() + 1u32
+            b.count += 1usize
+            news.changes[news.count] = [c.to_u32(), b.of[c]]
+            news.count += 1usize
+        }
+        for i in 0usize..TEXELS {
+            texels[news.written * TEXELS + i] = b.sheet[i]
+        }
+        news.bricks[news.written] = b.of[c] - 1u32
+        news.written += 1usize
+        b.job = idle()
+    }
+    news
+}
+
+// Add a lamp if it reaches the brick.
+fn shed(mut b: Bricks, g: Game, h: [f32], c: usize, cell: u32) -> i32 {
+    let o = origin(c)
+    let low = vec3(o.x.to_f32(), o.y.to_f32(), o.z.to_f32())
+    let near = corner(cell) + vec3(0.5)
+    let gap = max(abs(near - low - vec3(8.0)) - vec3(9.0), vec3(0.0))
+    if gap.len_sq() > 200.0 {
+        return 0
+    }
+    let look = at(g.pieces, cell)
+    let light = shine(look)
+    let burning = burns(g, h, cell, look, b.foul)
+    if light.w == 0.0 || burning == 0.0 {
+        return 0
+    }
+    let p = source(g, h, cell, look) - low + vec3(MARGIN.to_f32())
+    spread(mut b, p, light.xyz * (wick(look).y * burning), light.w)
+}

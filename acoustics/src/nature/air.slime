@@ -1,0 +1,212 @@
+//! What the listener is standing in: the hour, the weather, the kind of
+//! country, and which way everything lies from here.
+
+use cues.{
+    EAR_X,
+    EAR_Z,
+    YAW,
+    STORM,
+    GUST,
+    WIND,
+    DAYLIGHT,
+    HOUR,
+    SHORE,
+    SHORE_X,
+    SHORE_Z,
+    BURIAL,
+    REALM,
+    BIOME,
+    CANOPY,
+    SUBMERGED,
+    AIRSPEED,
+    HEIGHT,
+}
+
+use crate.nature.dsp.{wave, ramp, approach, Bus}
+
+@copy
+pub struct Air {
+    awake: bool,
+    /// Seconds per sample.
+    pub dt: f32,
+    /// Seconds in this span.
+    pub span: f32,
+    pub here: vec2,
+    /// True for one span after a journey or a new game.
+    pub arrived: bool,
+    yaw: f32,
+    pub right: vec2,
+    pub front: vec2,
+    pub hour: f32,
+    pub light: f32,
+    pub storm: f32,
+    pub gust: f32,
+    /// Unit vector the wind blows toward.
+    pub downwind: vec2,
+    pub shore: f32,
+    /// Unit vector toward open water.
+    pub water: vec2,
+    pub canopy: f32,
+    /// Weights of open country, enclosure in rock, and the Veil.
+    pub open: f32,
+    pub cave: f32,
+    pub veil: f32,
+    pub speed: f32,
+    pub height: f32,
+    /// How much of what lives near the ground still reaches the ear.
+    pub ground: f32,
+    /// Weight of each biome. A border crossing takes a few seconds.
+    pub land: [f32; 6],
+    /// Animals nearby stop calling while someone runs past.
+    pub hush: f32,
+    pub under: f32,
+}
+
+fn turn(yaw: f32) -> vec2 {
+    let cycles = yaw * 0.15915494
+    vec2(wave(cycles + 0.25), wave(cycles))
+}
+
+fn flag(on: bool) -> f32 {
+    if on {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+fn unit(v: vec2, fallback: vec2) -> vec2 {
+    let n = v.len()
+    if n > 0.00001 {
+        v * (1.0 / n)
+    } else {
+        fallback
+    }
+}
+
+/// Follow the stage. The first call adopts it outright and returns true.
+/// Later ones glide.
+pub fn sense(mut a: Air, stage: [f32], frames: usize, dt: f32) -> bool {
+    let span = frames.to_f32() * dt
+    let first = !a.awake
+    let pace = |rate: f32| if first {
+        1.0
+    } else {
+        min(1.0, rate * span)
+    }
+    a.awake = true
+    a.dt = dt
+    a.span = span
+    let here = vec2(stage[EAR_X], stage[EAR_Z])
+    let step = here - a.here
+    let stride = step.len_sq()
+    a.arrived = first || stride > 900.0
+    let water = vec2(stage[SHORE_X], stage[SHORE_Z])
+    if first {
+        // Look north to the lake until water comes near.
+        a.water = unit(water, vec2(0.0, -1.0))
+    } else {
+        a.water = unit(a.water + (water - a.water) * (pace(3.0) * water.len_sq()), a.water)
+    }
+    a.here = here
+    a.shore = stage[SHORE]
+    let swing = (stage[YAW] - a.yaw) * 0.15915494
+    a.yaw = if first {
+        stage[YAW]
+    } else {
+        a.yaw + (swing - (swing + 0.5).floor()) * 6.2831853 * pace(34.0)
+    }
+    let facing = turn(a.yaw)
+    a.right = facing
+    a.front = vec2(facing.y, -facing.x)
+    let heading = turn(stage[WIND])
+    a.downwind = vec2(heading.y, -heading.x)
+    a.hour = stage[HOUR]
+    let realm = stage[REALM].trunc_i32()
+    let cave = if realm == 1 {
+        1.0
+    } else {
+        ramp(0.0, 1.0, stage[BURIAL])
+    }
+    approach(mut a.light, stage[DAYLIGHT], pace(2.0))
+    approach(mut a.storm, stage[STORM], pace(1.5))
+    // The weather leaves the Veil alone, but cold air still slides off its rim.
+    approach(mut a.gust, max(stage[GUST], 0.3 * a.veil), pace(4.0))
+    approach(mut a.canopy, stage[CANOPY], pace(1.2))
+    approach(mut a.cave, cave, pace(2.2))
+    approach(mut a.veil, flag(realm == 2), pace(1.4))
+    approach(mut a.speed, stage[AIRSPEED], pace(6.0))
+    approach(mut a.height, stage[HEIGHT], pace(6.0))
+    approach(mut a.under, stage[SUBMERGED], pace(9.0))
+    a.open = (1.0 - a.cave) * (1.0 - a.veil)
+    let lift = max(0.0, a.height - 2.0) / 42.0
+    a.ground = 1.0 / (1.0 + lift * sqrt(lift))
+    let biome = stage[BIOME].trunc_i32()
+    for i in 0usize..a.land.len() {
+        approach(mut a.land[i], flag(i.to_i32() == biome), pace(0.45))
+    }
+    let alarm = ramp(4.9, 7.4, a.speed) * a.ground
+    if alarm > a.hush {
+        approach(mut a.hush, alarm, pace(2.4))
+    } else {
+        approach(mut a.hush, alarm, pace(0.14))
+    }
+    first
+}
+
+/// Equal power gains for a unit direction in the world. Vast sources such as
+/// a hillside of trees use a smaller width than a bird on a branch.
+pub fn pan(a: Air, toward: vec2, width: f32) -> vec2 {
+    let side = clamp(dot(toward, a.right) * width, -1.0, 1.0)
+    vec2(wave((1.0 - side) * 0.125), wave((1.0 + side) * 0.125))
+}
+
+/// Celsius at this hour. Warmest in mid afternoon, coldest before dawn.
+pub fn warmth(a: Air) -> f32 {
+    let day = wave((a.hour - 9.0) / 24.0)
+    let base = 14.5 - 15.0 * a.land[2] + 8.0 * a.land[3] + 1.5 * (a.land[4] + a.land[5]) - 6.0 * a.veil
+    base + (5.5 + 4.0 * a.land[3]) * day - 4.0 * a.storm
+}
+
+/// How one compact source reaches two ears: air dulls it with distance, it
+/// arrives at the far ear later, and the head shades that ear's treble.
+pub struct Path {
+    line: [f32; 64],
+    cursor: usize,
+    gain: vec2,
+    lag: vec2,
+    shade: vec2,
+    dull: f32,
+}
+
+pub fn arrive(mut p: Path, a: Air, at: vec2, level: f32, echo: f32, sound: [f32], mut bus: Bus, frames: usize) {
+    let offset = at - a.here
+    let distance = max(offset.len(), 1.0)
+    let toward = offset * (1.0 / distance)
+    let side = dot(toward, a.right)
+    let behind = max(0.0, -dot(toward, a.front))
+    let gain = pan(a, toward, 0.8) * level
+    let lag = vec2(max(0.0, side), max(0.0, -side)) * min(0.00063 / a.dt, 60.0)
+    let slope = 1.0 / frames.to_f32()
+    let gain_step = (gain - p.gain) * slope
+    let lag_step = (lag - p.lag) * slope
+    let cut = min(0.95, 6.28 * a.dt * 15000.0 / (1.0 + distance * 0.011 + behind * 0.8))
+    let head = vec2(1.0) - vec2(max(0.0, side), max(0.0, -side)) * 0.62
+    // A distant call has scattered between many trunks before it arrives.
+    let spread = echo * (0.09 + 0.34 * distance / (distance + 45.0))
+    for i in 0usize..frames {
+        approach(mut p.dull, sound[i], cut)
+        p.line[p.cursor] = p.dull
+        p.gain = p.gain + gain_step
+        p.lag = max(p.lag + lag_step, vec2(0.0))
+        let near = floor(p.lag)
+        let part = p.lag - near
+        let l = p.cursor + 128usize - near.x.trunc_i32().to_usize()
+        let r = p.cursor + 128usize - near.y.trunc_i32().to_usize()
+        let ears = vec2(mix(p.line[l % 64usize], p.line[(l - 1usize) % 64usize], part.x), mix(p.line[r % 64usize], p.line[(r - 1usize) % 64usize], part.y))
+        p.shade = p.shade + (ears - p.shade) * head
+        bus.dry[i] = bus.dry[i] + p.shade * p.gain
+        bus.wet[i] = bus.wet[i] + (p.gain * 0.6 + vec2(0.4 * level)) * (p.dull * spread)
+        p.cursor = (p.cursor + 1usize) % 64usize
+    }
+}

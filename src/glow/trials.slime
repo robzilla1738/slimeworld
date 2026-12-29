@@ -1,0 +1,197 @@
+//! A house with a lamp in it, and what the air in and around it says.
+
+use sandbox.{Game, fresh}
+
+use sandbox.build.{place, swap}
+
+use sandbox.catalogue.{BLOCK, CANDLES, CRATE, FIRE, HEARTH, LANTERN, PLANK_DOOR, TORCH, shaped}
+
+use sandbox.piece.{LIT, OPEN, at, chunk, key, look, origin}
+
+use crate.glow.bricks.{Bricks, TEXELS, empty, work}
+
+use crate.glow.wicks.{burns}
+
+const PLASTER: i32 = 18
+
+struct Site {
+    h: [f32; 148225],
+    news: [u32; 23328],
+    /// Room for forty-eight bricks, more than any trial needs.
+    atlas: [u32; 279936],
+}
+
+// Flat land of one height. The lake begins below zero.
+fn site(high: f32) -> Site {
+    Site { h: [high; 148225], news: [0u32; 23328], atlas: [0u32; 279936] }
+}
+
+// Work until nothing is left to do. Returns the frames that took.
+fn settle(mut b: Bricks, mut s: Site, mut g: Game, foul: bool) -> i32 {
+    let mut quiet = 0
+    for frame in 0..4000 {
+        let news = work(mut b, mut g, s.h, foul, mut s.news)
+        for i in 0usize..news.written {
+            let to = news.bricks[i].to_usize() * TEXELS
+            for k in 0usize..TEXELS {
+                s.atlas[to + k] = s.news[i * TEXELS + k]
+            }
+        }
+        quiet = if news.written == 0usize && news.count == 0usize {
+            quiet + 1
+        } else {
+            0
+        }
+        if quiet == 30 {
+            return frame
+        }
+    }
+    -1
+}
+
+// What the shader reads in a cell: light, and the sky it sees. `dx` asks the
+// brick of the cell that many steps to the east.
+fn read(b: Bricks, s: Site, x: i32, y: i32, z: i32, dx: i32) -> vec4 {
+    let c = chunk(key(x + dx, y, z))
+    let o = origin(c)
+    let brick = b.of[c]
+    let texel = ((z - o.z + 1) * 324 + (y - o.y + 1) * 18 + x - o.x + 1).to_usize()
+    if brick == 0u32 {
+        return vec4(0.0, 0.0, 0.0, 1.0)
+    }
+    let word = s.atlas[(brick.to_usize() - 1usize) * TEXELS + texel]
+    let part = |k: u32| -> f32 {
+        (word >> k & 255u32).to_i32().to_f32() / 255.0
+    }
+    let c = vec3(part(0u32), part(8u32), part(16u32))
+    vec4(c * c * 8.0, (word >> 27u32).to_i32().to_f32() / 31.0)
+}
+
+// Rooms of plaster on both sides of x = 16, where one brick ends and the next
+// begins, with a door between them and one to the south.
+fn build(mut g: Game) {
+    let wall = look(shaped(PLASTER, BLOCK), 0, 0, 0)
+    for y in 10..14 {
+        for z in 0..8 {
+            for x in 8..25 {
+                let edge = x == 8 || x == 24 || z == 0 || z == 7 || x == 16 && z != 5 || y == 13
+                let door = x == 12 && z == 7 && y == 10
+                if edge && !door {
+                    assert place(mut g, key(x, y, z), wall)
+                }
+            }
+        }
+    }
+    assert place(mut g, key(12, 10, 7), look(PLANK_DOOR, 0, 0, 0))
+}
+
+test "walls keep light in, doors let it out and corners bend it" {
+    let mut g = fresh()
+    let mut b = empty()
+    let mut s = site(10.0)
+    g.eye = vec3(12.0, 12.0, 4.0)
+    for i in 0usize..g.pieces.unlit.len() {
+        g.pieces.unlit[i] = 0xffffffffu32
+    }
+    build(mut g)
+    settle(mut b, mut s, mut g, false)
+    assert b.count > 0usize
+    // Without a lamp a room is dark, and darker in its corner than by the door.
+    assert read(b, s, 10, 10, 2, 0).xyz.len() == 0.0
+    assert read(b, s, 18, 10, 2, 0).w < 0.12 && read(b, s, 12, 10, 10, 0).w > 0.7
+    assert read(b, s, 34, 10, 3, 0).w > 0.95
+    assert place(mut g, key(10, 10, 2), look(TORCH, 0, 0, 0) | LIT)
+    assert settle(mut b, mut s, mut g, false) > 0
+    let near = read(b, s, 11, 11, 3, 0).x
+    let far = read(b, s, 14, 11, 5, 0).x
+    assert near > far && far > 0.05
+    // No light on the other side of any wall, of the roof or of the floor.
+    for y in 10..14 {
+        for z in -1..9 {
+            assert read(b, s, 7, y, z, 0).x == 0.0 && read(b, s, 25, y, z, 0).x == 0.0
+        }
+        for x in 8..25 {
+            assert read(b, s, x, y, -1, 0).x == 0.0 && read(b, s, x, y, 8, 0).x == 0.0
+        }
+    }
+    for x in 8..25 {
+        assert read(b, s, x, 14, 3, 0).x == 0.0 && read(b, s, x, 9, 3, 0).w == 0.0
+    }
+    // Round the corner into the other room, and less of it there.
+    let beyond = read(b, s, 17, 11, 4, 0).x
+    assert beyond > 0.0 && beyond < 0.2 * far
+    // Neighbours agree on the cells they share.
+    for z in 1..7 {
+        assert (read(b, s, 15, 11, z, 0) - read(b, s, 15, 11, z, 1)).len() < 0.02
+        assert (read(b, s, 16, 11, z, 0) - read(b, s, 16, 11, z, -1)).len() < 0.02
+    }
+    let door = key(12, 10, 7)
+    let shut = read(b, s, 12, 10, 8, 0).x
+    let open = at(g.pieces, door) | OPEN
+    assert swap(mut g, s.h, door, open)
+    settle(mut b, mut s, mut g, false)
+    assert shut == 0.0 && read(b, s, 12, 10, 8, 0).x > 0.01
+    // All of it gone, no brick is left.
+    for y in 10..14 {
+        for z in 0..8 {
+            for x in 8..25 {
+                if at(g.pieces, key(x, y, z)) != 0u32 {
+                    swap(mut g, s.h, key(x, y, z), 0u32)
+                }
+            }
+        }
+    }
+    settle(mut b, mut s, mut g, false)
+    assert b.count == 0usize && g.lamps.count == 0usize
+}
+
+test "a hearth lights what lies before it" {
+    let mut g = fresh()
+    let mut b = empty()
+    let mut s = site(10.0)
+    g.eye = vec3(4.0, 12.0, 4.0)
+    for i in 0usize..g.pieces.unlit.len() {
+        g.pieces.unlit[i] = 0xffffffffu32
+    }
+    assert place(mut g, key(4, 10, 4), look(HEARTH, 0, 0, 0) | LIT)
+    settle(mut b, mut s, mut g, false)
+    let front = read(b, s, 4, 10, 6, 0).x
+    assert front > 0.3 && read(b, s, 4, 10, 2, 0).x < 0.1 * front
+}
+
+test "water puts out fires and rain puts out candles in the open" {
+    let mut g = fresh()
+    let mut h = [-4.0; 148225]
+    let lit = |id: i32| -> u32 {
+        look(id, 0, 0, 0) | LIT
+    }
+    let deep = key(4, -3, 4)
+    let dry = key(4, 1, 4)
+    assert burns(g, h, deep, lit(FIRE), false) == 0.0 && burns(g, h, dry, lit(FIRE), true) == 1.0
+    assert burns(g, h, deep, lit(LANTERN), false) == 0.5
+    assert burns(g, h, dry, lit(CANDLES), false) == 1.0 && burns(g, h, dry, lit(CANDLES), true) == 0.0
+    assert place(mut g, key(4, 4, 4), look(CRATE, 0, 0, 0))
+    assert burns(g, h, dry, lit(CANDLES), true) == 1.0
+    // In a cellar under dry land there is no lake.
+    for i in 0usize..h.len() {
+        h[i] = 10.0
+    }
+    assert burns(g, h, deep, lit(FIRE), true) == 1.0
+}
+
+test "candles in the open go out with the storm and come back" {
+    let mut g = fresh()
+    let mut b = empty()
+    let mut s = site(10.0)
+    g.eye = vec3(4.0, 12.0, 4.0)
+    for i in 0usize..g.pieces.unlit.len() {
+        g.pieces.unlit[i] = 0xffffffffu32
+    }
+    assert place(mut g, key(4, 10, 4), look(CANDLES, 0, 0, 0) | LIT)
+    let mut seen = [0.0; 3]
+    for i in 0usize..3usize {
+        settle(mut b, mut s, mut g, i == 1usize)
+        seen[i] = read(b, s, 5, 10, 4, 0).x
+    }
+    assert seen[0] > 0.05 && seen[1] == 0.0 && seen[2] == seen[0]
+}

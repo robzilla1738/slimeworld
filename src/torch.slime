@@ -1,0 +1,392 @@
+//! A torch or a lantern in the hand. It is raised and put away with one key,
+//! never burns down, and gives way to the pick while that swings.
+
+use sandbox.{Game, Input, Tree, fresh}
+
+use sandbox.catalogue.{LANTERN, TORCH, slot}
+
+use cues.{LANTERN as CLINK, SELECT}
+
+use crate.flame.{HEAD, brand as stick, staff, swung}
+
+use crate.glow.{Brand, sheltered, wick}
+
+use crate.mesh.{Mesh}
+
+use crate.moment.{Moment}
+
+use crate.panels.{Hud}
+
+use crate.sound.{Sound, play}
+
+use crate.weather.{climate}
+
+const L: usize = 76
+
+const PICK: i32 = 1
+
+// Notices.
+const NONE: i32 = 3800
+
+const WET: i32 = 3801
+
+const LIT: i32 = 3802
+
+const OUT: i32 = 3803
+
+// Seconds it stays at the belt after the last stroke of the pick, and that a
+// soaked torch takes to catch fire again.
+const STROKE: f32 = 0.6
+
+const DRY: f32 = 0.8
+
+pub struct Torch {
+    /// What is raised: 0 nothing, 1 the torch, 2 the lantern.
+    raised: u32,
+    /// How well it burns, 0 to 1.
+    burn: f32,
+    soaked: f32,
+    busy: f32,
+    /// What the wind of walking and turning does to the flame, in metres
+    /// sideways for each metre of height.
+    lean: vec3,
+    /// What the rain takes of its light.
+    damp: f32,
+    eye: vec3,
+    yaw: f32,
+    known: bool,
+}
+
+fn owns(g: Game, id: i32) -> bool {
+    g.creative || g.stock[slot(id)] > 0
+}
+
+// What the key raises: the one in the slot in use, else the lantern first.
+fn best(g: Game) -> u32 {
+    if g.selected == TORCH && owns(g, TORCH) {
+        1u32
+    } else if owns(g, LANTERN) {
+        2u32
+    } else if owns(g, TORCH) {
+        1u32
+    } else {
+        0u32
+    }
+}
+
+fn item(s: Torch) -> i32 {
+    if s.raised == 2u32 {
+        LANTERN
+    } else {
+        TORCH
+    }
+}
+
+/// Runs once a frame before the world moves. It may take buttons away from
+/// `input`. Returns a notice, or zero.
+pub fn step(mut s: Torch, mut g: Game, h: [f32], trees: [Tree], mut input: Input, keys: [f32], now: Moment, mut sound: Sound) -> i32 {
+    let mut notice = 0
+    if keys[128usize + L] > 0.0 {
+        notice = turn(mut s, g)
+        if notice == LIT {
+            play(mut sound, CLINK)
+        } else if notice == OUT {
+            play(mut sound, SELECT)
+        }
+    }
+    if kindle(mut s, g, h, input.mine, now) {
+        WET
+    } else {
+        notice
+    }
+}
+
+// Raise it or put it away. Returns what to say.
+fn turn(mut s: Torch, g: Game) -> i32 {
+    if s.raised != 0u32 {
+        s.raised = 0u32
+        return OUT
+    }
+    s.raised = best(g)
+    s.burn = 0.0
+    if s.raised == 0u32 {
+        NONE
+    } else {
+        LIT
+    }
+}
+
+// Let it burn for a frame while the player digs, swims or stands in the rain.
+// Returns true if water has just put it out.
+fn kindle(mut s: Torch, g: Game, h: [f32], mine: bool, now: Moment) -> bool {
+    if s.raised != 0u32 && !owns(g, item(s)) {
+        s.raised = 0u32
+    }
+    if s.raised == 0u32 {
+        return false
+    }
+    s.busy = if mine && g.selected == PICK {
+        STROKE
+    } else {
+        max(0.0, s.busy - now.dt)
+    }
+    let fire = s.raised == 1u32
+    let drowned = fire && g.swimming && s.soaked == 0.0
+    s.soaked = if g.swimming {
+        DRY
+    } else {
+        max(0.0, s.soaked - now.dt)
+    }
+    // Half of a lantern shines on under water. A torch is out at once.
+    let wanted = if s.soaked == 0.0 {
+        1.0
+    } else if fire {
+        0.0
+    } else {
+        0.5
+    }
+    s.burn = if wanted < s.burn {
+        max(wanted, s.burn - 6.0 * now.dt)
+    } else {
+        min(wanted, s.burn + 3.0 * now.dt)
+    }
+    let rain = climate(now.time, g.realm, 0.0).storm
+    s.damp = if fire && rain > 0.0 && !sheltered(g, h, g.eye) {
+        0.6 * rain
+    } else {
+        0.0
+    }
+    blow(mut s, g, now)
+    drowned
+}
+
+// Air that the flame is moved through pushes it back. It follows a little
+// late, so that it trails on a run, whips round on a turn and stands up again.
+fn blow(mut s: Torch, g: Game, now: Moment) {
+    let moved = g.eye - s.eye
+    let turned = g.yaw - s.yaw
+    let still = !s.known || moved.len() > 3.0 || now.dt <= 0.0
+    s.eye = g.eye
+    s.yaw = g.yaw
+    s.known = true
+    if still {
+        s.lean = vec3(0.0)
+        return
+    }
+    let whole = turned - 6.2831853 * (turned * 0.15915494 + 0.5).floor()
+    // The hand is an arm's length ahead and to the right.
+    let arm = place(g) - g.eye
+    let speed = moved / now.dt + vec3(-arm.z, 0.0, arm.x) * (whole / now.dt)
+    let push = vec3(speed.x, speed.y * 0.3, speed.z) * -0.17
+    let far = push.len()
+    let wanted = if far > 1.3 {
+        push * (1.3 / far)
+    } else {
+        push
+    }
+    s.lean += (wanted - s.lean) * min(1.0, 7.0 * now.dt)
+}
+
+// The middle of the light: at the head of the torch, or at the belt.
+fn place(g: Game) -> vec3 {
+    let right = vec3(g.yaw.cos(), 0.0, g.yaw.sin())
+    let ahead = vec3(g.yaw.sin(), 0.0, -g.yaw.cos())
+    g.eye + right * 0.42 + ahead * (0.74 * g.pitch.cos()) + vec3(0.0, 0.74 * g.pitch.sin() + 0.1, 0.0)
+}
+
+// Up in the frame of the hand, for what hangs from it and swings. The angles
+// are those of `pose` in `shaders/src/lib.slime` for a hand at rest.
+fn plumb(s: Torch, g: Game) -> vec3 {
+    let swing = s.lean * 0.3
+    let right = dot(swing, vec3(g.yaw.cos(), 0.0, g.yaw.sin()))
+    let ahead = dot(swing, vec3(g.yaw.sin(), 0.0, -g.yaw.cos()))
+    let up = vec3(-right, g.pitch.cos(), ahead - g.pitch.sin()).normalize()
+    let (turn, pitch, roll) = (0.535, -0.047, 0.294)
+    let x = up.x * roll.cos() + up.y * roll.sin()
+    let side = up.y * roll.cos() - up.x * roll.sin()
+    let y = side * pitch.cos() + up.z * pitch.sin()
+    let z = up.z * pitch.cos() - side * pitch.sin()
+    vec3(x * turn.cos() + z * turn.sin(), y, z * turn.cos() - x * turn.sin())
+}
+
+/// What its notices say. Its own numbers are 3800 to 3899.
+pub fn says(id: i32) -> str {
+    match id {
+        NONE => "Make a torch or a lantern first",
+        WET => "The water puts out the torch",
+        LIT => "L  Put it away",
+        _ => "",
+    }
+}
+
+/// Drawn over the world, below the hotbar.
+pub fn overlay(mut p: Hud, mut q: [f32], s: Torch, g: Game) {}
+
+/// Added to the meshes that are built anew each frame.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Torch, g: Game, h: [f32], time: f32) {}
+
+/// The light it gives: a place and its strength, zero for none.
+pub fn light(s: Torch, g: Game) -> vec4 {
+    if s.raised == 0u32 || s.burn == 0.0 {
+        return vec4(0.0)
+    }
+    // Held at arm's length it has to light the way, not a wall beside it.
+    let strength = 1.9 * wick(item(s).to_u32()).y * s.burn * (1.0 - s.damp)
+    if held(s, g) {
+        return vec4(place(g), strength)
+    }
+    // At the belt the body of the player keeps part of it back.
+    vec4(place(g) - vec3(0.0, 0.8, 0.0), strength * 0.7)
+}
+
+/// Its flame, in the frame of the hand.
+pub fn brand(s: Torch, g: Game) -> Brand {
+    let burn = if held(s, g) {
+        s.burn
+    } else {
+        0.0
+    }
+    let foot = if s.raised == 2u32 {
+        swung(plumb(s, g))
+    } else {
+        HEAD
+    }
+    Brand { look: item(s).to_u32(), foot, lean: s.lean, burn }
+}
+
+/// How far off it keeps wolves, in metres. They do not mind a lantern.
+pub fn dread(s: Torch) -> f32 {
+    if s.raised == 1u32 {
+        4.0 * s.burn
+    } else {
+        0.0
+    }
+}
+
+/// Whether the torch is held out in front of the player, in place of the pick.
+pub fn held(s: Torch, g: Game) -> bool {
+    s.raised != 0u32 && s.busy == 0.0 && !g.swimming && !g.gliding
+}
+
+/// Its model, asked for in each frame in which it is held.
+pub fn hand(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Torch, g: Game, time: f32) {
+    if s.raised == 2u32 {
+        staff(mut v, mut ids, mut m, plumb(s, g))
+    } else {
+        stick(mut v, mut ids, mut m)
+    }
+}
+
+/// Whether it wants a key or the wheel for itself in this frame, by its code.
+/// The game then leaves it alone. Asked only while the world is shown.
+pub fn claims(s: Torch, g: Game, key: i32) -> bool {
+    key == L.to_i32()
+}
+
+/// The player has come to another region: let go of everything that belongs to
+/// a place.
+pub fn leave(mut s: Torch) {
+    s.known = false
+    s.lean = vec3(0.0)
+}
+
+/// Sixty-four words of the save. Whatever they hold, `restore` must cope.
+pub fn keep(s: Torch, mut words: [u32]) {
+    words[0] = s.raised
+}
+
+pub fn restore(mut s: Torch, words: [u32]) {
+    s.raised = if words[0] > 2u32 {
+        0u32
+    } else {
+        words[0]
+    }
+    s.burn = 1.0
+    s.soaked = 0.0
+    s.busy = 0.0
+    leave(mut s)
+}
+
+test "a torch is raised, goes out in water and catches fire again" {
+    let now = Moment { cmd: 0, time: 30.0, hour: 23.0, daylight: 0.0, dt: 0.05, motion: true }
+    let h = [4.0; 148225]
+    let mut g = fresh()
+    let mut s = Torch {
+        raised: 0u32,
+        burn: 0.0,
+        soaked: 0.0,
+        busy: 0.0,
+        lean: vec3(0.0),
+        damp: 0.0,
+        eye: vec3(0.0),
+        yaw: 0.0,
+        known: false,
+    }
+    g.eye = vec3(0.0, 5.7, 0.0)
+    g.creative = false
+    g.stock[slot(TORCH)] = 0
+    g.stock[slot(LANTERN)] = 0
+    assert turn(mut s, g) == NONE && light(s, g).w == 0.0 && !held(s, g)
+    g.stock[slot(TORCH)] = 1
+    assert turn(mut s, g) == LIT
+    for i in 0..20 {
+        assert !kindle(mut s, g, h, false, now)
+    }
+    let dry = light(s, g)
+    assert held(s, g) && dry.w > 3.0 && dread(s) == 4.0
+    // At the belt while the pick swings: less light, and back in the hand soon.
+    g.selected = PICK
+    kindle(mut s, g, h, true, now)
+    assert !held(s, g) && light(s, g).w < dry.w && light(s, g).y < dry.y
+    for i in 0..13 {
+        kindle(mut s, g, h, false, now)
+    }
+    assert held(s, g)
+    // It says once that the water has put it out.
+    g.swimming = true
+    assert kindle(mut s, g, h, false, now) && !kindle(mut s, g, h, false, now)
+    for i in 0..4 {
+        kindle(mut s, g, h, false, now)
+    }
+    assert light(s, g).w == 0.0 && dread(s) == 0.0
+    g.swimming = false
+    for i in 0..15 {
+        kindle(mut s, g, h, false, now)
+    }
+    assert light(s, g).w == 0.0
+    for i in 0..10 {
+        kindle(mut s, g, h, false, now)
+    }
+    assert light(s, g).w == dry.w
+    // The flame trails behind a runner and no farther than it can bend.
+    for i in 0..30 {
+        g.eye.x += 0.4
+        kindle(mut s, g, h, false, now)
+    }
+    assert s.lean.x < -0.9 && s.lean.len() < 1.31
+    // Once the last one is gone nothing is held.
+    g.stock[slot(TORCH)] = 0
+    kindle(mut s, g, h, false, now)
+    assert !held(s, g) && light(s, g).w == 0.0
+}
+
+test "a damaged save holds no torch that cannot be" {
+    let mut words = [0xffffffffu32; 64]
+    let mut s = Torch {
+        raised: 0u32,
+        burn: 0.0,
+        soaked: 0.0,
+        busy: 0.0,
+        lean: vec3(0.0),
+        damp: 0.0,
+        eye: vec3(0.0),
+        yaw: 0.0,
+        known: false,
+    }
+    restore(mut s, words)
+    assert s.raised == 0u32
+    s.raised = 2u32
+    keep(s, mut words)
+    restore(mut s, words)
+    assert s.raised == 2u32
+}

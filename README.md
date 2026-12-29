@@ -93,6 +93,7 @@ Press **F** and hold **Space** to rise above the treetops. Try **T** to change t
 | Action | Desktop |
 | --- | --- |
 | Walk, sprint, jump or swim up | WASD, Shift, Space |
+| Sneak, quiet enough to approach animals | Hold C on the ground |
 | Look | Mouse or arrow keys |
 | Strike, harvest, dig or recover a piece | Hold left mouse or Z |
 | Guard with the pick in slot 1 | Hold right mouse or X |
@@ -140,7 +141,13 @@ The pick follows the exposed surface in any direction. Buried rock yields granit
 
 ## Wildlife and combat
 
-You start with three rations. Sprinting and swimming increase hunger. Eat with **J** to stay fed and recover health. Red deer yield two rations and wild boar yield three. Watch for timber wolves in the wilderness, ash wolves in the Veil and spiders underground. A fall from height also costs health. At zero health you return to the lake with your gear, losing one ration if you have more than one.
+You start with three rations. Sprinting and swimming increase hunger. Eat with **J** to stay fed and recover health. A fall from height also costs health. At zero health you return to the lake with your gear, losing one ration if you have more than one.
+
+Red deer, wolves, boar, bears, foxes and hares go about their day whether or not you are there. They feed, drink, rest, sleep at their own hours, take cover from storms and hunt each other. They see you sooner in the open, in daylight and when you move fast, hear your steps and smell you downwind. An animal that has noticed you raises its head first, then grows restless, then runs. Stay low and against the wind to get close.
+
+A blow to the chest or head does the most harm. A wounded animal bleeds, tires and can be followed. Hold the strike on a carcass to butcher it. A stag feeds you for longer than a hare, and other animals may find the carcass before you do.
+
+Every attacker warns you. Wolves circle before they bite, avoid fire and leave when one of them falls. Boar and rutting stags threaten, then charge in a straight line you can step out of. A bear's first charge is a bluff. Ash wolves live in the Veil and spiders underground.
 
 - Select the pick with **1**. Face an attacker and hold **right mouse** or **X** to [guard](preview/guard.jpg). A frontal block absorbs 68% of incoming damage. Raise the pick in the last 0.36 seconds before impact to parry, then strike while the attacker is stunned.
 - Hold **V** to draw a spear. Aim above distant targets to account for the drop. Releasing spends one board and one granite. Walk up to a lodged spear to recover the board before it disappears.
@@ -219,13 +226,14 @@ The game saves to IndexedDB when you build, craft, move items, travel or pause, 
 - [sandbox/src/lib.slime](sandbox/src/lib.slime) implements movement, collisions, targeting, digging, inventory, construction, crafting, save validation and simulation tests.
 - [src/frontier.slime](src/frontier.slime) generates the surface, translates coordinates across boundaries and stores region addresses.
 - [sandbox/src/volume.slime](sandbox/src/volume.slime) stores excavation intervals, traces rays and finds floors and ceilings. [src/stratum.slime](src/stratum.slime) generates the gallery network and builds the rock mesh from the same samples. [src/shaft.slime](src/shaft.slime) constructs the timber entrance.
-- [src/wildlife.slime](src/wildlife.slime) creates and animates the animals and handles survival and close combat. [src/hunt.slime](src/hunt.slime) drives spear throwing.
+- [src/wildlife.slime](src/wildlife.slime) runs the animals, survival and close combat, with one file for each concern in [src/wildlife](src/wildlife). [src/hunt.slime](src/hunt.slime) drives spear throwing.
 - [src/valley.slime](src/valley.slime), [src/mesh.slime](src/mesh.slime) and [botany.slime](botany.slime) generate the land, structures, vegetation, plant textures, material maps, flock geometry and harvest effects.
 - [src/fracture.slime](src/fracture.slime) clips Voronoi cells to each solid, then advances the resulting fragments against the terrain and building surfaces. The mesh code animates the tree hinge and draws the individual fracture faces.
 - [shaders/src/lib.slime](shaders/src/lib.slime) contains the GPU programs for the sky, landscape, shadows, materials, water, lighting, pick motion, impact marks and airborne dust.
 - [src/pick.slime](src/pick.slime), [src/hud.slime](src/hud.slime) and [src/paint.slime](src/paint.slime) construct the tool, interface and drawing commands.
 - [src/atlas.slime](src/atlas.slime) shades the interactive relief map. [src/pack.slime](src/pack.slime) and [src/panels.slime](src/panels.slime) draw the recipe book, inventory and storage controls.
-- [src/sound.slime](src/sound.slime) synthesizes outdoor ambience, cave reflections, dripping water, directional campfire crackle and interaction sounds.
+- [src/sound.slime](src/sound.slime) reports each sound as a cue at a place in the world and describes the listener's surroundings once a frame. [cues/src/lib.slime](cues/src/lib.slime) defines both.
+- [acoustics](acoustics/src/) is a separate WebAssembly module that plays on the browser's audio thread. [foley.slime](acoustics/src/foley.slime) builds footsteps, tools, trees, water, fire, breath and thunder from resonances and grains, [space.slime](acoustics/src/space.slime) places every source around the head and returns the echoes of valley, forest and cave, and [master.slime](acoustics/src/master.slime) keeps the mix below full scale.
 
 The [web](web/) directory contains the HTML page and JavaScript adapter for WebAssembly memory, WebGL 2, Canvas 2D, browser events, IndexedDB and Web Audio. Slime compiles the simulation and asset generators to WebAssembly and emits GLSL ES for the GPU. The game needs no external engine, downloaded models, art files or audio samples. The screenshots and gameplay recording are only used in this guide.
 

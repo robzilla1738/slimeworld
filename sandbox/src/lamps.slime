@@ -1,0 +1,189 @@
+//! The burning lights of a region, what each of them gives and what stops it.
+
+use crate.catalogue.{
+    BLOCK,
+    BRAZIER,
+    CANDLES,
+    CANDLE_RING,
+    CHIMNEY,
+    CRATE,
+    CRYSTAL_LAMP,
+    EAVE,
+    FIRE,
+    FURNACE,
+    GLASS,
+    HEARTH,
+    LANTERN,
+    LEAVES,
+    PANEL,
+    PAVING,
+    PIER_DECK,
+    PLANK_DOOR,
+    ROOF,
+    SHUTTERS,
+    SLAB,
+    STAIR,
+    TORCH,
+    TRAPDOOR,
+    WALL,
+    WEDGE,
+    material_of,
+    shape_of,
+    shaped,
+}
+
+use crate.piece.{choice, choose, flipped, item, look, mount, open, quarter, tone, turned, OPEN}
+
+pub const LIMIT: usize = 4096
+
+pub struct Lamps {
+    pub count: usize,
+    pub cells: [u32; 4096],
+}
+
+pub fn empty() -> Lamps {
+    Lamps { count: 0usize, cells: [0u32; 4096] }
+}
+
+/// Keep the list true to a cell: called for every piece that is put, changed
+/// or taken away. A region with more lights than the list holds goes on
+/// showing the first of them.
+pub fn light(mut g: Lamps, cell: u32, burning: bool) {
+    for i in 0usize..g.count {
+        if g.cells[i] == cell {
+            if !burning {
+                g.count -= 1usize
+                g.cells[i] = g.cells[g.count]
+            }
+            return
+        }
+    }
+    if burning && g.count < LIMIT {
+        g.cells[g.count] = cell
+        g.count += 1usize
+    }
+}
+
+/// Colour in linear light, then how far it reaches in metres. White plaster a
+/// metre from a torch looks like candle-lit paper. Only the edge of the reach
+/// is orange.
+pub fn glow(id: i32) -> vec4 {
+    match id {
+        LANTERN => vec4(1.0, 0.47, 0.26, 8.0),
+        FIRE => vec4(1.0, 0.38, 0.17, 13.0),
+        TORCH => vec4(1.0, 0.4, 0.2, 9.0),
+        CANDLES => vec4(1.0, 0.43, 0.215, 5.0),
+        BRAZIER => vec4(1.0, 0.36, 0.155, 12.0),
+        CANDLE_RING => vec4(1.0, 0.43, 0.215, 8.0),
+        CRYSTAL_LAMP => vec4(0.8, 0.62, 1.0, 6.0),
+        HEARTH => vec4(1.0, 0.38, 0.17, 9.0),
+        FURNACE => vec4(1.0, 0.33, 0.12, 6.0),
+        _ => vec4(0.0),
+    }
+}
+
+/// The same for one that stands somewhere, with its colour and its number of
+/// candles.
+pub fn shine(look: u32) -> vec4 {
+    let light = glow(item(look))
+    match item(look) {
+        CANDLES => vec4(light.xyz, 3.0 + 0.67 * min(choice(look), 3).to_f32()),
+        CRYSTAL_LAMP => if tone(look) == 1 {
+            vec4(0.6, 1.0, 0.94, light.w)
+        } else {
+            light
+        },
+        _ => light,
+    }
+}
+
+/// A side of a cell that stops light has its bit set: -X, +X, -Y, +Y, -Z, +Z.
+pub const BELOW: u32 = 4
+
+pub const ABOVE: u32 = 8
+
+/// All six sides, and nothing within the cell is lit.
+pub const SHUT: u32 = 63
+
+// The side that a hearth or a furnace opens to.
+fn mouth(look: u32) -> u32 {
+    [32u32, 1u32, 16u32, 2u32][quarter(look).to_usize()]
+}
+
+/// The sides of its cell that a piece keeps light from crossing. Glass, leaves
+/// and everything small lets it pass.
+pub fn stops(look: u32) -> u32 {
+    let id = item(look)
+    let material = material_of(id)
+    if material == GLASS || material == LEAVES {
+        return 0u32
+    }
+    let back = [16u32, 2u32, 32u32, 1u32][quarter(look).to_usize()]
+    let floor = if flipped(look) {
+        ABOVE
+    } else {
+        BELOW
+    }
+    if material >= 0 {
+        return match shape_of(id) {
+            BLOCK | WALL | ROOF | EAVE => SHUT,
+            SLAB => floor,
+            STAIR | WEDGE => floor | back,
+            PANEL => back,
+            PAVING => match mount(look) {
+                0 => BELOW,
+                1 => back,
+                _ => ABOVE,
+            },
+            _ => 0u32,
+        }
+    }
+    match id {
+        CRATE | CHIMNEY => SHUT,
+        // Their light leaves through the mouth.
+        HEARTH | FURNACE => SHUT ^ mouth(look),
+        PIER_DECK => ABOVE,
+        PLANK_DOOR | SHUTTERS if !open(look) => back,
+        TRAPDOOR if !open(look) => floor,
+        _ => 0u32,
+    }
+}
+
+/// An open flame goes out under water, warms and keeps wolves away.
+pub fn flame(id: i32) -> bool {
+    id == FIRE || id == TORCH || id == CANDLES || id == BRAZIER || id == CANDLE_RING || id == HEARTH || id == FURNACE
+}
+
+test "lights come and go with their cells" {
+    let mut g = empty()
+    for i in 1u32..6u32 {
+        light(mut g, i, true)
+        light(mut g, i, true)
+    }
+    assert g.count == 5usize
+    light(mut g, 2u32, false)
+    light(mut g, 2u32, false)
+    light(mut g, 77u32, false)
+    assert g.count == 4usize && g.cells[1] == 5u32
+    assert glow(FIRE).w > glow(LANTERN).w && glow(3).w == 0.0 && flame(TORCH) && !flame(LANTERN)
+}
+
+test "walls and roofs stop light, windows and open doors do not" {
+    let north = look(shaped(3, PANEL), 0, 0, 0)
+    assert stops(north) == 16u32 && stops(turned(north, 1)) == 2u32
+    assert stops(look(shaped(3, BLOCK), 0, 0, 0)) == SHUT && stops(look(shaped(20, ROOF), 2, 0, 0)) == SHUT
+    assert stops(look(shaped(10, SLAB), 0, 0, 0)) == BELOW && stops(look(shaped(10, SLAB), 4, 0, 0)) == ABOVE
+    assert stops(look(shaped(GLASS, BLOCK), 0, 0, 0)) == 0u32 && stops(look(TORCH, 0, 2, 0)) == 0u32
+    let door = look(PLANK_DOOR, 2, 0, 0)
+    assert stops(door) == 32u32 && stops(door | OPEN) == 0u32
+    // A hearth against the north wall shines south.
+    assert stops(look(HEARTH, 0, 2, 0)) == SHUT - 32u32 && stops(look(FURNACE, 1, 2, 0)) == SHUT - 1u32
+}
+
+test "more candles reach farther and a dyed crystal changes its light" {
+    let one = look(CANDLES, 0, 2, 0)
+    assert abs(shine(one).w - 3.0) < 0.01 && abs(shine(choose(one, 3)).w - 5.0) < 0.02
+    let violet = shine(look(CRYSTAL_LAMP, 0, 2, 0))
+    let aqua = shine(look(CRYSTAL_LAMP, 0, 2, 1))
+    assert violet.z > violet.y && aqua.y > aqua.x && violet.w == 6.0
+}

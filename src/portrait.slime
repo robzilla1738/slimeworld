@@ -1,0 +1,87 @@
+//! Pictures of items for the menus, made from the meshes of the pieces.
+
+use sandbox.belt.{held_choice, held_item, held_tone}
+
+use sandbox.lamps.{glow}
+
+use sandbox.piece.{choose, look as compose, LIT}
+
+use sandbox.shapes.{spread}
+
+use crate.glow.{body}
+
+use crate.mesh.{Mesh}
+
+use crate.turning.{Stand}
+
+use crate.yard.{form, sort}
+
+fn put(mut f: [f32], i: usize, v: vec3, w: f32) {
+    f[i] = v.x
+    f[i + 1usize] = v.y
+    f[i + 2usize] = v.z
+    f[i + 3usize] = w
+}
+
+/// Fill a frame, as `shaders/light` lays it out, with a high sun from the left
+/// and a long lens on the item. Everything else in the world is left out.
+pub fn draw(held: u32, mut f: [f32], mut v: [f32], mut ids: [u32], mut report: [u32]) {
+    let id = held_item(held)
+    let look = choose(compose(id, 0, 0, held_tone(held)), held_choice(held)) | if glow(id).w > 0.0 {
+        LIT
+    } else {
+        0u32
+    }
+    let mut m = Mesh { vertex: 0usize, index: 0usize, offset: vec2(0.0), realm: 0 }
+    let stand = Stand {
+        look,
+        joins: 0u32,
+        spread: spread(look, 0u32).to_i32(),
+        foot: vec3(0.0),
+        seed: 7u32,
+        shade: 1.0,
+    }
+    form(mut v, mut ids, mut m, stand, 0u32, 1u32)
+    report[0] = m.vertex.to_u32()
+    sort(v, mut ids, m.index, mut report)
+    // Its flames follow the indices.
+    report[5] = if look & LIT != 0u32 {
+        body(vec3(0.0), look, 7u32, 1.0, mut ids[m.index..]).to_u32()
+    } else {
+        0u32
+    }
+    let mut lo = vec3(9.0)
+    let mut hi = vec3(-9.0)
+    for i in 0usize..m.vertex {
+        let p = vec3(v[i * 10usize], v[i * 10usize + 1usize], v[i * 10usize + 2usize])
+        lo = min(lo, p)
+        hi = max(hi, p)
+    }
+    for i in 0usize..f.len() {
+        f[i] = 0.0
+    }
+    let front = vec3(-0.42, -0.36, -0.83).normalize()
+    let east = cross(front, vec3(0.0, 1.0, 0.0)).normalize()
+    let up = cross(east, front)
+    // Small things fill their picture less than large ones.
+    let radius = max((hi - lo).len() * 0.5, 0.3)
+    let distance = 7.0
+    let lens = distance / (radius * 1.04)
+    let far = vec3(100000.0)
+    put(mut f, 0usize, (lo + hi) * 0.5 - front * distance, 0.0)
+    put(mut f, 4usize, east, lens)
+    put(mut f, 8usize, up, lens)
+    put(mut f, 12usize, front, 1.0)
+    put(mut f, 16usize, vec3(-0.41, 0.78, 0.47).normalize(), 1.0)
+    put(mut f, 20usize, vec3(2.31, 2.24, 2.1), 0.0)
+    put(mut f, 24usize, vec3(1.0, 0.0, 0.0), 1.0)
+    put(mut f, 28usize, vec3(0.0, 1.0, 0.0), 1.0)
+    // No shadow map reaches here, and nothing is aimed at or alight nearby.
+    put(mut f, 32usize, far, 0.0)
+    put(mut f, 36usize, far, 0.0)
+    put(mut f, 40usize, far, 0.0)
+    put(mut f, 44usize, far, 0.0)
+    put(mut f, 56usize, vec3(0.0, 1.0, 0.0), 1.0)
+    put(mut f, 60usize, vec3(0.0, 1.0, 0.0), 1.0)
+    put(mut f, 64usize, vec3(1.0 / 256.0, 1.0 / 256.0, 1.0), 0.0)
+}

@@ -1,0 +1,407 @@
+//! A larynx and the airway above it. Each glottal cycle is drawn separately,
+//! so jitter, alternating pulses and chaos arise where they do in an animal.
+//! Throat, mouth and nose are lengths of tube joined by their areas, which
+//! gives every resonance up to the limit of hearing and keeps moves smooth.
+
+/// Speed of sound in warm, moist breath.
+const SOUND: f32 = 350.0
+
+/// Samples held by each of the five stretches of tube.
+const LINE: u32 = 256
+
+const MASK: u32 = LINE - 1u32
+
+const TURN: f32 = 6.2831855
+
+/// What the animal is doing with its body at one moment.
+@copy
+pub struct Pose {
+    /// Rate of the vocal folds in hertz.
+    pub pitch: f32,
+    /// Strength of voicing.
+    pub press: f32,
+    /// Share of each cycle the folds stand open. Tense voices are short.
+    pub open: f32,
+    /// Where the source spectrum starts to fall away, in hertz.
+    pub edge: f32,
+    /// Lift of the upper harmonics in a voice raised by effort.
+    pub shout: f32,
+    /// Depth of cycle-to-cycle chaos.
+    pub rough: f32,
+    /// Slow unsteadiness of pitch and force.
+    pub sway: f32,
+    /// Weakening of every second cycle.
+    pub split: f32,
+    /// Depth and relative rate of the slower false folds.
+    pub flutter: f32,
+    pub flap: f32,
+    /// Turbulence at the glottis and its upper limit in hertz.
+    pub breath: f32,
+    pub air: f32,
+    /// Turbulence at the teeth.
+    pub spit: f32,
+    /// Glottis to lips in metres.
+    pub length: f32,
+    pub jaw: f32,
+    pub lips: f32,
+    pub nose: f32,
+    /// Bandwidth of the resonances in hertz.
+    pub damp: f32,
+}
+
+pub const REST: Pose = Pose {
+    pitch: 100.0,
+    press: 0.0,
+    open: 0.6,
+    edge: 3000.0,
+    shout: 0.0,
+    rough: 0.03,
+    sway: 0.012,
+    split: 0.0,
+    flutter: 0.0,
+    flap: 0.37,
+    breath: 0.0,
+    air: 5000.0,
+    spit: 0.0,
+    length: 0.3,
+    jaw: 0.3,
+    lips: 1.0,
+    nose: 0.0,
+    damp: 80.0,
+}
+
+@copy
+struct Larynx {
+    phase: f32,
+    /// Rate, strength and open share of the current cycle.
+    haste: f32,
+    force: f32,
+    open: f32,
+    chaos: f32,
+    odd: f32,
+    base: f32,
+    low: f32,
+    soft: f32,
+}
+
+/// Another animal of the same kind calling through the same shape of throat.
+@copy
+pub struct Companion {
+    folds: Larynx,
+    pub pitch: f32,
+    pub press: f32,
+    heard: f32,
+}
+
+@copy
+pub struct Airway {
+    pub now: Pose,
+    pub flock: [Companion; 3],
+    folds: Larynx,
+    flap: f32,
+    flap_haste: f32,
+    drift: vec2,
+    air: vec3,
+    lip: f32,
+    nostril: f32,
+    /// Slow pressure that would only move the loudspeaker.
+    still: f32,
+    started: bool,
+    head: u32,
+    // Current values of everything that ramps between poses.
+    drive: vec4,
+    reach: vec4,
+    joint: vec4,
+    lines: [f32; 1280],
+}
+
+pub fn noise(mut seed: u32) -> f32 {
+    seed = seed.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+    (seed >> 8u32).to_f32() * (1.0 / 8388608.0) - 1.0
+}
+
+fn larynx(chaos: f32) -> Larynx {
+    Larynx {
+        phase: 0.999,
+        haste: 1.0,
+        force: 1.0,
+        open: 0.6,
+        chaos: 0.5 + 0.3 * chaos,
+        odd: 0.0,
+        base: 0.0,
+        low: 0.0,
+        soft: 0.0,
+    }
+}
+
+pub fn airway(chaos: f32) -> Airway {
+    let companion = Companion { folds: larynx(-chaos), pitch: 100.0, press: 0.0, heard: 0.0 }
+    Airway {
+        now: REST,
+        flock: [companion; 3],
+        folds: larynx(chaos),
+        flap: 0.0,
+        flap_haste: 1.0,
+        drift: vec2(0.0),
+        air: vec3(0.0),
+        lip: 0.0,
+        nostril: 0.0,
+        still: 0.0,
+        started: false,
+        head: 0u32,
+        drive: vec4(0.0),
+        reach: vec4(4.0),
+        joint: vec4(1.0, 1.0, 0.0, 1.0),
+        lines: [0.0; 1280],
+    }
+}
+
+// Coefficient of a one-pole follower with the given corner.
+pub fn follow(hz: f32, dt: f32) -> f32 {
+    let w = TURN * hz * dt
+    w / (1.0 + w)
+}
+
+// exp(-x) for the small losses along a tube.
+fn fade(x: f32) -> f32 {
+    1.0 / (1.0 + x * (1.0 + x * (0.5 + x * 0.1666667)))
+}
+
+/// Move the current pose toward `goal`, as muscle does, by a share `k`.
+pub fn lean(mut now: Pose, goal: Pose, k: f32) {
+    comptime for f in Pose.fields {
+        now.(f) += (goal.(f) - now.(f)) * k
+    }
+}
+
+// What a two-sample cubic spline leaves of an upward unit step, centred on
+// the step. It removes the harmonics that would fold back as whistles.
+fn corner(x: f32) -> f32 {
+    let a = abs(x)
+    let h = if a < 1.0 {
+        0.5 - a * (0.6666667 - a * a * (0.3333333 - 0.125 * a))
+    } else {
+        let b = 2.0 - a
+        b * b * b * b * 0.04166667
+    }
+    if x < 0.0 {
+        h
+    } else {
+        -h
+    }
+}
+
+// The same for a unit change of slope.
+fn crease(x: f32) -> f32 {
+    let a = abs(x)
+    if a < 1.0 {
+        0.23333333 - a * (0.5 - a * (0.3333333 - a * a * (0.08333333 - 0.025 * a)))
+    } else if a < 2.0 {
+        let b = 2.0 - a
+        b * b * b * b * b * 0.00833333
+    } else {
+        0.0
+    }
+}
+
+// One sample of glottal flow derivative in `x` and the opening in `y`.
+fn pulse(mut l: Larynx, step: f32, p: Pose, tilt: vec3, mut seed: u32) -> vec2 {
+    l.phase += step * l.haste
+    if l.phase >= 1.0 {
+        l.phase -= 1.0
+        // The logistic map never settles, yet is never merely random.
+        l.chaos = 3.93 * l.chaos * (1.0 - l.chaos)
+        l.odd = 1.0 - l.odd
+        let wild = l.chaos - 0.5
+        l.haste = 1.0 + p.rough * (0.72 * wild + 0.16 * noise(mut seed))
+        let weak = p.split * l.odd + p.rough * (0.55 - 0.9 * wild)
+        l.force = max(1.0 - weak, 0.1) * (1.0 + 0.1 * p.rough * noise(mut seed))
+        let limit = 1.0 - 2.2 * step * l.haste
+        l.open = clamp(p.open * (1.0 + 0.3 * p.rough * wild), 0.15, max(limit, 0.2))
+    }
+    let speed = step * l.haste
+    let past = l.phase - l.open
+    let mut push = 0.0
+    let mut gap = 0.0
+    if past < 0.0 {
+        let u = l.phase / l.open
+        push = u * (2.0 - 3.0 * u)
+        gap = 6.75 * u * u * (1.0 - u)
+    }
+    // The folds clap shut in an instant and part at a slant.
+    let slant = 2.0 * speed / l.open
+    if abs(past) < 2.0 * speed {
+        push += corner(past / speed) + 2.0 * slant * crease(past / speed)
+    }
+    if l.phase < 2.0 * speed {
+        push += slant * crease(l.phase / speed)
+    } else if l.phase > 1.0 - 2.0 * speed {
+        push += slant * crease((1.0 - l.phase) / speed)
+    }
+    push *= l.force
+    l.base += tilt.z * (push - l.base)
+    l.low += tilt.x * (push + p.shout * (push - l.base) - l.low)
+    l.soft += tilt.y * (l.low - l.soft)
+    vec2(l.soft, gap)
+}
+
+// Corners of the source filter for a pose.
+fn slope(p: Pose, dt: f32) -> vec3 {
+    vec3(follow(p.edge, dt), follow(3.0 * p.edge, dt), follow(SOUND / p.length, dt))
+}
+
+// Loud air stiffens. Peaks round off below full scale.
+pub fn swell(x: f32) -> f32 {
+    let y = clamp(x, -3.0, 3.0)
+    y * (27.0 + y * y) / (27.0 + 9.0 * y * y)
+}
+
+// Read a line `delay` samples back through a cubic.
+fn tap(lines: [f32], row: u32, head: u32, delay: f32) -> f32 {
+    let whole = delay.trunc_i32()
+    let f = delay - whole.to_f32()
+    let at = head.wrapping_sub(whole.to_u32())
+    let base = row * LINE
+    let a = lines[(base + (at.wrapping_add(1u32) & MASK)).to_usize()]
+    let b = lines[(base + (at & MASK)).to_usize()]
+    let c = lines[(base + (at.wrapping_sub(1u32) & MASK)).to_usize()]
+    let d = lines[(base + (at.wrapping_sub(2u32) & MASK)).to_usize()]
+    let g = f - 1.0
+    let h = f - 2.0
+    let k = f + 1.0
+    -0.1666667 * f * g * h * a + 0.5 * k * g * h * b - 0.5 * k * f * h * c + 0.1666667 * k * f * g * d
+}
+
+/// Add `count` samples from `from` onward, easing into the current pose.
+pub fn sing(mut a: Airway, mut out: [f32], from: usize, count: usize, dt: f32, gain: vec2, mut seed: u32) {
+    let span = count.to_f32()
+    // No living voice holds still. Both wander within a tenth of a second.
+    let k = span * dt / 0.07
+    let stir = 2.0 / sqrt(k) * vec2(noise(mut seed), noise(mut seed))
+    a.drift = a.drift + k * (stir - a.drift)
+    let mut p = a.now
+    p.pitch *= 1.0 + p.sway * a.drift.x
+    p.press *= max(1.0 + 6.0 * p.sway * a.drift.y, 0.0)
+    let samples = 1.0 / (SOUND * dt)
+    // The nose branches off at the soft palate, just short of halfway.
+    let back = 0.46 * p.length
+    let middle = 0.39 * p.length
+    let front = 0.15 * p.length
+    let passage = 0.62 * p.length
+    let limit = LINE.to_f32() - 4.0
+    let reach = vec4(clamp(2.0 * back * samples, 2.0, limit), clamp(middle * samples, 2.0, limit), clamp(2.0 * front * samples, 2.0, limit), clamp(2.0 * passage * samples, 2.0, limit))
+    let mouth = 0.5 + 2.1 * p.jaw
+    let opening = p.lips * p.jaw * (0.5 + 3.2 * p.jaw)
+    let nose = 0.75 * p.nose
+    let sum = 2.0 / (1.0 + mouth + nose)
+    let joint = vec4(sum, sum * mouth, sum * nose, 2.0 * mouth / (mouth + opening))
+    let drive = vec4(p.pitch * dt, p.press, p.breath, p.spit)
+    if !a.started {
+        a.started = true
+        a.drive = vec4(drive.x, 0.0, 0.0, 0.0)
+        a.reach = reach
+        a.joint = joint
+    }
+    let turn = (drive - a.drive) / span
+    let stretch = (reach - a.reach) / span
+    let morph = (joint - a.joint) / span
+    let loss = 3.1415927 * p.damp / SOUND
+    let keep = vec4(fade(2.0 * loss * back), fade(loss * middle), fade(2.0 * loss * front), fade(2.6 * loss * passage))
+    // A wide mouth lets high notes out instead of reflecting them.
+    let radius = 0.064 * sqrt(p.length) * (0.35 + 0.65 * p.jaw)
+    let lip = SOUND * dt / radius
+    let lip_k = lip / (1.0 + lip)
+    let nose_k = follow(1900.0 * sqrt(0.3 / p.length), dt)
+    let tilt = slope(p, dt)
+    let air_k = follow(p.air, dt)
+    let quick = follow(30.0, dt)
+    let still_k = follow(22.0, dt)
+    let thin_k = follow(2600.0, dt)
+    let voiced = clamp(4.0 * p.press, 0.0, 1.0)
+    let closed = 0.66 + 0.29 * voiced
+    let mut drive_now = a.drive
+    let mut reach_now = a.reach
+    let mut joint_now = a.joint
+    let mut level = gain.x
+    let step = (gain.y - gain.x) / span
+    for i in from..from + count {
+        level += step
+        drive_now = drive_now + turn
+        reach_now = reach_now + stretch
+        joint_now = joint_now + morph
+        let voice = pulse(mut a.folds, drive_now.x, p, tilt, mut seed)
+        a.flap += drive_now.x * p.flap * a.flap_haste
+        if a.flap >= 1.0 {
+            a.flap -= 1.0
+            a.flap_haste = 1.0 + (0.12 + 0.5 * p.rough) * noise(mut seed)
+        }
+        let dip = 2.0 * a.flap - 1.0
+        let beat = 1.0 - p.flutter * dip * dip
+        let hiss = noise(mut seed)
+        // Two poles make it breath rather than static. A third lifts out the
+        // thin part that teeth make.
+        a.air.x += air_k * (hiss - a.air.x)
+        a.air.y += air_k * (a.air.x - a.air.y)
+        a.air.z += thin_k * (a.air.y - a.air.z)
+        let jet = 2.0 * a.air.y * drive_now.z * beat * (1.0 - voiced * (0.62 - 1.2 * voice.y))
+        let mut source = voice.x * drive_now.y * beat + jet
+        for j in 0usize..3usize {
+            let other = a.flock[j]
+            if other.press + other.heard > 0.001 {
+                a.flock[j].heard += quick * (other.press - other.heard)
+                source += other.heard * pulse(mut a.flock[j].folds, other.pitch * dt, p, tilt, mut seed).x
+            }
+        }
+        let throat = source + (closed - 0.3 * voice.y) * keep.x * tap(a.lines, 0u32, a.head, reach_now.x)
+        let returned = keep.y * tap(a.lines, 2u32, a.head, reach_now.y)
+        let nostril = keep.w * tap(a.lines, 4u32, a.head, reach_now.w)
+        a.nostril += nose_k * (nostril - a.nostril)
+        let inner = -0.95 * a.nostril
+        let palate = joint_now.x * throat + joint_now.y * returned + joint_now.z * inner
+        let forward = keep.y * tap(a.lines, 1u32, a.head, reach_now.y)
+        let lips = keep.z * tap(a.lines, 3u32, a.head, reach_now.z)
+        a.lip += lip_k * (lips - a.lip)
+        let echo = -0.95 * a.lip
+        let teeth = joint_now.w * forward + (2.0 - joint_now.w) * echo
+        let head = (a.head & MASK).to_usize()
+        a.lines[head] = palate - throat
+        a.lines[head + 256usize] = palate - returned
+        a.lines[head + 512usize] = teeth - forward
+        a.lines[head + 768usize] = teeth - echo + 4.0 * drive_now.w * (a.air.y - a.air.z) * beat
+        a.lines[head + 1024usize] = palate - inner
+        a.head = a.head.wrapping_add(1u32)
+        let sound = opening * (lips - echo) + nose * (nostril - inner)
+        a.still += still_k * (sound - a.still)
+        out[i] = out[i] + swell(level * (sound - a.still))
+    }
+    a.drive = drive_now
+    a.reach = reach_now
+    a.joint = joint_now
+}
+
+// Strength of one frequency in a voice held at a steady 1900 Hz.
+fn ring(hz: f32) -> f32 {
+    let dt = 1.0 / 48000.0
+    let steady = Pose { rough: 0.0, open: 0.45, edge: 9000.0, shout: 1.5, length: 0.1, ..REST }
+    let tilt = slope(steady, dt)
+    let mut folds = larynx(0.0)
+    let mut seed = 1u32
+    let mut sum = vec2(0.0)
+    for i in 0..9600 {
+        let x = pulse(mut folds, 1900.0 * dt, steady, tilt, mut seed).x
+        // A Hann window keeps the strong partials from leaking into the gaps.
+        let w = 0.5 - 0.5 * cos(TURN * i.to_f32() / 9600.0)
+        let turn = TURN * fract(hz * dt * i.to_f32())
+        sum = sum + x * w * vec2(cos(turn), sin(turn))
+    }
+    sum.len()
+}
+
+test "overtones past the limit of hearing do not fold back" {
+    let loud = ring(1900.0)
+    // Where the 25th, 24th and 20th harmonics would land.
+    for hz in [500.0, 2400.0, 10000.0] {
+        assert ring(hz) < 0.0005 * loud
+    }
+    assert ring(5700.0) > 0.05 * loud
+}

@@ -1,0 +1,735 @@
+//! What each bird and frog sings, note by note, after published sonograms.
+//! A singer has learned its own versions: the same key always recalls the
+//! same phrases, so an individual can be recognised and never drones.
+
+use crate.nature.dsp.{recall, chance, between, noise}
+
+pub const NOBODY: i32 = 0
+
+pub const HERMIT_THRUSH: i32 = 1
+
+pub const FEE_BEE: i32 = 2
+
+pub const CHICKADEE: i32 = 3
+
+pub const YELLOW_WARBLER: i32 = 4
+
+pub const GREEN_WARBLER: i32 = 5
+
+pub const WOODPECKER: i32 = 6
+
+pub const CUCKOO: i32 = 7
+
+pub const JAY: i32 = 8
+
+pub const RAVEN: i32 = 9
+
+pub const MEADOWLARK: i32 = 10
+
+pub const SKYLARK: i32 = 11
+
+pub const CANYON_WREN: i32 = 12
+
+pub const BLACKBIRD: i32 = 13
+
+pub const SPARROW: i32 = 14
+
+pub const SNIPE: i32 = 15
+
+pub const HORNED_OWL: i32 = 16
+
+pub const SAW_WHET: i32 = 17
+
+pub const LOON: i32 = 18
+
+pub const TREMOLO: i32 = 19
+
+pub const POORWILL: i32 = 20
+
+pub const PEEPER: i32 = 21
+
+pub const TREE_FROG: i32 = 22
+
+pub const BULLFROG: i32 = 23
+
+pub const SPECIES: i32 = 24
+
+@copy
+pub struct Note {
+    /// Pitch at the start, middle and end.
+    pub hz: vec3,
+    /// No length ends the song.
+    pub seconds: f32,
+    /// Silence before the next note.
+    pub gap: f32,
+    pub gain: f32,
+    /// Seconds to swell and to fade. Zero ties a note to its neighbour.
+    pub swell: f32,
+    pub fade: f32,
+    /// A struck sound decays from its first instant with this time constant.
+    pub knock: f32,
+    /// Rate and depth of vibrato, then of tremor in loudness.
+    pub trill: vec2,
+    pub tremor: vec2,
+    /// Harmonic the energy gathers around, how many share it, and how torn
+    /// the voice is.
+    pub formant: f32,
+    pub spread: f32,
+    pub rasp: f32,
+    /// Pitch ratio and level of the second voice of a syrinx.
+    pub duet: vec2,
+}
+
+const PURE: Note = Note {
+    hz: vec3(0.0),
+    seconds: 0.0,
+    gap: 0.0,
+    gain: 1.0,
+    swell: 0.018,
+    fade: 0.025,
+    knock: 0.0,
+    trill: vec2(0.0),
+    tremor: vec2(0.0),
+    formant: 1.0,
+    spread: 0.05,
+    rasp: 0.0,
+    duet: vec2(0.0),
+}
+
+@copy
+pub struct Habit {
+    /// Amplitude at twenty metres.
+    pub level: f32,
+    /// Usual distances from the listener.
+    pub near: f32,
+    pub far: f32,
+    /// Seconds between songs, and songs before moving on.
+    pub least: f32,
+    pub most: f32,
+    pub bout: f32,
+    /// How strongly the surroundings answer.
+    pub echo: f32,
+}
+
+fn habits(level: f32, near: f32, far: f32, least: f32, most: f32, bout: f32, echo: f32) -> Habit {
+    Habit { level, near, far, least, most, bout, echo }
+}
+
+pub fn habit(species: i32) -> Habit {
+    match species {
+        HERMIT_THRUSH => habits(0.034, 24.0, 80.0, 1.7, 3.6, 16.0, 1.25),
+        FEE_BEE => habits(0.022, 16.0, 60.0, 2.4, 5.5, 9.0, 0.9),
+        CHICKADEE => habits(0.012, 9.0, 32.0, 2.0, 7.0, 4.0, 0.6),
+        YELLOW_WARBLER => habits(0.02, 14.0, 48.0, 4.5, 9.0, 9.0, 0.8),
+        GREEN_WARBLER => habits(0.016, 16.0, 55.0, 4.0, 9.0, 10.0, 0.8),
+        WOODPECKER => habits(0.05, 55.0, 170.0, 8.0, 22.0, 5.0, 1.5),
+        CUCKOO => habits(0.075, 130.0, 300.0, 12.0, 30.0, 2.0, 1.2),
+        JAY => habits(0.03, 25.0, 110.0, 5.0, 16.0, 3.0, 1.0),
+        RAVEN => habits(0.09, 140.0, 420.0, 5.0, 19.0, 3.0, 1.4),
+        MEADOWLARK => habits(0.036, 30.0, 110.0, 5.0, 10.0, 9.0, 0.7),
+        SKYLARK => habits(0.013, 35.0, 80.0, 6.0, 20.0, 2.0, 0.4),
+        CANYON_WREN => habits(0.04, 45.0, 140.0, 12.0, 28.0, 4.0, 1.7),
+        BLACKBIRD => habits(0.03, 14.0, 60.0, 4.0, 9.0, 8.0, 0.7),
+        SPARROW => habits(0.026, 20.0, 80.0, 6.0, 13.0, 8.0, 1.1),
+        SNIPE => habits(0.045, 60.0, 150.0, 6.0, 15.0, 6.0, 0.9),
+        HORNED_OWL => habits(0.085, 90.0, 260.0, 14.0, 30.0, 5.0, 1.5),
+        SAW_WHET => habits(0.022, 50.0, 140.0, 20.0, 60.0, 2.0, 1.2),
+        LOON => habits(0.34, 280.0, 620.0, 9.0, 34.0, 3.0, 2.0),
+        TREMOLO => habits(0.24, 260.0, 560.0, 12.0, 36.0, 2.0, 1.9),
+        POORWILL => habits(0.03, 35.0, 120.0, 12.0, 40.0, 2.0, 0.9),
+        PEEPER => habits(0.013, 10.0, 42.0, 3.0, 12.0, 4.0, 0.4),
+        TREE_FROG => habits(0.017, 10.0, 48.0, 3.0, 14.0, 4.0, 0.4),
+        BULLFROG => habits(0.028, 18.0, 70.0, 14.0, 45.0, 3.0, 0.6),
+        _ => habits(0.0, 20.0, 40.0, 4.0, 11.0, 1.0, 0.0),
+    }
+}
+
+fn whistle(a: f32, b: f32, c: f32, seconds: f32, gap: f32, gain: f32) -> Note {
+    Note { hz: vec3(a, b, c), seconds, gap, gain, ..PURE }
+}
+
+/// The note at `step` of a singer's current song. `key` is the individual
+/// and `song` chooses among the songs it knows.
+pub fn note(species: i32, step: i32, song: i32, key: u32, mut seed: u32) -> Note {
+    let own = recall(key)
+    let n = (step + 1).to_u32()
+    let theme = key.wrapping_add(song.to_u32().wrapping_mul(7919u32))
+    let bit = |k: u32| recall(theme.wrapping_add(n.wrapping_mul(131u32)).wrapping_add(k.wrapping_mul(17389u32)))
+    let t = step.to_f32()
+    match species {
+        HERMIT_THRUSH => {
+            // One long steady whistle, then a rush of notes built on whole
+            // multiples of an unheard fundamental, spiralling into the air.
+            let intro = 2250.0 + 1500.0 * recall(theme)
+            if step == 0 {
+                return Note {
+                    swell: 0.05,
+                    fade: 0.03,
+                    spread: 0.02,
+                    ..whistle(intro, intro, intro * 0.997, 0.24 + 0.07 * own, 0.028, 0.72),
+                }
+            }
+            if step > 11 {
+                return PURE
+            }
+            let root = intro / (3.0 + (recall(theme + 5u32) * 1.99).floor())
+            let turn = 3.0 + (bit(1u32) * 5.99).floor()
+            let hz = min(root * turn, 7400.0)
+            let next = hz * (1.0 + 0.12 * (bit(2u32) - 0.5))
+            let quiver = if bit(3u32) > 0.45 {
+                vec2(34.0 + 26.0 * bit(4u32), 0.035 + 0.06 * bit(5u32))
+            } else {
+                vec2(0.0)
+            }
+            let pair = if bit(6u32) > 0.5 {
+                vec2((turn + 1.0) / turn, 0.55)
+            } else {
+                vec2(0.0)
+            }
+            let dim = 1.0 - 0.068 * t
+            Note {
+                swell: 0.009,
+                fade: 0.03,
+                trill: quiver,
+                duet: pair,
+                ..whistle(hz, hz * (1.0 + 0.03 * bit(7u32)), next, 0.06 + 0.085 * bit(8u32), 0.022 * bit(9u32), dim * (0.55 + 0.45 * bit(10u32))),
+            }
+        },
+        FEE_BEE => {
+            // Two pure tones a little more than a whole step apart. Now and
+            // then a male shifts the pair down and keeps the interval.
+            let shift = (0.965 + 0.07 * own) * if song % 3 == 2 {
+                0.9
+            } else {
+                1.0
+            }
+            match step {
+                0 => Note {
+                    swell: 0.045,
+                    fade: 0.05,
+                    spread: 0.02,
+                    ..whistle(4080.0 * shift, 3985.0 * shift, 3870.0 * shift, 0.38, 0.115, 0.9),
+                },
+                1 => Note {
+                    swell: 0.035,
+                    fade: 0.045,
+                    spread: 0.02,
+                    ..whistle(3410.0 * shift, 3405.0 * shift, 3400.0 * shift, 0.17, 0.0, 1.0),
+                },
+                2 => Note {
+                    swell: 0.045,
+                    fade: 0.06,
+                    spread: 0.02,
+                    ..whistle(3400.0 * shift, 3395.0 * shift, 3380.0 * shift, 0.22, 0.0, 0.93),
+                },
+                _ => PURE,
+            }
+        },
+        CHICKADEE => {
+            let count = 5 + (recall(theme) * 3.99).trunc_i32()
+            if step == 0 || step == 1 {
+                return whistle(6900.0 - 500.0 * t, 7700.0 - 700.0 * t, 5700.0, 0.056, 0.024, 0.5)
+            }
+            if step == 2 {
+                return Note {
+                    rasp: 0.32,
+                    spread: 0.7,
+                    tremor: vec2(210.0, 0.5),
+                    ..whistle(4300.0, 4900.0, 4000.0, 0.075, 0.026, 0.55),
+                }
+            }
+            if step >= count {
+                return PURE
+            }
+            let root = 412.0 + 26.0 * own
+            Note {
+                formant: 9.0,
+                spread: 1.85,
+                rasp: 0.13,
+                swell: 0.012,
+                fade: 0.05,
+                ..whistle(root, root * 1.02, root * 0.96, 0.135, 0.038, 0.9),
+            }
+        },
+        YELLOW_WARBLER => {
+            // Sweet sweet sweet sweet I'm so sweet.
+            let base = 4150.0 + 500.0 * own
+            if step < 4 {
+                return whistle(base * 1.34, base * 1.05, base * 1.42, 0.1, 0.064, 0.6 + 0.1 * t)
+            }
+            if step < 7 {
+                return whistle(base * 1.62, base * 1.31, base * 1.02, 0.066, 0.036, 1.0)
+            }
+            match step {
+                7 => whistle(base * 0.94, base * 1.2, base * 1.66, 0.15, 0.03, 1.0),
+                8 => if song % 2 == 0 {
+                    whistle(base * 1.6, base * 1.2, base * 0.98, 0.1, 0.0, 0.8)
+                } else {
+                    PURE
+                },
+                _ => PURE,
+            }
+        },
+        GREEN_WARBLER => {
+            // Buzzy and drowsy: zee zee zee zoo zee, or zoo zee zoo zoo zee.
+            if step > 4 {
+                return PURE
+            }
+            let quick = song % 2 == 0
+            let high = if quick {
+                step != 3
+            } else {
+                step == 1 || step == 4
+            }
+            let hz = (0.96 + 0.08 * own) * if high {
+                5650.0
+            } else {
+                4480.0
+            }
+            let length = if quick && step < 3 {
+                0.09
+            } else {
+                0.235
+            }
+            Note {
+                trill: vec2(104.0, 0.055),
+                spread: 0.12,
+                swell: 0.03,
+                fade: 0.04,
+                ..whistle(hz, hz * 1.01, hz, length, 0.045, 0.85 + 0.04 * t),
+            }
+        },
+        WOODPECKER => {
+            // A small one rattles 26 beats in a second. A big one is slower,
+            // deeper, and trails away as it quickens.
+            let big = own > 0.55
+            let beats = if big {
+                20 + (6.0 * recall(theme)).trunc_i32()
+            } else {
+                19 + (8.0 * recall(theme)).trunc_i32()
+            }
+            if step >= beats {
+                return PURE
+            }
+            let u = t / beats.to_f32()
+            let limb = recall(key + 3u32)
+            let hz = if big {
+                560.0 + 330.0 * limb
+            } else {
+                1050.0 + 620.0 * limb
+            }
+            let period = if big {
+                0.07 - 0.017 * u
+            } else {
+                0.0385
+            }
+            let force = if big {
+                1.0 - 0.66 * u * u
+            } else {
+                0.8 + 0.2 * min(1.0, t * 0.3)
+            }
+            let hit = hz * (1.0 + 0.03 * noise(mut seed))
+            Note {
+                knock: 7.5 / hz,
+                rasp: 0.16,
+                spread: 0.5,
+                duet: vec2(2.37, 0.42),
+                swell: 0.0004,
+                fade: 0.004,
+                ..whistle(hit * 1.06, hit, hit, 0.031, period - 0.031, force * between(0.86, 1.0, mut seed)),
+            }
+        },
+        CUCKOO => {
+            let calls = 9 + (recall(theme) * 13.0).trunc_i32()
+            if step >= calls * 2 {
+                return PURE
+            }
+            let tone = 0.965 + 0.07 * own
+            if step % 2 == 0 {
+                return Note {
+                    swell: 0.025,
+                    fade: 0.05,
+                    spread: 0.13,
+                    ..whistle(668.0 * tone, 697.0 * tone, 640.0 * tone, 0.135, 0.095, 0.92),
+                }
+            }
+            Note {
+                swell: 0.035,
+                fade: 0.07,
+                spread: 0.1,
+                ..whistle(538.0 * tone, 549.0 * tone, 532.0 * tone, 0.215, 0.79 + 0.05 * chance(mut seed), 1.0),
+            }
+        },
+        JAY => {
+            if step >= 2 + (recall(theme) * 3.9).trunc_i32() {
+                return PURE
+            }
+            let root = 590.0 + 60.0 * own
+            Note {
+                formant: 6.0,
+                spread: 1.7,
+                rasp: 0.42,
+                swell: 0.014,
+                fade: 0.05,
+                tremor: vec2(83.0, 0.24),
+                ..whistle(root * 1.09, root * 1.06, root * 0.87, 0.2 + 0.08 * own, 0.1 + 0.05 * chance(mut seed), 1.0),
+            }
+        },
+        RAVEN => {
+            // Mostly a deep croak. Some songs are the hollow, watery tok.
+            if song % 5 == 4 {
+                if step > 2 {
+                    return PURE
+                }
+                return Note {
+                    knock: 0.03,
+                    spread: 0.5,
+                    swell: 0.003,
+                    fade: 0.02,
+                    duet: vec2(1.9, 0.3),
+                    ..whistle(880.0, 690.0, 600.0, 0.09, 0.22, 0.75),
+                }
+            }
+            if step >= 2 + (recall(theme) * 2.9).trunc_i32() {
+                return PURE
+            }
+            let root = 262.0 + 44.0 * own
+            Note {
+                formant: 4.0,
+                spread: 1.75,
+                rasp: 0.34,
+                duet: vec2(7.0, 0.34),
+                swell: 0.03,
+                fade: 0.09,
+                tremor: vec2(47.0, 0.42),
+                ..whistle(root, root * 1.12, root * 0.82, 0.29 + 0.1 * bit(1u32), 0.22 + 0.12 * chance(mut seed), 1.0),
+            }
+        },
+        MEADOWLARK => {
+            // Clear flutes that slur downward, then a liquid jumble.
+            let slow = 3 + (recall(theme) * 1.99).trunc_i32()
+            if step < slow {
+                let hz = 1780.0 + 1050.0 * bit(1u32)
+                return Note {
+                    swell: 0.03,
+                    fade: 0.04,
+                    ..whistle(hz * (1.0 + 0.14 * bit(2u32)), hz, hz * (0.82 + 0.12 * bit(3u32)), 0.15 + 0.13 * bit(4u32), 0.05, 0.9),
+                }
+            }
+            if step > slow + 7 {
+                return PURE
+            }
+            let hz = 1600.0 + 2100.0 * bit(5u32)
+            Note {
+                swell: 0.008,
+                fade: 0.014,
+                duet: vec2(1.31, 0.4),
+                ..whistle(hz, hz * (0.8 + 0.5 * bit(6u32)), hz * (0.7 + 0.5 * bit(7u32)), 0.042 + 0.035 * bit(8u32), 0.012, 0.8),
+            }
+        },
+        SKYLARK => {
+            // Hovering high up, one syllable after another without a breath.
+            if step > 560 {
+                return PURE
+            }
+            let part = (step / 5).to_u32().wrapping_mul(97u32).wrapping_add(theme)
+            let hz = 2500.0 + 2900.0 * recall(part)
+            let bend = 0.72 + 0.62 * recall(part + 1u32)
+            let tail = 0.74 + 0.5 * recall(part + 2u32)
+            let rate = 0.066 + 0.07 * recall(part + 3u32)
+            Note {
+                swell: 0.008,
+                fade: 0.016,
+                trill: vec2(58.0, 0.05 * recall(part + 4u32)),
+                ..whistle(hz, hz * bend, hz * tail, rate * 0.72, rate * 0.28, 0.6 + 0.4 * recall(part + 5u32)),
+            }
+        },
+        CANYON_WREN => {
+            // A cascade of slurs falling down the rock and slowing as it goes.
+            if step > 13 {
+                return PURE
+            }
+            let u = t / 13.0
+            let hz = 5900.0 * exp(-1.12 * u) * (0.96 + 0.08 * own)
+            Note {
+                swell: 0.012,
+                fade: 0.05,
+                spread: 0.06,
+                ..whistle(hz * 1.16, hz * 1.04, hz * 0.86, 0.075 + 0.13 * u, 0.028 + 0.085 * u * u, 1.0 - 0.3 * u),
+            }
+        },
+        BLACKBIRD => match step {
+            // Conk-la-ree. The last note is a hard, bright buzz.
+            0 => Note { spread: 0.4, ..whistle(1250.0, 1130.0, 1060.0, 0.075, 0.04, 0.55) },
+            1 => whistle(2050.0 + 300.0 * own, 2900.0, 2500.0, 0.09, 0.03, 0.7),
+            2 => Note {
+                trill: vec2(96.0 + 18.0 * own, 0.13),
+                tremor: vec2(96.0 + 18.0 * own, 0.35),
+                spread: 0.35,
+                swell: 0.05,
+                fade: 0.12,
+                duet: vec2(1.27, 0.35),
+                ..whistle(3050.0, 3250.0, 2950.0, 0.6 + 0.16 * own, 0.0, 1.0),
+            },
+            _ => PURE,
+        },
+        SPARROW => {
+            // Two long pure whistles, then three wavering triplets.
+            let low = 3050.0 + 420.0 * own
+            let high = low * 1.26
+            if step == 0 {
+                return Note {
+                    swell: 0.05,
+                    fade: 0.04,
+                    spread: 0.015,
+                    ..whistle(low, low, low, 0.4, 0.09, 0.8),
+                }
+            }
+            if step == 1 {
+                return Note {
+                    swell: 0.05,
+                    fade: 0.05,
+                    spread: 0.015,
+                    ..whistle(high, high, high * 0.995, 0.48, 0.11, 1.0),
+                }
+            }
+            if step > 10 {
+                return PURE
+            }
+            let beat = (step - 2) % 3
+            let length = if beat == 1 {
+                0.062
+            } else {
+                0.118
+            }
+            Note {
+                spread: 0.015,
+                ..whistle(high * 0.985, high * 0.985, high * 0.98, length, if beat == 2 {
+                    0.085
+                } else {
+                    0.018
+                }, 0.9 - 0.05 * (t - 2.0)),
+            }
+        },
+        SNIPE => {
+            // Air through the outer tail feathers in a dive, not a voice.
+            if step > 27 {
+                return PURE
+            }
+            let u = t / 27.0
+            let hz = 352.0 + 78.0 * u
+            Note {
+                formant: 1.0,
+                spread: 0.24,
+                duet: vec2(3.0, 0.42),
+                swell: 0.024,
+                fade: 0.03,
+                ..whistle(hz, hz * 1.05, hz * 0.99, 0.066, 0.026 - 0.006 * u, 0.12 + 0.88 * sin(2.2 * u) * u * 1.24),
+            }
+        },
+        HORNED_OWL => {
+            // The female is larger yet higher, and says more.
+            let female = key % 2u32 == 1u32
+            let hz = if female {
+                374.0 + 22.0 * own
+            } else {
+                306.0 + 22.0 * own
+            }
+            let lengths = if female {
+                [0.17, 0.12, 0.12, 0.34, 0.3, 0.3, 0.0]
+            } else {
+                [0.32, 0.12, 0.27, 0.42, 0.4, 0.0, 0.0]
+            }
+            let gaps = if female {
+                [0.16, 0.08, 0.16, 0.34, 0.32, 0.0, 0.0]
+            } else {
+                [0.42, 0.09, 0.5, 0.44, 0.0, 0.0, 0.0]
+            }
+            let i = min(step, 6).to_usize()
+            Note {
+                swell: 0.045,
+                fade: 0.09,
+                spread: 0.2,
+                trill: vec2(24.0, 0.004),
+                ..whistle(hz * 0.985, hz, hz * 0.95, lengths[i], gaps[i], if lengths[i] > 0.2 {
+                    1.0
+                } else {
+                    0.7
+                }),
+            }
+        },
+        SAW_WHET => {
+            if step > 46 {
+                return PURE
+            }
+            let hz = 1090.0 + 60.0 * own
+            Note {
+                swell: 0.025,
+                fade: 0.04,
+                spread: 0.03,
+                ..whistle(hz * 0.985, hz, hz * 0.99, 0.125, 0.36 + 0.012 * noise(mut seed), min(1.0, 0.3 + 0.1 * t)),
+            }
+        },
+        LOON => loon(step, song, own),
+        TREMOLO => {
+            if step > 9 {
+                return PURE
+            }
+            let hz = 985.0 + 90.0 * own + 13.0 * t
+            let arch = 0.55 + 0.1 * t - 0.0095 * t * t
+            Note {
+                swell: 0.016,
+                fade: 0.026,
+                spread: 0.24,
+                ..whistle(hz * 0.92, hz * 1.13, hz * 0.94, 0.081, 0.017, arch),
+            }
+        },
+        POORWILL => {
+            if step >= 2 * (22 + (recall(theme) * 30.0).trunc_i32()) {
+                return PURE
+            }
+            let tone = 0.97 + 0.06 * own
+            if step % 2 == 0 {
+                return Note {
+                    swell: 0.02,
+                    fade: 0.03,
+                    spread: 0.06,
+                    ..whistle(1540.0 * tone, 1360.0 * tone, 1190.0 * tone, 0.125, 0.05, 0.75),
+                }
+            }
+            Note {
+                swell: 0.03,
+                fade: 0.04,
+                spread: 0.06,
+                ..whistle(1230.0 * tone, 1830.0 * tone, 1400.0 * tone, 0.2, 0.55 + 0.03 * noise(mut seed), 1.0),
+            }
+        },
+        PEEPER => {
+            if step > 13 {
+                return PURE
+            }
+            let hz = 2780.0 + 330.0 * own
+            Note {
+                swell: 0.018,
+                fade: 0.022,
+                spread: 0.03,
+                ..whistle(hz, hz * 1.05, hz * 1.1, 0.125, 0.78 + 0.22 * recall(key + 9u32) + 0.05 * noise(mut seed), 1.0),
+            }
+        },
+        TREE_FROG => {
+            // Two pulsed parts, the second rising: krek-ek.
+            if step > 23 {
+                return PURE
+            }
+            let root = 1120.0 + 130.0 * own
+            if step % 2 == 0 {
+                return Note {
+                    spread: 0.75,
+                    rasp: 0.05,
+                    duet: vec2(2.0, 0.8),
+                    tremor: vec2(92.0, 0.92),
+                    swell: 0.05,
+                    fade: 0.012,
+                    ..whistle(root * 0.93, root, root * 1.05, 0.19, 0.03, 0.85),
+                }
+            }
+            Note {
+                spread: 0.75,
+                rasp: 0.05,
+                duet: vec2(2.0, 0.9),
+                tremor: vec2(76.0, 0.88),
+                swell: 0.01,
+                fade: 0.03,
+                ..whistle(root * 1.08, root * 1.16, root * 1.18, 0.1, 0.62 + 0.3 * recall(key + 9u32) + 0.06 * noise(mut seed), 1.0),
+            }
+        },
+        BULLFROG => {
+            if step >= 3 + (recall(theme) * 2.99).trunc_i32() {
+                return PURE
+            }
+            let root = 93.0 + 17.0 * own
+            Note {
+                formant: 2.0,
+                spread: 1.5,
+                rasp: 0.04,
+                duet: vec2(13.0, 0.14),
+                tremor: vec2(root * 0.5, 0.3),
+                swell: 0.13,
+                fade: 0.2,
+                ..whistle(root * 0.86, root, root * 0.94, 0.62 + 0.12 * own, 0.3 + 0.1 * chance(mut seed), 0.9 + 0.03 * t),
+            }
+        },
+        _ => PURE,
+    }
+}
+
+// A wail holds one pitch, breaks upward to a second, and may fall back.
+// Every part is tied, so the voice never stops between them.
+fn loon(step: i32, song: i32, own: f32) -> Note {
+    let low = 690.0 + 70.0 * own
+    let high = low * 1.42
+    let tied = |a: f32, b: f32, c: f32, seconds: f32, gain: f32| Note {
+        swell: 0.0,
+        fade: 0.0,
+        spread: 0.16,
+        ..whistle(a, b, c, seconds, 0.0, gain),
+    }
+    let form = song % 3
+    match step {
+        0 => Note { swell: 0.16, ..tied(low * 0.95, low, low * 1.02, 0.52, 0.8) },
+        1 => if form == 0 {
+            Note { fade: 0.4, ..tied(low * 1.02, low * 1.03, low * 0.96, 1.15, 0.8) }
+        } else {
+            tied(low * 1.02, low * 1.25, high, 0.13, 0.8)
+        },
+        2 => if form == 0 {
+            PURE
+        } else if form == 1 {
+            Note { fade: 0.42, ..tied(high, high * 1.02, high * 0.96, 1.25, 0.8) }
+        } else {
+            tied(high, high * 1.02, high * 0.98, 0.85, 0.8)
+        },
+        3 => if form == 2 {
+            tied(high * 0.98, low * 1.2, low * 1.03, 0.14, 0.8)
+        } else {
+            PURE
+        },
+        4 => if form == 2 {
+            Note { fade: 0.34, ..tied(low * 1.03, low, low * 0.95, 0.62, 0.8) }
+        } else {
+            PURE
+        },
+        _ => PURE,
+    }
+}
+
+test "every song ends and stays within its instrument" {
+    let mut seed = 9u32
+    for species in 1..SPECIES {
+        for song in 0..12 {
+            let mut seconds = 0.0
+            let mut ended = false
+            for step in 0..900 {
+                let n = note(species, step, song, 77u32 + song.to_u32(), mut seed)
+                if n.seconds == 0.0 {
+                    ended = step > 0
+                    break
+                }
+                assert n.gap >= 0.0 && n.gain > 0.0 && n.gain <= 1.4
+                assert min(n.hz.x, min(n.hz.y, n.hz.z)) > 60.0
+                assert max(n.hz.x, max(n.hz.y, n.hz.z)) < 9000.0
+                seconds += n.seconds + n.gap
+            }
+            assert ended
+            assert seconds > 0.2 && seconds < 90.0
+        }
+    }
+}
+
+test "a thrush repeats a song note for note" {
+    let mut seed = 5u32
+    for step in 0..11 {
+        assert note(HERMIT_THRUSH, step, 4, 31u32, mut seed).hz == note(HERMIT_THRUSH, step, 4, 31u32, mut seed).hz
+    }
+    assert note(HERMIT_THRUSH, 0, 4, 31u32, mut seed).hz != note(HERMIT_THRUSH, 0, 5, 31u32, mut seed).hz
+}

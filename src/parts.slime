@@ -1,0 +1,191 @@
+//! The larger parts of the game, each in files of its own, called side by side.
+
+use sandbox.{Game, Input, Tree}
+
+use crate.creative.{Studio}
+
+use crate.creative.{
+    step as build,
+    says as builder,
+    overlay as sketch,
+    mesh as boxes,
+    claims as builder_claims,
+    leave as leave_studio,
+    keep as keep_studio,
+    restore as restore_studio,
+}
+
+use crate.glow.{Brand}
+
+use crate.mesh.{Mesh}
+
+use crate.moment.{Moment}
+
+use crate.panels.{Hud}
+
+use crate.pick.{model, GLOVE}
+
+use crate.rod.{Angler}
+
+use crate.rod.{
+    step as fish,
+    says as fisher,
+    overlay as gauge,
+    mesh as line,
+    held as rod_held,
+    hand as rod_hand,
+    claims as fisher_claims,
+    leave as leave_rod,
+    keep as keep_rod,
+    restore as restore_rod,
+}
+
+use crate.sound.{Sound}
+
+use crate.torch.{Torch}
+
+use crate.torch.{
+    step as carry,
+    says as bearer,
+    overlay as glare,
+    mesh as flames,
+    light as torch_light,
+    brand as torch_brand,
+    dread as torch_dread,
+    held as torch_held,
+    hand as torch_hand,
+    claims as bearer_claims,
+    leave as leave_torch,
+    keep as keep_torch,
+    restore as restore_torch,
+}
+
+use crate.workshop.{Shop}
+
+use crate.workshop.{
+    step as work,
+    says as worker,
+    overlay as notes,
+    mesh as goods,
+    claims as worker_claims,
+    leave as leave_shop,
+    keep as keep_shop,
+    restore as restore_shop,
+}
+
+pub struct Parts {
+    pub studio: Studio,
+    pub shop: Shop,
+    pub torch: Torch,
+    pub angler: Angler,
+}
+
+/// The first part that has something to say wins the line above the hotbar.
+pub fn step(mut a: Parts, mut g: Game, h: [f32], trees: [Tree], mut input: Input, keys: [f32], now: Moment, mut sound: Sound) -> i32 {
+    let fishing = fish(mut a.angler, mut g, h, trees, mut input, keys, now, mut sound)
+    let building = build(mut a.studio, mut g, h, trees, mut input, keys, now, mut sound)
+    let working = work(mut a.shop, mut g, h, trees, mut input, keys, now, mut sound)
+    let carrying = carry(mut a.torch, mut g, h, trees, mut input, keys, now, mut sound)
+    if fishing != 0 {
+        fishing
+    } else if building != 0 {
+        building
+    } else if working != 0 {
+        working
+    } else {
+        carrying
+    }
+}
+
+/// The words of a notice from 3600 on. Each part has a hundred.
+pub fn says(id: i32) -> str {
+    match id / 100 {
+        36 => builder(id),
+        37 => worker(id),
+        38 => bearer(id),
+        39 => fisher(id),
+        _ => "",
+    }
+}
+
+pub fn overlay(mut p: Hud, mut q: [f32], a: Parts, g: Game) {
+    glare(mut p, mut q, a.torch, g)
+    gauge(mut p, mut q, a.angler, g)
+    notes(mut p, mut q, a.shop, g)
+    sketch(mut p, mut q, a.studio, g)
+}
+
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, a: Parts, g: Game, h: [f32], time: f32) {
+    line(mut v, mut ids, mut m, a.angler, g, h, time)
+    boxes(mut v, mut ids, mut m, a.studio, g, h, time)
+    goods(mut v, mut ids, mut m, a.shop, g, h, time)
+    flames(mut v, mut ids, mut m, a.torch, g, h, time)
+}
+
+/// Whether a part holds something out in place of the pick or the spear.
+pub fn holding(a: Parts, g: Game) -> bool {
+    rod_held(a.angler, g) || torch_held(a.torch, g)
+}
+
+/// What it holds, in the glove that also holds the pick.
+pub fn hand(mut v: [f32], mut ids: [u32], a: Parts, g: Game, time: f32) -> i32 {
+    let glove = model(mut v, mut ids, false, GLOVE)
+    let mut m = Mesh {
+        vertex: v[v.len() - 1usize].trunc_i32().to_usize(),
+        index: glove.to_usize(),
+        offset: g.offset,
+        realm: g.realm,
+    }
+    if rod_held(a.angler, g) {
+        rod_hand(mut v, mut ids, mut m, a.angler, g, time)
+    } else {
+        torch_hand(mut v, mut ids, mut m, a.torch, g, time)
+    }
+    v[v.len() - 1usize] = m.vertex.to_f32()
+    m.index.to_i32()
+}
+
+/// The code of the wheel, for `claims`. All others are those of the keys.
+pub const WHEEL: i32 = 11
+
+/// Whether a part wants a key for itself, so that the game leaves it alone.
+pub fn claims(a: Parts, g: Game, key: i32) -> bool {
+    fisher_claims(a.angler, g, key) || builder_claims(a.studio, g, key) || worker_claims(a.shop, g, key) || bearer_claims(a.torch, g, key)
+}
+
+/// The player has come to another region.
+pub fn leave(mut a: Parts) {
+    leave_studio(mut a.studio)
+    leave_shop(mut a.shop)
+    leave_torch(mut a.torch)
+    leave_rod(mut a.angler)
+}
+
+pub fn light(a: Parts, g: Game) -> vec4 {
+    torch_light(a.torch, g)
+}
+
+/// The flame of what the hand holds.
+pub fn brand(a: Parts, g: Game) -> Brand {
+    torch_brand(a.torch, g)
+}
+
+/// How far off the torch in the hand keeps wolves, in metres.
+pub fn dread(a: Parts) -> f32 {
+    torch_dread(a.torch)
+}
+
+/// Each part has sixty-four of the words that a save keeps.
+pub fn keep(a: Parts, mut words: [u32]) {
+    keep_studio(a.studio, mut words[0usize..64usize])
+    keep_shop(a.shop, mut words[64usize..128usize])
+    keep_torch(a.torch, mut words[128usize..192usize])
+    keep_rod(a.angler, mut words[192usize..256usize])
+}
+
+pub fn restore(mut a: Parts, words: [u32]) {
+    restore_studio(mut a.studio, words[0usize..64usize])
+    restore_shop(mut a.shop, words[64usize..128usize])
+    restore_torch(mut a.torch, words[128usize..192usize])
+    restore_rod(mut a.angler, words[192usize..256usize])
+}

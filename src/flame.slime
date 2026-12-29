@@ -1,0 +1,592 @@
+//! Everything that burns: torches, lanterns, candles, braziers, crystals and
+//! campfires. Only their bodies are built here. Their flames are drawn by
+//! `shaders/src/flame.slime` from the list that `glow.slime` keeps.
+
+use sandbox.catalogue.{BRAZIER, CANDLES, CANDLE_RING, CRYSTAL_LAMP, FIRE, LANTERN}
+
+use sandbox.piece.{choice, item, lit, mount, tone}
+
+use crate.glow.{hanging, GROUP, RAGS, RING, STAFF, WALL_STAFF}
+
+use crate.mesh.{Mesh, cell, face, fastener, turned, vertex}
+
+use crate.turning.{Stand, snuff, spin}
+
+use crate.valley.{hash}
+
+mod bars
+
+use bars.{bar, chain, hoop, lump, rod, Paint, BRASS, CHAR, IRON}
+
+const WAX: Paint = Paint { kind: 163.0, tint: 0.5, color: 15656396.0 }
+
+const WICK: Paint = Paint { kind: 163.0, tint: 0.5, color: 1511184.0 }
+
+const HEMP: Paint = Paint { kind: 19.0, tint: 0.72, color: 0.0 }
+
+const STICK: Paint = Paint { kind: 3.0, tint: 0.62, color: 0.0 }
+
+const GLASS: Paint = Paint { kind: 131.0, tint: 1.5, color: 0.0 }
+
+const UP: vec3 = vec3(0.0, 1.0, 0.0)
+
+/// One light. `level` is 1 near the eye and 3 far away.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, level: u32) {
+    let first = m.vertex
+    let start = m.index
+    let c = s.foot + vec3(0.5, 0.0, 0.5)
+    match item(s.look) {
+        LANTERN | CRYSTAL_LAMP => hung(mut v, mut ids, mut m, s, level),
+        FIRE => campfire(mut v, mut ids, mut m, c, s.seed, level),
+        CANDLES => group(mut v, mut ids, mut m, s, level),
+        CANDLE_RING => wheel(mut v, mut ids, mut m, c, s.seed, level),
+        BRAZIER => brazier(mut v, mut ids, mut m, c, s.seed, level),
+        _ => if mount(s.look) == 1 {
+            bracket(mut v, mut ids, mut m, s.foot, level)
+            torch(mut v, mut ids, mut m, s.foot + WALL_STAFF[0], WALL_STAFF[1], level)
+        } else {
+            stand(mut v, mut ids, mut m, c, level)
+            torch(mut v, mut ids, mut m, s.foot + STAFF[0], STAFF[1], level)
+        },
+    }
+    spin(mut v, first, m.vertex, s)
+    if !lit(s.look) {
+        snuff(mut v, mut ids, mut m, first, start)
+    }
+}
+
+/// A torch from its lower end `foot` along `axis`: a peeled stick, and rags
+/// soaked in resin, bound with cord.
+fn torch(mut v: [f32], mut ids: [u32], mut m: Mesh, foot: vec3, axis: vec3, level: u32) {
+    let first = m.vertex
+    let at = |t: f32, r: f32| vec4(foot + axis * t, r)
+    if level == 3u32 {
+        bar(mut v, mut ids, mut m, [at(0.0, 0.02), at(0.4, 0.024)], STICK, 4usize)
+        bar(mut v, mut ids, mut m, [at(0.38, 0.03), at(0.52, 0.046), at(0.54, 0.0)], CHAR, 5usize)
+        return
+    }
+    let sides = if level == 1u32 {
+        10usize
+    } else {
+        6usize
+    }
+    bar(mut v, mut ids, mut m, [at(0.0, 0.0), at(0.002, 0.014), at(0.012, 0.018), at(0.13, 0.0195), at(0.27, 0.0185), at(0.42, 0.022)], STICK, sides)
+    bar(mut v, mut ids, mut m, [at(0.372, 0.023), at(0.384, 0.032), at(0.416, 0.0365), at(0.428, 0.034), at(0.442, 0.04), at(0.474, 0.0425), at(0.486, 0.0385), at(0.503, 0.0415), at(0.528, 0.035), at(0.54, 0.018), at(0.543, 0.0)], CHAR, sides)
+    if level == 1u32 {
+        let side = cross(axis, vec3(0.0, 0.0, 1.0)).normalize()
+        let other = cross(axis, side)
+        for i in 0usize..4usize {
+            let t = [0.38, 0.427, 0.434, 0.486][i]
+            let r = [0.031, 0.0355, 0.0365, 0.0395][i]
+            hoop(mut v, mut ids, mut m, foot + axis * t, side * r + axis * 0.004, other * r, 0.0036, HEMP, 12usize, 5usize)
+        }
+        // Rags glow where the flame leaves them.
+        for i in 0usize..7usize {
+            let a = i.to_f32() * 2.4
+            let out = side * a.cos() + other * a.sin()
+            let t = 0.448 + 0.012 * i.to_f32()
+            lump(mut v, mut ids, mut m, foot + axis * t + out * 0.036, vec3(0.007, 0.005, 0.007), Paint {
+                kind: 8.0,
+                tint: 0.13,
+                color: 0.0,
+            }, i.to_u32() * 71u32)
+        }
+    }
+}
+
+/// Added to the surfaces of what is in the hand.
+const HELD: f32 = 200.0
+
+/// The foot of the flame of a torch in the hand.
+pub const HEAD: vec3 = vec3(0.0, RAGS, 0.0)
+
+/// A torch in the frame of the hand that holds it.
+pub fn brand(mut v: [f32], mut ids: [u32], mut m: Mesh) {
+    let first = m.vertex
+    torch(mut v, mut ids, mut m, vec3(0.0), UP, 1u32)
+    for i in first..m.vertex {
+        v[i * 10usize + 6usize] += HELD
+    }
+}
+
+// Three short feet of iron hold a torch upright on any floor.
+fn stand(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, level: u32) {
+    if level == 3u32 {
+        return
+    }
+    let steps = if level == 1u32 {
+        12usize
+    } else {
+        6usize
+    }
+    for i in 0usize..2usize {
+        hoop(mut v, mut ids, mut m, c + UP * (0.05 + 0.1 * i.to_f32()), vec3(0.0235, 0.0, 0.0), vec3(0.0, 0.0, 0.0235), 0.0055, IRON, steps, 5usize)
+    }
+    for i in 0usize..3usize {
+        let a = i.to_f32() * 2.0943951 + 0.4
+        let out = vec3(a.cos(), 0.0, a.sin())
+        bar(mut v, mut ids, mut m, [vec4(c + out * 0.026 + UP * 0.155, 0.0055), vec4(c + out * 0.03 + UP * 0.05, 0.006), vec4(c + out * 0.055 + UP * 0.018, 0.006), vec4(c + out * 0.094 + UP * 0.005, 0.0055), vec4(c + out * 0.103 + UP * 0.006, 0.0)], IRON, 5usize)
+    }
+}
+
+// A plate on the wall, an arm that curls, and two rings for the stick.
+fn bracket(mut v: [f32], mut ids: [u32], mut m: Mesh, foot: vec3, level: u32) {
+    let x = vec3(1.0, 0.0, 0.0)
+    let z = vec3(0.0, 0.0, 1.0)
+    let at = |y: f32, d: f32| foot + vec3(0.5, y, d)
+    if level == 3u32 {
+        rod(mut v, mut ids, mut m, at(0.44, 0.0), at(0.44, 0.2), 0.012, IRON, 3usize)
+        return
+    }
+    let sides = if level == 1u32 {
+        7usize
+    } else {
+        4usize
+    }
+    // Hammered flat: a wide, thin oval against the wall.
+    turned_plate(mut v, mut ids, mut m, at(0.4, 0.0), 0.04, 0.125, if level == 1u32 {
+        18usize
+    } else {
+        8usize
+    })
+    let axis = WALL_STAFF[1]
+    let low = foot + WALL_STAFF[0] + axis * 0.1
+    let high = foot + WALL_STAFF[0] + axis * 0.27
+    bar(mut v, mut ids, mut m, [vec4(at(0.475, 0.004), 0.009), vec4(at(0.485, 0.06), 0.009), vec4(high - z * 0.075, 0.0085), vec4(high - z * 0.024, 0.008)], IRON, sides)
+    bar(mut v, mut ids, mut m, [vec4(at(0.315, 0.004), 0.0085), vec4(at(0.3, 0.05), 0.0085), vec4(low - z * 0.024, 0.008)], IRON, sides)
+    for i in 0usize..2usize {
+        let c = [low, high][i]
+        hoop(mut v, mut ids, mut m, c, x * 0.0245, cross(axis, x) * 0.0245, 0.006, IRON, sides * 2usize, sides)
+    }
+    if level == 1u32 {
+        // The arm ends in a curl below the upper ring.
+        bar(mut v, mut ids, mut m, [vec4(at(0.485, 0.058), 0.0075), vec4(at(0.455, 0.1), 0.007), vec4(at(0.415, 0.1), 0.0065), vec4(at(0.4, 0.075), 0.006), vec4(at(0.415, 0.056), 0.0055), vec4(at(0.432, 0.066), 0.005), vec4(at(0.43, 0.075), 0.0)], IRON, 6usize)
+        for i in 0usize..2usize {
+            fastener(mut v, mut ids, mut m, at(0.4 + 0.095 * (2.0 * i.to_f32() - 1.0), 0.008), z, 0.012, 0.8)
+        }
+    }
+}
+
+// An oval plate that lies against the wall behind `c`.
+fn turned_plate(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, wide: f32, high: f32, steps: usize) {
+    let first = m.vertex
+    turned(mut v, mut ids, mut m, c, [vec3(1.0, 0.0, 0.7), vec3(1.0, 0.006, 0.84), vec3(0.86, 0.01, 0.9), vec3(0.0, 0.01, 0.92)], 7.0, steps)
+    // Built lying down, then stood up against the wall and drawn to an oval.
+    for i in first..m.vertex {
+        let k = i * 10usize
+        let p = vec3(v[k], v[k + 1usize], v[k + 2usize]) - c
+        v[k] = c.x + p.x * wide
+        v[k + 1usize] = c.y - p.z * high
+        v[k + 2usize] = c.z + p.y
+        let n = vec3(v[k + 3usize], -v[k + 5usize], v[k + 4usize])
+        v[k + 3usize] = n.x
+        v[k + 4usize] = n.y
+        v[k + 5usize] = n.z
+    }
+}
+
+// ---- Lamps that stand or hang ----
+fn hung(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, level: u32) {
+    let lift = hanging(s.look)
+    let middle = if mount(s.look) == 1 {
+        0.19
+    } else {
+        0.5
+    }
+    let c = s.foot + vec3(0.5, lift, middle)
+    let crystal = item(s.look) == CRYSTAL_LAMP
+    if level == 3u32 {
+        turned(mut v, mut ids, mut m, c, [vec3(0.15, 0.0, 0.67), vec3(0.14, 0.09, 1.7)], 7.0, 6usize)
+        if crystal {
+            facets(mut v, mut ids, mut m, c + UP * 0.08, vec2(0.08, 0.32), UP, s.look, 0u32)
+        } else {
+            turned(mut v, mut ids, mut m, c, [vec3(0.12, 0.09, 0.5), vec3(0.089, 0.394, 0.62)], 8.0, 6usize)
+        }
+        turned(mut v, mut ids, mut m, c, [vec3(0.17, 0.4, 0.76), vec3(0.072, 0.485, 0.7), vec3(0.0, 0.57, 1.2)], 7.0, 6usize)
+        return
+    }
+    let sides = lamp(mut v, mut ids, mut m, c, s.look, s.seed, level, true)
+    if mount(s.look) == 1 {
+        let y = lift + 0.7
+        let at = |up: f32, d: f32| s.foot + vec3(0.5, up, d)
+        turned_plate(mut v, mut ids, mut m, at(y - 0.06, 0.0), 0.036, 0.1, sides)
+        bar(mut v, mut ids, mut m, [vec4(at(y - 0.005, 0.004), 0.009), vec4(at(y + 0.012, 0.08), 0.0085), vec4(at(y + 0.012, 0.17), 0.008), vec4(at(y, 0.19), 0.0075), vec4(at(y + 0.004, 0.212), 0.007), vec4(at(y + 0.024, 0.222), 0.0)], IRON, 6usize)
+        bar(mut v, mut ids, mut m, [vec4(at(y - 0.11, 0.004), 0.0075), vec4(at(y - 0.085, 0.06), 0.007), vec4(at(y + 0.008, 0.125), 0.0065)], IRON, 5usize)
+    } else if mount(s.look) == 2 {
+        let top = s.foot + vec3(0.5, 1.0, 0.5)
+        turned(mut v, mut ids, mut m, top - UP * 0.012, [vec3(0.0, 0.0, 0.9), vec3(0.04, 0.0, 0.9), vec3(0.045, 0.012, 0.8)], 7.0, sides)
+    }
+}
+
+// The lamp itself on its foot, lantern or crystal. Returns its number of sides.
+fn lamp(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, look: u32, seed: u32, level: u32, glazed: bool) -> usize {
+    let fine = level == 1u32
+    let sides = if fine {
+        16usize
+    } else {
+        8usize
+    }
+    turned(mut v, mut ids, mut m, c, [vec3(0.0, 0.0, 0.6), vec3(0.151, 0.0, 0.68), vec3(0.166, 0.012, 0.87), vec3(0.166, 0.031, 0.86), vec3(0.14, 0.055, 0.71), vec3(0.14, 0.082, 0.88), vec3(0.151, 0.088, 2.9), vec3(0.151, 0.097, 3.4), vec3(0.0, 0.097, 1.0)], 7.0, sides)
+    turned(mut v, mut ids, mut m, c, [vec3(0.0, 0.393, 1.0), vec3(0.169, 0.393, 0.76), vec3(0.177, 0.401, 3.4), vec3(0.177, 0.409, 3.6), vec3(0.138, 0.423, 0.79), vec3(0.077, 0.469, 0.84), vec3(0.072, 0.484, 1.25), vec3(0.058, 0.488, 0.59), vec3(0.058, 0.526, 0.54), vec3(0.085, 0.529, 3.23), vec3(0.085, 0.539, 3.46), vec3(0.054, 0.554, 1.0), vec3(0.032, 0.557, 0.86), vec3(0.026, 0.578, 3.21), vec3(0.0, 0.58, 3.18)], 7.0, sides)
+    if item(look) == CRYSTAL_LAMP {
+        cluster(mut v, mut ids, mut m, c + UP * 0.092, look, seed)
+    } else {
+        // A burner with its wick, and a chimney of glass around it.
+        turned(mut v, mut ids, mut m, c, [vec3(0.062, 0.097, 2.6), vec3(0.058, 0.118, 3.2), vec3(0.03, 0.128, 2.9), vec3(0.024, 0.15, 3.3), vec3(0.0, 0.152, 2.4)], 7.0, sides)
+        rod(mut v, mut ids, mut m, c + UP * 0.15, c + UP * 0.172, 0.006, WICK, 5usize)
+        if glazed {
+            let at = |y: f32, r: f32| vec4(c + UP * y, r)
+            bar(mut v, mut ids, mut m, [at(0.097, 0.102), at(0.117, 0.117), at(0.19, 0.12), at(0.309, 0.112), at(0.396, 0.09)], GLASS, sides)
+        }
+    }
+    for i in 0usize..6usize {
+        let a = i.to_f32() * 1.04719755
+        let out = vec3(a.cos(), 0.0, a.sin())
+        rod(mut v, mut ids, mut m, c + out * 0.137 + UP * 0.094, c + out * 0.145 + UP * 0.394, 0.0062, IRON, if fine {
+            6usize
+        } else {
+            3usize
+        })
+    }
+    let x = vec3(1.0, 0.0, 0.0)
+    let z = vec3(0.0, 0.0, 1.0)
+    if fine {
+        hoop(mut v, mut ids, mut m, c + UP * 0.212, x * 0.139, z * 0.139, 0.0045, BRASS, 20usize, 5usize)
+    }
+    hoop(mut v, mut ids, mut m, c + UP * 0.636, x * 0.069, UP * 0.069, 0.007, IRON, sides, 5usize)
+    sides
+}
+
+// Where the hook of the staff is, and how large the lantern on it.
+const HOOK: vec3 = vec3(-0.13, 0.6, 0.0)
+
+const SMALL: f32 = 0.6
+
+/// The wick of the lantern that hangs from the staff, `up` against its weight.
+pub fn swung(up: vec3) -> vec3 {
+    HOOK - up * ((0.7 - 0.172) * SMALL)
+}
+
+/// A lantern on a short staff, in the frame of the hand that holds it.
+pub fn staff(mut v: [f32], mut ids: [u32], mut m: Mesh, up: vec3) {
+    let first = m.vertex
+    lamp(mut v, mut ids, mut m, vec3(0.0), LANTERN.to_u32(), 0u32, 1u32, false)
+    // Hang it, turned about the hook.
+    let side = cross(up, vec3(0.0, 0.0, 1.0)).normalize()
+    let front = cross(side, up)
+    let hung = |p: vec3| -> vec3 {
+        side * p.x + up * p.y + front * p.z
+    }
+    for i in first..m.vertex {
+        let k = i * 10usize
+        let p = HOOK + hung(vec3(v[k], v[k + 1usize] - 0.7, v[k + 2usize]) * SMALL)
+        let n = hung(vec3(v[k + 3usize], v[k + 4usize], v[k + 5usize]))
+        v[k] = p.x
+        v[k + 1usize] = p.y
+        v[k + 2usize] = p.z
+        v[k + 3usize] = n.x
+        v[k + 4usize] = n.y
+        v[k + 5usize] = n.z
+    }
+    let at = |x: f32, y: f32, r: f32| vec4(vec3(x, y, 0.0), r)
+    bar(mut v, mut ids, mut m, [at(0.0, -0.09, 0.0), at(0.0, -0.088, 0.013), at(0.0, -0.075, 0.017), at(0.0, 0.1, 0.018), at(0.0, 0.34, 0.0165), at(0.0, 0.52, 0.015), at(0.0, 0.535, 0.0)], STICK, 10usize)
+    bar(mut v, mut ids, mut m, [at(0.0, 0.46, 0.0185), at(0.0, 0.5, 0.0185)], IRON, 10usize)
+    bar(mut v, mut ids, mut m, [at(0.0, 0.5, 0.008), at(0.0, 0.58, 0.0075), at(-0.018, 0.622, 0.007), at(-0.06, 0.64, 0.0065), at(-0.105, 0.627, 0.006), at(-0.128, 0.6, 0.0055), at(-0.142, 0.602, 0.005), at(-0.152, 0.62, 0.0)], IRON, 6usize)
+    for i in first..m.vertex {
+        v[i * 10usize + 6usize] += HELD
+    }
+}
+
+// One crystal: six sides and a slanting tip.
+fn facets(mut v: [f32], mut ids: [u32], mut m: Mesh, foot: vec3, size: vec2, axis: vec3, look: u32, seed: u32) {
+    // Where the vein of the cave crystals is violet, and where it is aqua.
+    let vein = if tone(look) == 1 {
+        -2.5
+    } else {
+        -16.5
+    }
+    let bright = if lit(look) {
+        0.86
+    } else {
+        0.16
+    }
+    let first = m.vertex
+    let side = cross(axis, vec3(0.31, 0.2, 0.93)).normalize()
+    let other = cross(axis, side)
+    let tip = foot + axis * size.y + side * (size.x * 0.22)
+    for i in 0usize..6usize {
+        let a = i.to_f32() * 1.04719755 + hash(seed)
+        let b = a + 1.04719755
+        let n = side * (a + 0.523).cos() + other * (a + 0.523).sin()
+        let p = side * a.cos() + other * a.sin()
+        let q = side * b.cos() + other * b.sin()
+        let high = size.y * (0.68 + 0.13 * hash(seed + i.to_u32()))
+        let near = size.y * (0.68 + 0.13 * hash(seed + (i.to_u32() + 1u32) % 6u32))
+        let base = first + i * 5usize
+        let glow = bright * (0.86 + 0.28 * hash(seed + i.to_u32() * 3u32))
+        let mat = |g: f32| vec4(44.0, g * glow, vein, 0.0)
+        vertex(mut v, mut m, foot + p * (size.x * 0.8), n, mat(1.06))
+        vertex(mut v, mut m, foot + q * (size.x * 0.8), n, mat(1.06))
+        vertex(mut v, mut m, foot + p * size.x + axis * high, n, mat(0.7))
+        vertex(mut v, mut m, foot + q * size.x + axis * near, n, mat(0.7))
+        vertex(mut v, mut m, tip, (n + axis * 0.7).normalize(), mat(0.94))
+        face(mut ids, mut m, base, base + 2usize, base + 1usize)
+        face(mut ids, mut m, base + 1usize, base + 2usize, base + 3usize)
+        face(mut ids, mut m, base + 2usize, base + 4usize, base + 3usize)
+    }
+}
+
+fn cluster(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, look: u32, seed: u32) {
+    facets(mut v, mut ids, mut m, c, vec2(0.038, 0.27), (UP + vec3(0.03, 0.0, -0.05)).normalize(), look, seed)
+    for i in 0usize..6usize {
+        let k = seed + i.to_u32() * 97u32
+        let a = i.to_f32() * 1.0472 + 0.5 * hash(k)
+        let out = vec3(a.cos(), 0.0, a.sin())
+        let size = vec2(0.02 + 0.01 * hash(k + 1u32), 0.1 + 0.1 * hash(k + 2u32))
+        facets(mut v, mut ids, mut m, c + out * 0.035, size, (UP + out * (0.3 + 0.22 * hash(k + 3u32))).normalize(), look, k)
+    }
+}
+
+// ---- Candles ----
+// A candle whose wick ends at `top`.
+fn candle(mut v: [f32], mut ids: [u32], mut m: Mesh, top: vec3, long: f32, radius: f32, seed: u32, level: u32) {
+    let at = |down: f32, r: f32| vec4(top - UP * down, r)
+    let wax = 0.011
+    if level == 3u32 {
+        bar(mut v, mut ids, mut m, [at(long, radius), at(wax, radius), at(wax, 0.0)], WAX, 4usize)
+        return
+    }
+    let sides = if level == 1u32 {
+        12usize
+    } else {
+        6usize
+    }
+    bar(mut v, mut ids, mut m, [at(long, radius * 1.04), at(wax + 0.02, radius), at(wax + 0.003, radius * 0.97), at(wax, radius * 0.86), at(wax + 0.003, radius * 0.6), at(wax + 0.005, 0.0)], WAX, sides)
+    rod(mut v, mut ids, mut m, top - UP * (wax + 0.004), top + vec3(0.0012, 0.004, 0.0), 0.0017, WICK, 4usize)
+    if level == 1u32 {
+        for i in 0usize..3usize {
+            let k = seed + i.to_u32() * 53u32
+            let a = i.to_f32() * 2.1 + hash(k) * 1.4
+            let out = vec3(a.cos(), 0.0, a.sin()) * (radius * 0.98)
+            let fall = (long - wax) * (0.25 + 0.6 * hash(k + 1u32))
+            bar(mut v, mut ids, mut m, [vec4(top + out - UP * (wax - 0.001), 0.0), vec4(top + out - UP * (wax + 0.004), 0.004), vec4(top + out - UP * (wax + fall * 0.8), 0.0032), vec4(top + out * 1.02 - UP * (wax + fall), 0.0052), vec4(top + out - UP * (wax + fall + 0.007), 0.0)], WAX, 6usize)
+        }
+    }
+}
+
+// One to four candles on a dish of iron.
+fn group(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, level: u32) {
+    let count = min(choice(s.look), 3).to_usize() + 1usize
+    let c = s.foot + vec3(0.5, 0.0, 0.5)
+    let wide = if count == 1usize {
+        0.075
+    } else {
+        0.15
+    }
+    let sides = if level == 1u32 {
+        20usize
+    } else {
+        8usize
+    }
+    turned(mut v, mut ids, mut m, c, [vec3(wide * 0.8, 0.0, 0.7), vec3(wide, 0.012, 0.8), vec3(wide * 1.02, 0.017, 1.1), vec3(wide * 0.97, 0.018, 1.2), vec3(wide * 0.8, 0.008, 0.95), vec3(0.0, 0.007, 0.9)], 7.0, sides)
+    if count == 1usize && level < 3u32 {
+        // A handle for one finger.
+        hoop(mut v, mut ids, mut m, c + vec3(wide + 0.018, 0.02, 0.0), vec3(0.02, 0.0, 0.0), vec3(0.0, 0.018, 0.0), 0.0035, IRON, 10usize, 5usize)
+    }
+    for i in 0usize..count {
+        let p = if count == 1usize {
+            vec3(0.5, GROUP[0].y, 0.5)
+        } else {
+            GROUP[i]
+        }
+        candle(mut v, mut ids, mut m, s.foot + p, p.y - 0.008, 0.021 + 0.007 * hash(i.to_u32() * 31u32), s.seed + i.to_u32(), level)
+    }
+}
+
+// A hoop with eight candles, hung from the ceiling by three chains.
+fn wheel(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, seed: u32, level: u32) {
+    let x = vec3(1.0, 0.0, 0.0)
+    let z = vec3(0.0, 0.0, 1.0)
+    let hub = c + UP * 0.955
+    let steps = [32usize, 16usize, 8usize][(level - 1u32).to_usize()]
+    let sides = [6usize, 4usize, 3usize][(level - 1u32).to_usize()]
+    let bottom = 0.5
+    for i in 0usize..2usize {
+        hoop(mut v, mut ids, mut m, c + UP * (bottom + 0.026 * i.to_f32()), x * RING, z * RING, 0.0085, IRON, steps, sides)
+    }
+    for i in 0usize..8usize {
+        let a = (i.to_f32() + 0.5) * 0.78539816
+        let out = vec3(a.cos(), 0.0, a.sin())
+        let p = c + out * RING + UP * bottom
+        if level < 3u32 {
+            turned(mut v, mut ids, mut m, p, [vec3(0.008, 0.02, 0.8), vec3(0.024, 0.026, 0.9), vec3(0.037, 0.036, 1.1), vec3(0.035, 0.038, 1.2), vec3(0.0, 0.03, 0.8)], 7.0, sides * 2usize)
+        }
+        candle(mut v, mut ids, mut m, p + UP * 0.12, 0.09, 0.0145, seed + i.to_u32() * 7u32, level)
+    }
+    for i in 0usize..4usize {
+        let a = i.to_f32() * 1.5707963
+        let out = vec3(a.cos(), 0.0, a.sin())
+        chain(mut v, mut ids, mut m, c + out * RING + UP * (bottom + 0.032), hub, level == 1u32)
+        if level < 3u32 && i < 2usize {
+            rod(mut v, mut ids, mut m, c + out * RING + UP * (bottom + 0.013), c - out * RING + UP * (bottom + 0.013), 0.007, IRON, sides)
+        }
+    }
+    if level < 3u32 {
+        hoop(mut v, mut ids, mut m, hub + UP * 0.012, x * 0.02, UP * 0.02, 0.005, IRON, 10usize, 5usize)
+        turned(mut v, mut ids, mut m, c + UP * 0.985, [vec3(0.0, 0.0, 0.9), vec3(0.045, 0.0, 0.9), vec3(0.05, 0.015, 0.8)], 7.0, 12usize)
+    }
+}
+
+/// Glowing coals on a round bed, for everything with a fire in it. The flames
+/// above them come from `glow.slime`.
+// ---- Fire on the ground ----
+pub fn embers(mut v: [f32], mut ids: [u32], mut m: Mesh, at: vec3, radius: f32, seed: u32, level: u32) {
+    let count = [26usize, 12usize, 5usize][(level - 1u32).to_usize()]
+    for i in 0usize..count {
+        let k = seed + i.to_u32() * 37u32
+        let r = ((i.to_f32() + 0.5) / count.to_f32()).sqrt()
+        let a = i.to_f32() * 2.3999632 + hash(k)
+        let size = radius * (0.2 + 0.12 * hash(k + 5u32)) * (24.0 / count.to_f32()).sqrt()
+        let p = at + vec3(a.cos() * r, 0.0, a.sin() * r) * (radius * 0.86) + UP * (size * 0.5 + radius * 0.2 * (1.0 - r * r))
+        // The heart of the bed glows, its rim is ash.
+        let heat = 1.0 - r * r
+        let paint = if hash(k + 9u32) < 0.35 + 0.6 * heat {
+            Paint { kind: 8.0, tint: 0.03 + 0.11 * heat * (0.4 + hash(k + 11u32)), color: 0.0 }
+        } else {
+            CHAR
+        }
+        lump(mut v, mut ids, mut m, p, vec3(size, size * 0.66, size * (0.7 + 0.5 * hash(k + 7u32))), paint, k)
+    }
+}
+
+// A bowl of iron on three legs.
+fn brazier(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, seed: u32, level: u32) {
+    let x = vec3(1.0, 0.0, 0.0)
+    let z = vec3(0.0, 0.0, 1.0)
+    let sides = [24usize, 12usize, 7usize][(level - 1u32).to_usize()]
+    let round = [7usize, 5usize, 3usize][(level - 1u32).to_usize()]
+    turned(mut v, mut ids, mut m, c, [vec3(0.0, 0.455, 0.75), vec3(0.12, 0.46, 0.78), vec3(0.22, 0.5, 0.82), vec3(0.285, 0.575, 0.86), vec3(0.306, 0.67, 0.9), vec3(0.324, 0.678, 1.0), vec3(0.326, 0.69, 1.1), vec3(0.298, 0.692, 1.05), vec3(0.272, 0.6, 0.55), vec3(0.0, 0.575, 0.4)], 7.0, sides)
+    for i in 0usize..3usize {
+        let a = i.to_f32() * 2.0943951 + 0.3
+        let out = vec3(a.cos(), 0.0, a.sin())
+        bar(mut v, mut ids, mut m, [vec4(c + out * 0.3 + UP * 0.665, 0.012), vec4(c + out * 0.268 + UP * 0.5, 0.013), vec4(c + out * 0.17 + UP * 0.33, 0.0125), vec4(c + out * 0.19 + UP * 0.16, 0.012), vec4(c + out * 0.262 + UP * 0.03, 0.012), vec4(c + out * 0.3 + UP * 0.01, 0.0135), vec4(c + out * 0.322 + UP * 0.012, 0.0)], IRON, round)
+        if level == 1u32 {
+            fastener(mut v, mut ids, mut m, c + out * 0.312 + UP * 0.64, out, 0.013, 0.9)
+        }
+    }
+    if level < 3u32 {
+        hoop(mut v, mut ids, mut m, c + UP * 0.31, x * 0.172, z * 0.172, 0.0095, IRON, sides, round)
+    }
+    embers(mut v, mut ids, mut m, c + UP * 0.585, 0.26, seed, level)
+}
+
+// A stone of the ring, its flat side to the fire.
+fn hearth_stone(mut v: [f32], mut ids: [u32], mut m: Mesh, at: vec3, across: vec3, key: u32) {
+    let along = vec3(-across.z, 0.0, across.x)
+    let high = 0.117 + 0.073 * hash(key)
+    let shade = 0.53 + 0.47 * hash(key + 2u32)
+    let widths = [0.81, 1.0, 0.84, 0.42]
+    let heights = [0.0, 0.33, 0.84, 0.98]
+    let first = m.vertex
+    for i in 0usize..7usize {
+        let a = i.to_f32() * 0.897598 + hash(key + 5u32) * 0.7
+        let dir = across * a.cos() + along * a.sin()
+        let reach = (across * (0.089 * a.cos()) + along * (0.109 * a.sin())) * (0.91 + 0.18 * hash(key + i.to_u32()))
+        for j in 0usize..4usize {
+            let t = heights[j]
+            let top = t * high * (0.91 + 0.1 * hash(key + i.to_u32() + 11u32))
+            let p = at + reach * widths[j] + vec3(0.0, top, 0.0)
+            let n = (dir * (1.0 - t * 0.89) + vec3(0.0, t * t - 0.21, 0.0)).normalize()
+            vertex(mut v, mut m, p, n, vec4(4.0, shade * (0.51 + t * 0.6), 0.0, 0.0))
+            let cur = first + i * 4usize + j
+            let next = first + (i + 1usize) % 7usize * 4usize + j
+            if j < 3usize {
+                face(mut ids, mut m, cur, cur + 1usize, next)
+                face(mut ids, mut m, next, cur + 1usize, next + 1usize)
+            } else if i > 0usize && i < 6usize {
+                face(mut ids, mut m, first + 3usize, next, cur)
+                face(mut ids, mut m, first, cur - 3usize, next - 3usize)
+            }
+        }
+    }
+}
+
+// A split log across the fire, black where it burns.
+fn firewood(mut v: [f32], mut ids: [u32], mut m: Mesh, at: vec3, dir: vec3, key: u32) {
+    let y = vec3(0.0, 1.0, 0.0)
+    let side = cross(dir, y)
+    let half = 0.283 + hash(key) * 0.041
+    let r = 0.051 + hash(key + 3u32) * 0.011
+    let first = m.vertex
+    let burn = [0.66, 0.29, 0.12, 0.36, 0.62]
+    for i in 0usize..10usize {
+        let a = i.to_f32() * 0.698132
+        let n = y * a.sin() + side * a.cos()
+        let radius = r * (0.96 + 0.099 * hash(key + (i % 9usize).to_u32()))
+        for j in 0usize..5usize {
+            let t = j.to_f32() * 0.5 - 1.0
+            let p = at + n * radius + dir * (t * half)
+            vertex(mut v, mut m, p, n, vec4(2.0, burn[j], a * 0.159155, t * half))
+            if j < 4usize && i < 9usize {
+                cell(mut ids, mut m, first + i * 5usize + j, 5usize)
+            }
+        }
+    }
+    for j in 0usize..2usize {
+        let n = dir * (j.to_f32() * 2.0 - 1.0)
+        let end = at + n * half
+        let origin = m.vertex
+        vertex(mut v, mut m, end, n, vec4(3.0, 0.68, 2.0, 0.5))
+        for i in 0usize..9usize {
+            let k = (first + i * 5usize + j * 4usize) * 10usize
+            let p = vec3(v[k], v[k + 1usize], v[k + 2usize])
+            vertex(mut v, mut m, p, n, vec4(3.0, 0.49, 2.0 + p.y - end.y, dot(p - end, side) * 8.0))
+            let a = origin + i + 1usize
+            let b = origin + (i + 1usize) % 9usize + 1usize
+            face(mut ids, mut m, origin, a, b)
+        }
+    }
+}
+
+fn campfire(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, seed: u32, level: u32) {
+    let a = hash(seed) * 6.2831853
+    let east = vec3(a.cos(), 0.0, a.sin())
+    let north = cross(east, UP)
+    if level == 3u32 {
+        let bed = [vec3(0.46, 0.0, 0.41), vec3(0.476, 0.109, 0.64), vec3(0.34, 0.133, 0.81), vec3(0.0, 0.09, 0.22)]
+        turned(mut v, mut ids, mut m, c, bed, 4.0, 8usize)
+        for i in 0usize..2usize {
+            let dir = [east, north][i]
+            let y = UP * (0.14 + 0.09 * i.to_f32())
+            rod(mut v, mut ids, mut m, c + y - dir * 0.3, c + y + dir * 0.3, 0.06, Paint {
+                kind: 2.0,
+                tint: 0.42,
+                color: 0.0,
+            }, 4usize)
+        }
+        return
+    }
+    let bed = [vec3(0.0, 0.0, 0.19), vec3(0.373, 0.0, 0.25), vec3(0.349, 0.064, 0.23), vec3(0.0, 0.091, 0.18)]
+    turned(mut v, mut ids, mut m, c, bed, 4.0, 16usize)
+    for i in 0usize..12usize {
+        let k = seed + i.to_u32() * 61u32
+        let turn = i.to_f32() * 0.5235988 + hash(seed) + 0.035 * hash(k)
+        let n = vec3(turn.cos(), 0.0, turn.sin())
+        hearth_stone(mut v, mut ids, mut m, c + n * (0.373 + 0.017 * hash(k + 4u32)), n, k)
+    }
+    for i in 0usize..4usize {
+        let low = i < 2usize
+        let dir = if low {
+            east
+        } else {
+            north
+        }
+        let shift = (i % 2usize).to_f32() * 0.272 - 0.136
+        firewood(mut v, mut ids, mut m, c + UP * if low {
+            0.122
+        } else {
+            0.231
+        } + cross(dir, UP) * shift, dir, seed + i.to_u32() * 73u32)
+    }
+    embers(mut v, mut ids, mut m, c + UP * 0.07, 0.3, seed, level)
+}

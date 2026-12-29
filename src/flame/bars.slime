@@ -1,0 +1,146 @@
+//! The parts lamps are made of: bars and hoops of iron, chains, lumps of coal.
+
+use crate.mesh.{Mesh, cell, face, vertex}
+
+use crate.valley.{hash}
+
+/// A surface: its kind and tint, and the colour of the plain kind.
+@copy
+pub struct Paint {
+    pub kind: f32,
+    pub tint: f32,
+    pub color: f32,
+}
+
+pub const IRON: Paint = Paint { kind: 7.0, tint: 0.92, color: 0.0 }
+
+pub const BRASS: Paint = Paint { kind: 7.0, tint: 2.5, color: 0.0 }
+
+pub const CHAR: Paint = Paint { kind: 163.0, tint: 0.5, color: 1709587.0 }
+
+// A direction at a right angle to another one.
+fn aside(d: vec3) -> vec3 {
+    let other = if abs(d.y) < 0.9 {
+        vec3(0.0, 1.0, 0.0)
+    } else {
+        vec3(1.0, 0.0, 0.0)
+    }
+    cross(d, other).normalize()
+}
+
+/// A round bar along a path of places and radii. Where its radius falls to
+/// nothing it is closed.
+pub fn bar(mut v: [f32], mut ids: [u32], mut m: Mesh, path: [vec4], paint: Paint, sides: usize) {
+    let first = m.vertex
+    let last = path.len() - 1usize
+    let mut side = aside((path[1] - path[0]).xyz.normalize())
+    let mut along = 0.0
+    for j in 0usize..path.len() {
+        let step = path[min(j + 1usize, last)] - path[j.saturating_sub(1usize)]
+        let length = max(0.00001, step.xyz.len())
+        let axis = step.xyz / length
+        side = (side - axis * dot(side, axis)).normalize()
+        let up = cross(axis, side)
+        if j > 0usize {
+            along += (path[j] - path[j - 1usize]).xyz.len()
+        }
+        for i in 0usize..sides + 1usize {
+            let turn = i.to_f32() / sides.to_f32()
+            let out = side * (turn * 6.2831853).cos() + up * (turn * 6.2831853).sin()
+            let n = (out * length - axis * step.w).normalize()
+            let u = if paint.color > 0.0 {
+                paint.color
+            } else {
+                turn
+            }
+            vertex(mut v, mut m, path[j].xyz + out * path[j].w, n, vec4(paint.kind, paint.tint, u, along))
+            if i < sides && j < last {
+                cell(mut ids, mut m, first + j * (sides + 1usize) + i, sides + 1usize)
+            }
+        }
+    }
+}
+
+/// A straight bar, the same all along.
+pub fn rod(mut v: [f32], mut ids: [u32], mut m: Mesh, a: vec3, b: vec3, radius: f32, paint: Paint, sides: usize) {
+    bar(mut v, mut ids, mut m, [vec4(a, radius), vec4(b, radius)], paint, sides)
+}
+
+/// A closed hoop about the middle `c`, `u` and `w` its two half axes.
+pub fn hoop(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, u: vec3, w: vec3, radius: f32, paint: Paint, steps: usize, sides: usize) {
+    let first = m.vertex
+    let out = cross(u, w).normalize()
+    for j in 0usize..steps + 1usize {
+        let a = j.to_f32() / steps.to_f32() * 6.2831853
+        let at = u * a.cos() + w * a.sin()
+        for i in 0usize..sides + 1usize {
+            let turn = i.to_f32() / sides.to_f32()
+            let n = at.normalize() * (turn * 6.2831853).cos() + out * (turn * 6.2831853).sin()
+            let k = if paint.color > 0.0 {
+                paint.color
+            } else {
+                turn
+            }
+            vertex(mut v, mut m, c + at + n * radius, n, vec4(paint.kind, paint.tint, k, a * at.len()))
+            if i < sides && j < steps {
+                cell(mut ids, mut m, first + j * (sides + 1usize) + i, sides + 1usize)
+            }
+        }
+    }
+}
+
+/// A chain of links, or a thin bar where nobody can count them.
+pub fn chain(mut v: [f32], mut ids: [u32], mut m: Mesh, a: vec3, b: vec3, fine: bool) {
+    if !fine {
+        rod(mut v, mut ids, mut m, a, b, 0.006, IRON, 3usize)
+        return
+    }
+    let span = b - a
+    let count = max(1.0, (span.len() / 0.034).round())
+    let along = span / span.len()
+    let side = aside(along)
+    let other = cross(along, side)
+    for i in 0usize..count.trunc_i32().to_usize() {
+        let flat = if i % 2usize == 0usize {
+            side
+        } else {
+            other
+        }
+        let c = a + span * ((i.to_f32() + 0.5) / count)
+        hoop(mut v, mut ids, mut m, c, along * (span.len() / count * 0.66), flat * 0.0115, 0.0036, IRON, 8usize, 4usize)
+    }
+}
+
+/// An uneven lump of coal or slag.
+pub fn lump(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, size: vec3, paint: Paint, seed: u32) {
+    let first = m.vertex
+    let sides = 6usize
+    let heights = [-0.8, 0.1, 0.85]
+    let widths = [0.62, 1.0, 0.55]
+    let spin = hash(seed) * 6.2831853
+    for j in 0usize..3usize {
+        for i in 0usize..sides {
+            let k = seed + (j * sides + i).to_u32() * 13u32
+            let a = i.to_f32() / sides.to_f32() * 6.2831853 + spin
+            let out = vec3(a.cos(), 0.0, a.sin())
+            let rough = 0.74 + 0.5 * hash(k)
+            let n = (out + vec3(0.0, heights[j] * 1.1, 0.0)).normalize()
+            let p = c + (out * (widths[j] * rough) + vec3(0.0, heights[j] + 0.3 * (hash(k + 5u32) - 0.5), 0.0)) * size
+            vertex(mut v, mut m, p, n, vec4(paint.kind, paint.tint * (0.7 + 0.6 * hash(k + 9u32)), if paint.color > 0.0 {
+                paint.color
+            } else {
+                hash(k)
+            }, hash(k + 3u32)))
+            if j < 2usize {
+                let at = first + j * sides
+                let next = (i + 1usize) % sides
+                face(mut ids, mut m, at + i, at + sides + i, at + next)
+                face(mut ids, mut m, at + next, at + sides + i, at + sides + next)
+            }
+        }
+    }
+    let top = first + 2usize * sides
+    for i in 1usize..sides - 1usize {
+        face(mut ids, mut m, top, top + i, top + i + 1usize)
+    }
+}

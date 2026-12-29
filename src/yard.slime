@@ -1,0 +1,378 @@
+//! The pieces of a region as meshes, one cube of sixteen metres at a time.
+//! A chunk is built again when a piece in or beside it changes, and in another
+//! level of detail when the player comes near or leaves.
+
+use sandbox.{Game}
+
+use sandbox.build.{seat}
+
+use sandbox.catalogue.{material_of, shape_of, sound, BLOCK, LEAVES, PIER_DECK, PIER_POST, TRUNK}
+
+use sandbox.piece.{Spot, at, item, key, mount, origin, spot, Pieces, CHUNKS, NOWHERE}
+
+use sandbox.shapes.{covers, joins, spread}
+
+use crate.flame.{mesh as burning}
+
+use crate.furniture.{mesh as furnished}
+
+use crate.masonry.{CRAFT, clear, ghost as outline, plain}
+
+use crate.mesh.{Mesh, bevelled, piling, quad, seed_of, shade_of}
+
+use crate.turning.{Stand}
+
+use crate.valley.{hash}
+
+pub struct Yard {
+    /// The level each chunk was built in: 1 near, 2, 3 far. Zero is no mesh.
+    levels: [u32; 27648],
+    /// The chunks that have a mesh.
+    live: [u32; 27648],
+    count: usize,
+    /// A region was entered. Nothing is shown before all of it stands.
+    hurry: bool,
+}
+
+/// What the host learns about a mesh, in this order: vertices, then the ends of
+/// four runs of indices, then how much is left to do.
+pub const REPORT: usize = 6
+
+/// More work that must be finished in this frame.
+const URGENT: u32 = 1
+
+const EVERYTHING: u32 = 2
+
+pub fn enter(mut y: Yard) {
+    y.hurry = true
+}
+
+const NEAR: f32 = 24.0
+
+const FAR_OFF: f32 = 72.0
+
+/// Metres a chunk may drift past a threshold before it is built again.
+const SLACK: f32 = 4.0
+
+fn distance(n: usize, eye: vec3) -> f32 {
+    let s = origin(n)
+    let lo = vec3(s.x.to_f32(), s.y.to_f32(), s.z.to_f32())
+    max(max(lo - eye, eye - lo - vec3(16.0)), vec3(0.0)).len()
+}
+
+fn level(d: f32, old: u32) -> u32 {
+    let near = NEAR + if old == 1u32 {
+        SLACK
+    } else {
+        0.0
+    }
+    let far = FAR_OFF + if old == 1u32 || old == 2u32 {
+        SLACK
+    } else {
+        0.0
+    }
+    if d < near {
+        1u32
+    } else if d < far {
+        2u32
+    } else {
+        3u32
+    }
+}
+
+fn forget(mut y: Yard, n: usize) {
+    y.levels[n] = 0u32
+    for i in 0usize..y.count {
+        if y.live[i] == n.to_u32() {
+            y.count -= 1usize
+            y.live[i] = y.live[y.count]
+            return
+        }
+    }
+}
+
+/// The chunk to build next, or CHUNKS when all is up to date. Changed ones
+/// come first, then the nearest. `report[5]` tells what remains.
+fn next(mut y: Yard, mut p: Pieces, eye: vec3, mut report: [u32]) -> usize {
+    let mut best = CHUNKS
+    let mut least = 100000.0
+    let mut waiting = 0
+    let mut close = 0
+    for i in 0usize..p.stale.len() {
+        if p.stale[i] == 0u32 {
+            continue
+        }
+        for bit in 0usize..32usize {
+            if p.stale[i] >> bit.to_u32() & 1u32 == 0u32 {
+                continue
+            }
+            let n = i * 32usize + bit
+            if p.tally[n] == 0u32 && y.levels[n] == 0u32 {
+                p.stale[i] &= ~(1u32 << bit.to_u32())
+                continue
+            }
+            let d = distance(n, eye)
+            waiting += 1
+            if d < NEAR {
+                close += 1
+            }
+            if d - 1000.0 < least {
+                least = d - 1000.0
+                best = n
+            }
+        }
+    }
+    for i in 0usize..y.count {
+        let n = y.live[i].to_usize()
+        let d = distance(n, eye)
+        if d < least && level(d, y.levels[n]) != y.levels[n] {
+            least = d
+            best = n
+        }
+    }
+    report[5] = if y.hurry && waiting > 1 {
+        EVERYTHING
+    } else if close > 1 {
+        URGENT
+    } else {
+        0u32
+    }
+    if waiting <= 1 {
+        y.hurry = false
+    }
+    best
+}
+
+/// Build the next chunk into the buffers. Returns its number, or -1 when
+/// nothing is left. No vertices mean that the chunk is empty now.
+pub fn build(mut y: Yard, mut g: Game, h: [f32], mut v: [f32], mut ids: [u32], mut report: [u32]) -> i32 {
+    let eye = g.eye
+    let n = next(mut y, mut g.pieces, eye, mut report)
+    if n == CHUNKS {
+        return -1
+    }
+    g.pieces.stale[n / 32usize] &= ~(1u32 << (n % 32usize).to_u32())
+    for i in 0usize..5usize {
+        report[i] = 0u32
+    }
+    if g.pieces.tally[n] == 0u32 {
+        forget(mut y, n)
+        return n.to_i32()
+    }
+    if y.levels[n] == 0u32 {
+        y.live[y.count] = n.to_u32()
+        y.count += 1usize
+    }
+    let detail = level(distance(n, eye), y.levels[n])
+    y.levels[n] = detail
+    let mut m = Mesh { vertex: 0usize, index: 0usize, offset: g.offset, realm: g.realm }
+    chunk(mut v, mut ids, mut m, g, h, n, detail)
+    report[0] = m.vertex.to_u32()
+    sort(v, mut ids, m.index, mut report)
+    n.to_i32()
+}
+
+// Four runs of triangles: what the scene shader draws, its leaves, what the
+// craft shader draws, and glass.
+fn run_of(kind: f32) -> u32 {
+    if kind >= CRAFT + 30.5 && kind < CRAFT + 31.5 {
+        3u32
+    } else if kind >= CRAFT {
+        2u32
+    } else if kind > 9.5 && kind < 16.5 {
+        1u32
+    } else {
+        0u32
+    }
+}
+
+/// Order triangles by run and report where each run ends.
+pub fn sort(v: [f32], mut ids: [u32], count: usize, mut report: [u32]) {
+    let mut from = 0usize
+    for run in 0u32..4u32 {
+        let mut at = from
+        while at < count {
+            if run_of(v[ids[at].to_usize() * 10usize + 6usize]) == run {
+                for i in 0usize..3usize {
+                    let other = ids[from + i]
+                    ids[from + i] = ids[at + i]
+                    ids[at + i] = other
+                }
+                from += 3usize
+            }
+            at += 3usize
+        }
+        report[run.to_usize() + 1usize] = from.to_u32()
+    }
+}
+
+const WAYS: [Spot; 6] = [Spot { x: -1, y: 0, z: 0 }, Spot { x: 1, y: 0, z: 0 }, Spot {
+    x: 0,
+    y: 0,
+    z: -1,
+}, Spot { x: 0, y: 0, z: 1 }, Spot { x: 0, y: -1, z: 0 }, Spot { x: 0, y: 1, z: 0 }]
+
+/// A full cube that nothing can be seen through.
+fn whole(look: u32) -> bool {
+    let id = item(look)
+    shape_of(id) == BLOCK && sound(id) != TRUNK && material_of(id) != LEAVES && !clear(look)
+}
+
+// The faces of a piece that its neighbours cover completely. Clear pieces
+// cover only their own kind.
+fn hidden(g: Pieces, c: u32, look: u32, own: u32) -> u32 {
+    let s = spot(c)
+    let mut mask = 0u32
+    for f in 0usize..6usize {
+        let next = key(s.x + WAYS[f].x, s.y + WAYS[f].y, s.z + WAYS[f].z)
+        let other = at(g, next)
+        let id = item(other)
+        if shape_of(id) < 0 || clear(other) && id != item(look) || material_of(id) == LEAVES {
+            continue
+        }
+        let theirs = if whole(other) {
+            0xffffu32
+        } else {
+            covers(other, joins(g, next, other), f.to_i32() ^ 1)
+        }
+        if theirs == 0xffffu32 || theirs != 0u32 && covers(look, own, f.to_i32()) & ~theirs == 0u32 {
+            mask |= 1u32 << f.to_u32()
+        }
+    }
+    mask
+}
+
+// The first building materials keep the look they have always had.
+fn cube(mut v: [f32], mut ids: [u32], mut m: Mesh, p: vec3, kind: i32, tint: f32, mask: u32, detail: u32) {
+    if detail == 1u32 {
+        let bevel = if kind == 3 {
+            0.009
+        } else {
+            0.023
+        }
+        bevelled(mut v, mut ids, mut m, p + vec3(0.5), vec3(0.998), bevel, kind.to_f32(), tint, 0.0, mask)
+        return
+    }
+    let x = vec3(1.0, 0.0, 0.0)
+    let y = vec3(0.0, 1.0, 0.0)
+    let z = vec3(0.0, 0.0, 1.0)
+    let k = kind.to_f32()
+    let side = [y, y, x, x, z, z]
+    let up = [z, z, y, y, x, x]
+    for f in 0usize..6usize {
+        if mask >> f.to_u32() & 1u32 != 0u32 {
+            continue
+        }
+        let n = vec3(WAYS[f].x.to_f32(), WAYS[f].y.to_f32(), WAYS[f].z.to_f32())
+        let from = p + max(n, vec3(0.0))
+        // Boards run along Z across the floor, courses lie level on a wall.
+        if f / 2usize == 1usize && kind == 3 || f / 2usize == 0usize && kind == 6 {
+            quad(mut v, mut ids, mut m, from, up[f], side[f], n, k, tint)
+        } else {
+            quad(mut v, mut ids, mut m, from, side[f], up[f], n, k, tint)
+        }
+    }
+}
+
+// Beyond this many vertices things in a chunk show only their outline, so a
+// cube full of furniture still fits the buffers.
+const CROWD: usize = 400000
+
+fn chunk(mut v: [f32], mut ids: [u32], mut m: Mesh, g: Game, h: [f32], n: usize, detail: u32) {
+    let o = origin(n)
+    let mut left = g.pieces.tally[n]
+    for i in 0..4096 {
+        if left == 0u32 {
+            return
+        }
+        let s = Spot { x: o.x + i % 16, y: o.y + i / 256, z: o.z + i / 16 % 16 }
+        let c = key(s.x, s.y, s.z)
+        let look = at(g.pieces, c)
+        if look == 0u32 {
+            continue
+        }
+        left -= 1u32
+        let finish = if m.vertex > CROWD {
+            3u32
+        } else {
+            detail
+        }
+        piece(mut v, mut ids, mut m, g, h, c, look, finish)
+    }
+}
+
+fn piece(mut v: [f32], mut ids: [u32], mut m: Mesh, g: Game, h: [f32], c: u32, look: u32, detail: u32) {
+    let id = item(look)
+    if id == PIER_POST || id == PIER_DECK {
+        return
+    }
+    if shape_of(id) < 0 {
+        form(mut v, mut ids, mut m, standing(g, h, c, look), 0u32, detail)
+        return
+    }
+    let own = joins(g.pieces, c, look)
+    let mask = hidden(g.pieces, c, look, own)
+    if mask != 63u32 {
+        let s = spot(c)
+        let foot = vec3(s.x.to_f32(), s.y.to_f32(), s.z.to_f32())
+        form(mut v, mut ids, mut m, Stand {
+            look,
+            joins: own,
+            spread: 0,
+            foot,
+            seed: seed_of(s),
+            shade: shade_of(s),
+        }, mask, detail)
+    }
+}
+
+/// Any piece on its own, without the faces named in `mask`.
+pub fn form(mut v: [f32], mut ids: [u32], mut m: Mesh, stand: Stand, mask: u32, detail: u32) {
+    let look = stand.look
+    let id = item(look)
+    let p = stand.foot
+    if shape_of(id) < 0 {
+        if id < 7 || id > 8 && id < 64 || id > 95 {
+            furnished(mut v, mut ids, mut m, stand, detail)
+        } else {
+            burning(mut v, mut ids, mut m, stand, detail)
+        }
+        return
+    }
+    if id == 2 && mount(look) == 0 {
+        if detail < 3u32 {
+            piling(mut v, mut ids, mut m, p, 0.434, stand.shade, stand.seed)
+            return
+        }
+    } else if id >= 2 && id <= 6 {
+        cube(mut v, mut ids, mut m, p, id, stand.shade, mask, detail)
+        return
+    }
+    plain(mut v, mut ids, mut m, look, stand.joins, p, mask, stand.shade, detail)
+}
+
+fn standing(g: Game, h: [f32], c: u32, look: u32) -> Stand {
+    let s = spot(c)
+    let own = joins(g.pieces, c, look)
+    Stand {
+        look,
+        joins: own,
+        spread: spread(look, own).to_i32(),
+        foot: vec3(s.x.to_f32(), s.y.to_f32(), s.z.to_f32()) + seat(g, h, c, look),
+        seed: seed_of(s),
+        shade: 0.87 + hash(seed_of(s) + 137u32) * 0.23,
+    }
+}
+
+/// The edges of the piece about to be set, joined as it will be.
+pub fn ghost(mut v: [f32], mut ids: [u32], g: Game, h: [f32]) -> i32 {
+    let mut m = Mesh { vertex: 0usize, index: 0usize, offset: g.offset, realm: g.realm }
+    let c = key(g.ghost.x, g.ghost.y, g.ghost.z)
+    if g.ghost.look != 0u32 && c != NOWHERE {
+        let s = standing(g, h, c, g.ghost.look)
+        // A little larger, or its edges would flicker on the ground.
+        outline(mut v, mut ids, mut m, s.look, s.joins, s.foot + vec3(0.0, 0.002, 0.0))
+    }
+    v[v.len() - 1usize] = m.vertex.to_f32()
+    m.index.to_i32()
+}

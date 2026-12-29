@@ -1,0 +1,72 @@
+//! Small dry contacts: a drop on a leaf, a drop on moss, a pebble coming to
+//! rest. A burst of noise rings one short resonance with a pitch of its own.
+
+use crate.nature.dsp.{Bus, Filter, Tone, tune, pass, noise}
+
+@copy
+struct Tap {
+    wait: f32,
+    force: f32,
+    fall: f32,
+    ring: Filter,
+    tone: Tone,
+    left: i32,
+    gain: vec2,
+    echo: f32,
+}
+
+pub struct Patter {
+    taps: [Tap; 24],
+    next: usize,
+    pub seed: u32,
+}
+
+@copy
+pub struct Contact {
+    /// Seconds from now.
+    pub wait: f32,
+    pub hz: f32,
+    pub q: f32,
+    /// Seconds for the contact itself to fade.
+    pub soft: f32,
+    pub gain: vec2,
+    pub echo: f32,
+}
+
+pub fn strike(mut p: Patter, dt: f32, c: Contact) {
+    p.taps[p.next] = Tap {
+        wait: c.wait / dt,
+        force: 1.0,
+        fall: 1.0 - min(0.5, dt / c.soft),
+        ring: Filter { band: 0.0, low: 0.0 },
+        tone: tune(c.hz, c.q, dt),
+        left: ((c.soft * 7.0 + 2.2 * c.q / c.hz) / dt).trunc_i32(),
+        gain: c.gain,
+        echo: c.echo,
+    }
+    p.next = (p.next + 1usize) % p.taps.len()
+}
+
+pub fn patter(mut p: Patter, mut bus: Bus, frames: usize) {
+    for j in 0usize..p.taps.len() {
+        let mut t = p.taps[j]
+        if t.left <= 0 {
+            continue
+        }
+        let end = frames.to_f32()
+        if t.wait >= end {
+            p.taps[j].wait = t.wait - end
+            continue
+        }
+        for i in max(t.wait, 0.0).trunc_i32().to_usize()..frames {
+            let y = pass(mut t.ring, t.tone, noise(mut p.seed) * t.force)
+            t.force *= t.fall
+            let x = t.gain * (y.y + 0.12 * y.z)
+            bus.dry[i] = bus.dry[i] + x
+            bus.wet[i] = bus.wet[i] + x * t.echo
+        }
+        t.wait = 0.0
+        t.left -= frames.to_i32()
+        p.taps[j] = t
+    }
+}

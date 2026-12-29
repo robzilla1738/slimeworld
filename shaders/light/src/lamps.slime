@@ -1,0 +1,162 @@
+//! The light of lamps and fires as the ground and the pieces receive it. The
+//! bricks come from `src/glow/bricks.slime`: they hold the light in the air for
+//! every cubic metre near a surface, whatever number of lamps it comes from.
+
+use crate.{Frame, positive, ramp, sat, storm}
+
+/// Below the names of the bricks lie the four lamps nearest the eye. Each has
+/// two texels: its place and reach, its light and how much it stands out. Two
+/// more tell the lights that move and are in no brick: that in the hand and
+/// that of the cage, each with its strength.
+const NEAREST: i32 = 48
+
+// What the root of the light in a brick is a share of. As in `bricks.slime`.
+const BRIGHTEST: f32 = 8.0
+
+// Two slow rhythms, no two lamps in step. Never more than four parts in a
+// hundred, so that nobody grows tired of it.
+fn flicker(f: Frame, seed: f32) -> f32 {
+    1.0 + 0.026 * sin(f.eye.w * 9.1 + seed * 5.3) + 0.014 * sin(f.eye.w * 23.0 + seed * 11.9)
+}
+
+// How a surface turned by `n` takes the light of a lamp at `away`. Flames are
+// large and rooms are bright, so no side is ever quite dark.
+fn facing(n: vec3, away: vec3) -> f32 {
+    0.2 + 1.05 * positive(dot(n, away.normalize()) * 0.86 + 0.14)
+}
+
+/// The share of the open sky in the last part of a texel. The rest of it says
+/// which of its three lower sides are shut.
+pub fn outlook(texel: vec4) -> f32 {
+    floor(texel.w * 31.875 + 0.01) / 31.0
+}
+
+// One for each of four cells that is air. The others lie in the ground or in
+// stone. Those at its surface lend what the air beside them has.
+fn hollow(w: vec4) -> vec4 {
+    step(vec4(0.03), w)
+}
+
+// One for each of four cells if light passes its lower side: 1 for west, 2 for
+// down, 4 for north.
+fn passes(w: vec4, side: f32) -> vec4 {
+    vec4(1.0) - floor(fract(floor(w * 255.0 + vec4(0.5)) / (2.0 * side)) * 2.0) * hollow(w)
+}
+
+fn blended(a: vec4, b: vec4, c: vec4, d: vec4, share: vec4) -> vec3 {
+    a.xyz * a.xyz * share.x + b.xyz * b.xyz * share.y + c.xyz * c.xyz * share.z + d.xyz * d.xyz * share.w
+}
+
+/// Lamp light at a surface, and in `w` the share of the open sky it sees.
+/// `index` names the brick of each chunk, `bricks` holds their light. Read
+/// both without automatic levels, since some callers sit inside a branch.
+pub fn received(f: Frame, p: vec3, n: vec3, index: texture2d<f32>, bricks: texture2d<f32>, linear: sampler) -> vec4 {
+    if f.lantern.x > 99999.0 {
+        return vec4(0.0, 0.0, 0.0, 1.0)
+    }
+    // Half a metre in front of the surface lies the middle of the cell of air
+    // that touches it.
+    let q = p + n * (0.5 / max(0.5, max(abs(n.x), max(abs(n.y), abs(n.z)))))
+    let place = q + vec3(192.0, 384.0, 192.0)
+    let chunk = floor(place * 0.0625)
+    let inside = min(chunk.x, chunk.z) >= 0.0 && max(chunk.x, chunk.z) < 24.0 && chunk.y >= 0.0 && chunk.y < 48.0
+    let brick = if inside {
+        index.load(vec2i((chunk.x + chunk.z * 24.0).trunc_i32(), chunk.y.trunc_i32()), 0).x.trunc_i32() - 1
+    } else {
+        -1
+    }
+    let mut light = vec3(0.0)
+    let mut sky = 1.0
+    if brick >= 0 {
+        let local = place - chunk * 16.0 + vec3(0.5)
+        let low = floor(local)
+        let part = local - low
+        let corner = vec2i(brick % 6 * 324, brick / 6 * 18)
+        let row = corner + vec2i((low.y * 18.0 + low.x).trunc_i32(), low.z.trunc_i32())
+        let a = bricks.load(row, 0)
+        let b = bricks.load(row + vec2i(1, 0), 0)
+        let c = bricks.load(row + vec2i(18, 0), 0)
+        let d = bricks.load(row + vec2i(19, 0), 0)
+        let e = bricks.load(row + vec2i(0, 1), 0)
+        let g = bricks.load(row + vec2i(1, 1), 0)
+        let h = bricks.load(row + vec2i(18, 1), 0)
+        let i = bricks.load(row + vec2i(19, 1), 0)
+        // Four of them to the north and four to the south.
+        let north = vec4(a.w, b.w, c.w, d.w)
+        let south = vec4(e.w, g.w, h.w, i.w)
+        let rest = vec3(1.0) - part
+        let square = vec4(rest.x, part.x, rest.x, part.x) * vec4(rest.yy, part.yy)
+        // Only cells of air count, and only those that no wall keeps apart from
+        // the cell in which the place lies. Behind a wall is another room.
+        let home = floor(part + vec3(0.5))
+        let x = passes(vec4(b.w, d.w, g.w, i.w), 1.0)
+        let y = passes(vec4(c.w, d.w, h.w, i.w), 2.0)
+        let z = passes(south, 4.0)
+        let west = mix(vec4(1.0), x, home.x)
+        let east = mix(x, vec4(1.0), home.x)
+        let below = mix(vec4(1.0), y, home.y)
+        let above = mix(y, vec4(1.0), home.y)
+        let mut u = square * rest.z * vec4(west.x, east.x, west.y, east.y) * vec4(below.xy, above.xy) * mix(vec4(1.0), z, home.z) * hollow(north)
+        let mut v = square * part.z * vec4(west.z, east.z, west.w, east.w) * vec4(below.zw, above.zw) * mix(z, vec4(1.0), home.z) * hollow(south)
+        let mut air = dot(u + v, vec4(1.0))
+        if air > 0.001 {
+            sky = dot(floor(north * 31.875 + vec4(0.01)), u) + dot(floor(south * 31.875 + vec4(0.01)), v)
+            sky = sky / (31.0 * air)
+        } else {
+            // The foot of a wall on a slope, or a lip close above a table.
+            u = square * rest.z * step(vec4(0.002), north) * (vec4(1.0) - hollow(north))
+            v = square * part.z * step(vec4(0.002), south) * (vec4(1.0) - hollow(south))
+            air = max(0.001, dot(u + v, vec4(1.0)))
+            sky = sat((dot(north, u) + dot(south, v)) * 42.5 / air - 0.167)
+        }
+        light = (blended(a, b, c, d, u) + blended(e, g, h, i, v)) * (BRIGHTEST / air)
+    }
+    if light.x + light.y + light.z > 0.0 {
+        light = angled(f, p, q, n, light, index)
+    }
+    // By day the eye is set for the sun, and a lamp out there hardly shows.
+    // Under a roof it does.
+    let day = 1.0 - 0.9 * f.sun.w * ramp(0.02, 0.37, f.sun.y) * sky * (1.0 - f.world.y) * min(1.0, abs(f.world.x - 1.0))
+    let wet = 1.0 - 0.4 * storm(f) * sky
+    light = light * (day * wet)
+    if f.lantern.w + f.lantern_b.w > 0.0 {
+        light += carried(f, index.load(vec2i(8, NEAREST), 0), p, n) * day
+        light += carried(f, index.load(vec2i(9, NEAREST), 0), p, n) * day
+    }
+    // The eye also gives way to a lamp close by, so that no wall burns out.
+    vec4(light * (1.15 / (1.0 + 0.7 * max(light.x, light.z))), sky)
+}
+
+// What lamp `i` of the nearest would give without walls, before and after the
+// surface turned by `n` takes it. `q` is the middle of the air before it.
+fn aimed(f: Frame, p: vec3, q: vec3, n: vec3, index: texture2d<f32>, i: i32) -> vec2 {
+    let lamp = index.load(vec2i(i * 2, NEAREST), 0)
+    let away = lamp.xyz - q
+    let far = dot(away, away)
+    if far >= lamp.w * lamp.w {
+        return vec2(0.0)
+    }
+    let color = index.load(vec2i(i * 2 + 1, NEAREST), 0)
+    let own = (color.x + color.y + color.z) * (1.0 - far / (lamp.w * lamp.w)) / (0.64 + far)
+    let seed = dot(lamp.xyz, vec3(3.1, 1.7, 2.3))
+    vec2(own, own * mix(1.0, facing(n, lamp.xyz - p) * flicker(f, seed), color.w))
+}
+
+// A brick knows how much light arrives, the nearest lamps know from where.
+// Not a loop: one alone in here takes as long as the rest of the picture.
+fn angled(f: Frame, p: vec3, q: vec3, n: vec3, light: vec3, index: texture2d<f32>) -> vec3 {
+    let near = aimed(f, p, q, n, index, 0) + aimed(f, p, q, n, index, 1) + aimed(f, p, q, n, index, 2) + aimed(f, p, q, n, index, 3)
+    if near.x == 0.0 {
+        return light
+    }
+    light * mix(1.0, near.y / near.x, sat(near.x / (light.x + light.y + light.z)))
+}
+
+fn carried(f: Frame, lamp: vec4, p: vec3, n: vec3) -> vec3 {
+    if lamp.w == 0.0 {
+        return vec3(0.0)
+    }
+    let away = lamp.xyz - p
+    let far = dot(away, away)
+    vec3(1.0, 0.4, 0.2) * (lamp.w * facing(n, away) * flicker(f, 0.0) * sat(1.0 - far * 0.0156) / (0.64 + far))
+}

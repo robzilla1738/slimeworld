@@ -1,0 +1,32 @@
+//! Doors, furniture and stations.
+
+use sandbox.piece.{item}
+
+use sandbox.catalogue.{BENCH, CRATE, FENCE, FLOWERS}
+
+use crate.masonry.{plain}
+
+use crate.mesh.{Mesh, crate_box, planter, rails, workbench}
+
+use crate.turning.{Stand, spin}
+
+/// One piece of furniture. `level` is 1 near the eye and 3 far away.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, level: u32) {
+    let fine = level < 3u32
+    let c = s.foot + vec3(0.5, 0.0, 0.5)
+    let first = m.vertex
+    match item(s.look) {
+        FENCE => {
+            rails(mut v, mut ids, mut m, c, s.spread, s.shade, fine, false)
+            return
+        },
+        CRATE => crate_box(mut v, mut ids, mut m, c, s.shade, fine),
+        FLOWERS => planter(mut v, mut ids, mut m, c, s.shade, s.seed, fine),
+        BENCH => workbench(mut v, mut ids, mut m, c, s.shade, fine, false),
+        _ => {
+            plain(mut v, mut ids, mut m, s.look, s.joins, s.foot, 0u32, s.shade, level)
+            return
+        },
+    }
+    spin(mut v, first, m.vertex, s)
+}

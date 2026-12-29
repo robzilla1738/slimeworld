@@ -1,0 +1,966 @@
+//! One row for each material, shape and thing. Item numbers are saved for
+//! ever: append rows, never renumber them.
+
+use crate.piece.{choice, far, item, mount, tone}
+
+// ---- Shapes ----
+pub const BLOCK: i32 = 0
+
+pub const SLAB: i32 = 1
+
+pub const PAVING: i32 = 2
+
+pub const STAIR: i32 = 3
+
+pub const PANEL: i32 = 4
+
+pub const POST: i32 = 5
+
+pub const BRACE: i32 = 6
+
+pub const RAILING: i32 = 7
+
+pub const WALL: i32 = 8
+
+pub const PILLAR: i32 = 9
+
+pub const ARCH: i32 = 10
+
+pub const WEDGE: i32 = 11
+
+pub const ROOF: i32 = 12
+
+pub const EAVE: i32 = 13
+
+pub const PANE: i32 = 14
+
+pub const SHAPES: i32 = 15
+
+const FORMS: [str; 15] = ["", "Slab", "Paving", "Stair", "Thin wall", "Post", "Brace", "Fence", "Garden wall", "Pillar", "Arch", "Wedge", "Roof", "Low roof", "Pane"]
+
+/// What a shape costs, in quarters of a block.
+const QUARTERS: [i32; 15] = [4, 2, 1, 3, 1, 1, 1, 1, 2, 2, 3, 2, 2, 2, 1]
+
+// Shapes that need no saw or chisel: block, slab, paving, post, fence,
+// garden wall, roof and pane.
+const BY_HAND: u32 = 0x51a7
+
+// ---- Groups: the tabs of the inventory ----
+pub const TIMBER: i32 = 1
+
+pub const STONE: i32 = 2
+
+pub const MASONRY: i32 = 3
+
+pub const ROOFING: i32 = 4
+
+pub const GROUND: i32 = 5
+
+pub const CLEAR: i32 = 6
+
+pub const CLOTH: i32 = 7
+
+pub const OPENINGS: i32 = 8
+
+pub const FURNITURE: i32 = 9
+
+pub const LIGHTS: i32 = 10
+
+pub const STATIONS: i32 = 11
+
+pub const TOOLS: i32 = 12
+
+pub const GOODS: i32 = 13
+
+const GROUPS: [str; 14] = ["", "Timber", "Stone", "Brick and plaster", "Roofs", "Earth and ice", "Glass and metal", "Cloth and green", "Doors and windows", "Furniture", "Light", "Stations", "Tools", "Goods"]
+
+// ---- Families of sound: placing, breaking and footsteps ----
+pub const HOLLOW: i32 = 0
+
+pub const TRUNK: i32 = 1
+
+pub const ROUGH: i32 = 2
+
+pub const DRESSED: i32 = 3
+
+pub const RENDER: i32 = 4
+
+pub const TILE: i32 = 5
+
+pub const CRYSTAL: i32 = 6
+
+pub const METAL: i32 = 7
+
+pub const FELT: i32 = 8
+
+pub const LEAF: i32 = 9
+
+pub const LOAM: i32 = 10
+
+pub const GRIT: i32 = 11
+
+pub const POWDER: i32 = 12
+
+pub const ICE: i32 = 13
+
+pub const STRAW: i32 = 14
+
+// ---- Tools ----
+pub const SAW: i32 = 128
+
+pub const CHISEL: i32 = 129
+
+pub const SPADE: i32 = 130
+
+@copy
+pub struct Material {
+    /// The older number of its whole block, or zero.
+    pub cube: i32,
+    /// One bit for each shape it can take.
+    pub shapes: u32,
+    /// Colours beside the natural one. Ten of them are the shared dyes.
+    pub tones: i32,
+    pub group: i32,
+    /// The tool that opens stairs, thin walls and the other cut shapes.
+    pub tool: i32,
+    /// Seconds to break one block by hand.
+    pub hard: f32,
+    pub sound: i32,
+    /// Average colour in even light, 0xrrggbb.
+    pub color: i32,
+    /// Roughness, metal, pattern number and relief for the shader.
+    pub finish: vec4,
+}
+
+pub const PINE_LOG: i32 = 0
+
+pub const ASPEN_LOG: i32 = 1
+
+pub const CEDAR_LOG: i32 = 2
+
+pub const PINE_BOARDS: i32 = 3
+
+pub const ASPEN_BOARDS: i32 = 4
+
+pub const CEDAR_BOARDS: i32 = 5
+
+pub const CHARRED_BOARDS: i32 = 6
+
+pub const FIELDSTONE: i32 = 7
+
+pub const MOSSY_FIELDSTONE: i32 = 8
+
+pub const RUBBLE: i32 = 9
+
+pub const STONE_BRICK: i32 = 10
+
+pub const SANDSTONE: i32 = 11
+
+pub const ASHLAR: i32 = 12
+
+pub const BASALT: i32 = 13
+
+pub const COBBLES: i32 = 14
+
+pub const RED_BRICK: i32 = 15
+
+pub const QUARRY_TILE: i32 = 16
+
+pub const GLAZED_TILE: i32 = 17
+
+pub const PLASTER: i32 = 18
+
+pub const HALF_TIMBER: i32 = 19
+
+pub const THATCH: i32 = 20
+
+pub const SHAKES: i32 = 21
+
+pub const PANTILES: i32 = 22
+
+pub const SLATES: i32 = 23
+
+pub const COPPER: i32 = 24
+
+pub const EARTH: i32 = 25
+
+pub const TURF: i32 = 26
+
+pub const SAND: i32 = 27
+
+pub const RAMMED_EARTH: i32 = 28
+
+pub const PACKED_SNOW: i32 = 29
+
+pub const GLACIER_ICE: i32 = 30
+
+pub const GLASS: i32 = 31
+
+pub const FLUORITE: i32 = 32
+
+pub const IRON: i32 = 33
+
+pub const WOOL: i32 = 34
+
+pub const HEDGE: i32 = 35
+
+pub const LEAVES: i32 = 36
+
+pub const MATERIALS: i32 = 37
+
+const MATERIAL_NAMES: [str; 37] = ["Pine log", "Aspen log", "Cedar log", "Pine boards", "Aspen boards", "Cedar boards", "Charred boards", "Fieldstone", "Mossy fieldstone", "Limestone rubble", "Stone brick", "Sandstone", "Limestone ashlar", "Basalt", "Cobbles", "Red brick", "Quarry tile", "Glazed tile", "Lime plaster", "Half timber", "Thatch", "Cedar shakes", "Clay pantiles", "Stone slates", "Copper sheet", "Earth", "Turf", "Sand", "Rammed earth", "Packed snow", "Glacier ice", "Glass", "Fluorite", "Wrought iron", "Felted wool", "Hedge", "Leaves"]
+
+// Masks spell the shape lists of the design: logs, boards, rough stone,
+// dressed stone.
+const LOGS: u32 = 0x00e3
+
+const BOARDS: u32 = 0x3cff
+
+const RUSTIC: u32 = 0x0d1f
+
+const CUT: u32 = 0x0f1f
+
+fn row(cube: i32, shapes: u32, tones: i32, group: i32, tool: i32, hard: f32, sound: i32, color: i32, finish: vec4) -> Material {
+    Material { cube, shapes, tones, group, tool, hard, sound, color, finish }
+}
+
+/// The row of a material.
+pub fn material(m: i32) -> Material {
+    match m {
+        PINE_LOG => row(2, LOGS, 0, TIMBER, SAW, 28.0 / 60.0, TRUNK, 0x7a5638, vec4(0.8, 0.0, 1.0, 0.6)),
+        ASPEN_LOG => row(0, LOGS, 0, TIMBER, SAW, 28.0 / 60.0, TRUNK, 0xcfc7b4, vec4(0.75, 0.0, 2.0, 0.3)),
+        CEDAR_LOG => row(0, LOGS, 0, TIMBER, SAW, 28.0 / 60.0, TRUNK, 0x7d4530, vec4(0.85, 0.0, 3.0, 0.6)),
+        PINE_BOARDS => row(3, BOARDS, 10, TIMBER, SAW, 0.3, HOLLOW, 0xb98a55, vec4(0.7, 0.0, 4.0, 0.4)),
+        ASPEN_BOARDS => row(0, BOARDS, 0, TIMBER, SAW, 0.3, HOLLOW, 0xd8c39b, vec4(0.65, 0.0, 5.0, 0.3)),
+        CEDAR_BOARDS => row(0, BOARDS, 0, TIMBER, SAW, 0.3, HOLLOW, 0x9a5a3c, vec4(0.7, 0.0, 6.0, 0.4)),
+        CHARRED_BOARDS => row(0, BOARDS, 0, TIMBER, SAW, 0.3, HOLLOW, 0x38393a, vec4(0.6, 0.0, 7.0, 0.5)),
+        FIELDSTONE => row(4, RUSTIC, 0, STONE, CHISEL, 32.0 / 60.0, ROUGH, 0x8c8f8d, vec4(0.8, 0.0, 8.0, 1.0)),
+        MOSSY_FIELDSTONE => row(0, RUSTIC, 0, STONE, CHISEL, 32.0 / 60.0, ROUGH, 0x76806a, vec4(0.85, 0.0, 9.0, 1.0)),
+        RUBBLE => row(0, RUSTIC, 0, STONE, CHISEL, 0.5, ROUGH, 0xcbbd9c, vec4(0.85, 0.0, 10.0, 0.9)),
+        STONE_BRICK => row(6, CUT, 0, STONE, CHISEL, 0.5, DRESSED, 0x9a9c98, vec4(0.7, 0.0, 11.0, 0.6)),
+        SANDSTONE => row(0, CUT, 0, STONE, CHISEL, 0.5, DRESSED, 0xb9694a, vec4(0.8, 0.0, 12.0, 0.4)),
+        ASHLAR => row(0, CUT, 0, STONE, CHISEL, 0.5, DRESSED, 0xd9cdb0, vec4(0.65, 0.0, 13.0, 0.3)),
+        BASALT => row(0, CUT, 0, STONE, CHISEL, 0.6, DRESSED, 0x55585c, vec4(0.6, 0.0, 14.0, 0.5)),
+        COBBLES => row(0, 0x0107u32, 0, STONE, CHISEL, 28.0 / 60.0, ROUGH, 0x92908a, vec4(0.6, 0.0, 15.0, 1.0)),
+        RED_BRICK => row(0, CUT, 0, MASONRY, CHISEL, 0.5, DRESSED, 0xa2523d, vec4(0.85, 0.0, 16.0, 0.6)),
+        QUARRY_TILE => row(0, 0x000fu32, 0, MASONRY, CHISEL, 0.4, TILE, 0xb06a48, vec4(0.55, 0.0, 17.0, 0.3)),
+        GLAZED_TILE => row(0, 0x001fu32, 10, MASONRY, CHISEL, 0.4, TILE, 0xeee8da, vec4(0.12, 0.0, 18.0, 0.2)),
+        PLASTER => row(0, 0x0f13u32, 10, MASONRY, CHISEL, 0.4, RENDER, 0xe6ddc8, vec4(0.9, 0.0, 19.0, 0.2)),
+        HALF_TIMBER => row(0, 0x0011u32, 10, MASONRY, CHISEL, 0.4, RENDER, 0xcdbb98, vec4(0.85, 0.0, 20.0, 0.4)),
+        THATCH => row(0, 0x3003u32, 0, ROOFING, SAW, 0.3, STRAW, 0xb39a5e, vec4(0.95, 0.0, 21.0, 1.0)),
+        SHAKES => row(0, 0x3010u32, 0, ROOFING, SAW, 0.3, HOLLOW, 0x8b6e58, vec4(0.8, 0.0, 22.0, 0.8)),
+        PANTILES => row(0, 0x3000u32, 0, ROOFING, CHISEL, 0.4, TILE, 0xb7613e, vec4(0.75, 0.0, 23.0, 1.0)),
+        SLATES => row(0, 0x3000u32, 0, ROOFING, CHISEL, 0.5, TILE, 0x686c70, vec4(0.7, 0.0, 24.0, 0.8)),
+        COPPER => row(0, 0x3013u32, 0, ROOFING, CHISEL, 0.5, METAL, 0x9d7c5c, vec4(0.45, 0.8, 25.0, 0.4)),
+        EARTH => row(5, 0x0807u32, 0, GROUND, SPADE, 0.3, LOAM, 0x6e4f38, vec4(0.95, 0.0, 26.0, 0.8)),
+        TURF => row(0, 0x3807u32, 0, GROUND, SPADE, 0.3, LOAM, 0x6c8242, vec4(0.95, 0.0, 27.0, 1.0)),
+        SAND => row(0, 0x0807u32, 0, GROUND, SPADE, 0.3, GRIT, 0xcdb68a, vec4(0.9, 0.0, 28.0, 0.3)),
+        RAMMED_EARTH => row(0, 0x0d1bu32, 0, GROUND, CHISEL, 0.4, LOAM, 0xa9805c, vec4(0.9, 0.0, 29.0, 0.3)),
+        PACKED_SNOW => row(0, 0x090fu32, 0, GROUND, SPADE, 0.3, POWDER, 0xf1f4f7, vec4(0.7, 0.0, 30.0, 0.2)),
+        GLACIER_ICE => row(0, 0x461bu32, 0, GROUND, CHISEL, 0.4, ICE, 0x9cc9d6, vec4(0.08, 0.0, 31.0, 0.2)),
+        GLASS => row(0, 0x7003u32, 10, CLEAR, CHISEL, 0.26, CRYSTAL, 0xcfe0dc, vec4(0.03, 0.0, 32.0, 0.0)),
+        FLUORITE => row(0, 0x0203u32, 1, CLEAR, CHISEL, 0.4, CRYSTAL, 0x7d5bb5, vec4(0.1, 0.0, 33.0, 0.3)),
+        IRON => row(0, 0x40edu32, 0, CLEAR, CHISEL, 0.6, METAL, 0x44474a, vec4(0.45, 0.9, 34.0, 0.3)),
+        WOOL => row(0, 0x0007u32, 10, CLOTH, 0, 0.26, FELT, 0xddd3be, vec4(0.98, 0.0, 35.0, 0.2)),
+        HEDGE => row(0, 0x0503u32, 0, CLOTH, 0, 0.26, LEAF, 0x3f5b34, vec4(0.8, 0.0, 36.0, 1.0)),
+        _ => row(0, 0x0003u32, 2, CLOTH, 0, 0.26, LEAF, 0xc79a3c, vec4(0.7, 0.0, 37.0, 1.0)),
+    }
+}
+
+// ---- Colours ----
+pub const TONES: i32 = 11
+
+const TONE_NAMES: [str; 11] = ["Natural", "Chalk", "Slate", "Charcoal", "Ochre", "Rust", "Poppy", "Lupine", "Moss", "Heather", "Bark"]
+
+/// The fish that can be mounted. Their numbers are saved: append only.
+const SPECIES: [str; 11] = ["Minnow", "Perch", "Grayling", "Brown trout", "Arctic char", "Whitefish", "Tench", "Pike", "Burbot", "Cave char", "Veil char"]
+
+const PAINT: [i32; 11] = [0, 0xe9e4d6, 0x7c838a, 0x2e2f31, 0xc9983f, 0xa4512f, 0xb5332b, 0x3f5a97, 0x5f7443, 0x7a5a86, 0x6b4a32]
+
+/// Dye pots are goods. Pot of tone one is the first.
+pub const POTS: i32 = 160
+
+/// Stands on whatever carries it, and needs something that does.
+// ---- Things ----
+pub const FLOOR: u32 = 1
+
+/// May be fixed to a wall.
+pub const MURAL: u32 = 2
+
+/// May hang below a ceiling.
+pub const HANGS: u32 = 4
+
+/// A second piece belongs to it: above, or behind for a bed.
+pub const TALL: u32 = 8
+
+pub const LONG: u32 = 16
+
+/// Opens and shuts.
+pub const OPENS: u32 = 32
+
+/// Gives light while lit.
+pub const BURNS: u32 = 64
+
+/// Has a vault: a crate, a chest or a station.
+pub const KEEPS: u32 = 128
+
+/// Joins its own kind to the sides.
+pub const JOINS: u32 = 256
+
+/// Takes the ten colours.
+pub const DYED: u32 = 512
+
+/// Its top carries small things.
+pub const CARRIES: u32 = 1024
+
+pub const SITS: u32 = 2048
+
+pub const RESTS: u32 = 4096
+
+pub const CLIMBS: u32 = 8192
+
+/// Small enough to stand on a table or a fence post.
+pub const SMALL: u32 = 16384
+
+/// Joins its own kind above.
+pub const STACKS: u32 = 32768
+
+/// Sits in the pack and is never placed.
+pub const LOOSE: u32 = 65536
+
+@copy
+pub struct Thing {
+    pub group: i32,
+    pub flags: u32,
+    /// Small choices: plants, signs, dressings, candles.
+    pub choices: i32,
+    pub hard: f32,
+    pub sound: i32,
+    pub color: i32,
+}
+
+pub const LANTERN: i32 = 7
+
+pub const FIRE: i32 = 8
+
+pub const FENCE: i32 = 9
+
+pub const CRATE: i32 = 10
+
+pub const FLOWERS: i32 = 11
+
+pub const BENCH: i32 = 12
+
+pub const PIER_POST: i32 = 22
+
+pub const PIER_DECK: i32 = 23
+
+pub const TORCH: i32 = 64
+
+pub const CANDLES: i32 = 65
+
+pub const BRAZIER: i32 = 66
+
+pub const CANDLE_RING: i32 = 67
+
+pub const CRYSTAL_LAMP: i32 = 68
+
+pub const PLANK_DOOR: i32 = 96
+
+pub const GLAZED_DOOR: i32 = 97
+
+pub const FIELD_GATE: i32 = 98
+
+pub const TRAPDOOR: i32 = 99
+
+pub const SHUTTERS: i32 = 100
+
+pub const CASEMENT: i32 = 101
+
+pub const LADDER: i32 = 102
+
+pub const TABLE: i32 = 103
+
+pub const CHAIR: i32 = 104
+
+pub const SETTLE: i32 = 105
+
+pub const BED: i32 = 106
+
+pub const SHELF: i32 = 107
+
+pub const CHEST: i32 = 108
+
+pub const BARREL: i32 = 109
+
+pub const RUG: i32 = 110
+
+pub const HANGING: i32 = 111
+
+pub const FLOWER_POT: i32 = 112
+
+pub const HEARTH: i32 = 113
+
+pub const CHIMNEY: i32 = 114
+
+pub const MOUNTED_FISH: i32 = 115
+
+pub const WEATHERVANE: i32 = 116
+
+pub const CAIRN: i32 = 117
+
+pub const FURNACE: i32 = 118
+
+pub const LOOM: i32 = 119
+
+pub const RACK: i32 = 120
+
+pub const TUB: i32 = 121
+
+const NOTHING: Thing = Thing {
+    group: 0,
+    flags: 0u32,
+    choices: 0,
+    hard: 0.3,
+    sound: HOLLOW,
+    color: 0,
+}
+
+fn stuff(group: i32, flags: u32, choices: i32, sound: i32, color: i32) -> Thing {
+    Thing { group, flags, choices, hard: 0.3, sound, color }
+}
+
+fn loose(group: i32, color: i32) -> Thing {
+    stuff(group, LOOSE, 0, HOLLOW, color)
+}
+
+/// The row of a thing below 256. Unused numbers give an empty row.
+pub fn thing(id: i32) -> Thing {
+    match id {
+        1 | 18 | 19 | 20 | 21 => loose(TOOLS, 0x8a8f90),
+        LANTERN => Thing {
+            hard: 0.26,
+            ..stuff(LIGHTS, FLOOR | MURAL | HANGS | BURNS | SMALL, 0, METAL, 0xe0a950),
+        },
+        FIRE => stuff(LIGHTS, FLOOR | BURNS | KEEPS, 0, ROUGH, 0xd06a2c),
+        FENCE => stuff(FURNITURE, FLOOR, 0, HOLLOW, 0xb98a55),
+        CRATE => stuff(FURNITURE, FLOOR | KEEPS | CARRIES, 0, HOLLOW, 0xb08350),
+        FLOWERS => stuff(FURNITURE, FLOOR | MURAL | KEEPS, 0, HOLLOW, 0x9a6fa0),
+        BENCH => stuff(STATIONS, FLOOR | KEEPS, 0, HOLLOW, 0xb98a55),
+        13 => loose(GOODS, 0x9aa35c),
+        14 => loose(GOODS, 0xd9963a),
+        15 => loose(GOODS, 0x8f6552),
+        16 => loose(GOODS, 0xaab0b2),
+        17 => loose(GOODS, 0xc7ab76),
+        PIER_POST => Thing { hard: 28.0 / 60.0, ..stuff(TIMBER, 0u32, 0, TRUNK, 0x7a5638) },
+        PIER_DECK => stuff(TIMBER, 0u32, 0, HOLLOW, 0xb98a55),
+        32 | 33 => loose(TOOLS, 0x9a5a3c),
+        34 => loose(GOODS, 0xa8685c),
+        35 => loose(GOODS, 0xe0d3ae),
+        36 => loose(GOODS, 0x7c5a3a),
+        37 => loose(GOODS, 0x7d8a58),
+        38 => loose(GOODS, 0xb87350),
+        39 => loose(GOODS, 0xe0a58c),
+        TORCH => Thing {
+            hard: 0.2,
+            ..stuff(LIGHTS, FLOOR | MURAL | BURNS | SMALL, 0, HOLLOW, 0xe08a3a),
+        },
+        CANDLES => Thing { hard: 0.2, ..stuff(LIGHTS, FLOOR | BURNS | SMALL, 4, FELT, 0xf0e2c0) },
+        BRAZIER => stuff(LIGHTS, FLOOR | BURNS, 0, METAL, 0xc0582a),
+        CANDLE_RING => stuff(LIGHTS, HANGS | BURNS, 0, METAL, 0xe8c88a),
+        CRYSTAL_LAMP => stuff(LIGHTS, FLOOR | HANGS | BURNS | SMALL, 0, CRYSTAL, 0xa58ad8),
+        PLANK_DOOR => stuff(OPENINGS, FLOOR | TALL | OPENS | DYED, 0, HOLLOW, 0xa97a48),
+        GLAZED_DOOR => stuff(OPENINGS, FLOOR | TALL | OPENS | DYED, 0, HOLLOW, 0xb08a5c),
+        FIELD_GATE => stuff(OPENINGS, FLOOR | OPENS, 0, HOLLOW, 0xb98a55),
+        TRAPDOOR => stuff(OPENINGS, OPENS, 0, HOLLOW, 0xa97a48),
+        SHUTTERS => stuff(OPENINGS, OPENS | DYED | STACKS, 0, HOLLOW, 0x9a6a3e),
+        CASEMENT => stuff(OPENINGS, OPENS | DYED | STACKS, 0, CRYSTAL, 0xcdb68a),
+        LADDER => stuff(OPENINGS, MURAL | CLIMBS | STACKS, 0, HOLLOW, 0xb98a55),
+        TABLE => stuff(FURNITURE, FLOOR | JOINS | CARRIES, 0, HOLLOW, 0xb98a55),
+        CHAIR => stuff(FURNITURE, FLOOR | SITS, 0, HOLLOW, 0xb08350),
+        SETTLE => stuff(FURNITURE, FLOOR | SITS | JOINS, 0, HOLLOW, 0xb08350),
+        BED => stuff(FURNITURE, FLOOR | LONG | RESTS | DYED, 0, FELT, 0xddd3be),
+        SHELF => stuff(FURNITURE, MURAL | JOINS | CARRIES, 16, HOLLOW, 0xb98a55),
+        CHEST => stuff(FURNITURE, FLOOR | KEEPS | OPENS | CARRIES, 0, HOLLOW, 0x8a5f36),
+        BARREL => stuff(FURNITURE, FLOOR | CARRIES, 0, HOLLOW, 0x9a6a3e),
+        RUG => Thing {
+            hard: 0.2,
+            ..stuff(FURNITURE, FLOOR | JOINS | DYED | CARRIES, 0, FELT, 0xddd3be),
+        },
+        HANGING => Thing { hard: 0.2, ..stuff(FURNITURE, MURAL | TALL | DYED, 6, FELT, 0xddd3be) },
+        FLOWER_POT => Thing { hard: 0.2, ..stuff(FURNITURE, FLOOR | SMALL, 8, TILE, 0xb7613e) },
+        HEARTH => Thing {
+            hard: 32.0 / 60.0,
+            ..stuff(FURNITURE, FLOOR | BURNS | KEEPS | JOINS | RESTS, 0, ROUGH, 0x8c8f8d),
+        },
+        CHIMNEY => Thing { hard: 0.5, ..stuff(FURNITURE, FLOOR | STACKS, 2, ROUGH, 0x8c8f8d) },
+        MOUNTED_FISH => stuff(FURNITURE, MURAL, 32, HOLLOW, 0x6b4a32),
+        WEATHERVANE => stuff(FURNITURE, FLOOR | SMALL, 0, METAL, 0xb87350),
+        CAIRN => stuff(FURNITURE, FLOOR, 0, ROUGH, 0x8c8f8d),
+        FURNACE => Thing {
+            hard: 32.0 / 60.0,
+            ..stuff(STATIONS, FLOOR | KEEPS | BURNS | TALL, 0, ROUGH, 0x9a8878),
+        },
+        LOOM => stuff(STATIONS, FLOOR | KEEPS | TALL, 0, HOLLOW, 0xc7ab76),
+        RACK => stuff(STATIONS, FLOOR | KEEPS | TALL, 0, HOLLOW, 0xb98a55),
+        TUB => stuff(STATIONS, FLOOR | KEEPS, 0, HOLLOW, 0x7a5a86),
+        SAW | CHISEL | SPADE => loose(TOOLS, 0xaab0b2),
+        131 => loose(GOODS, 0x38393a),
+        132 => loose(GOODS, 0xeee8da),
+        133 => loose(GOODS, 0x5f8f78),
+        134 => loose(GOODS, 0xb87350),
+        135 => Thing { sound: LOAM, ..loose(GOODS, 0xa9715a) },
+        136 => loose(GOODS, 0xa9a35c),
+        137 => loose(GOODS, 0x5f7443),
+        138 => loose(GOODS, 0x9a7450),
+        139 => loose(GOODS, 0xddd3be),
+        140 => loose(GOODS, 0xc79a3c),
+        141 => loose(GOODS, 0x3f5b34),
+        142 => loose(GOODS, 0xb5332b),
+        143 => loose(GOODS, 0x3f5a97),
+        144 => loose(GOODS, 0xf0ede0),
+        145 => loose(GOODS, 0xb0623c),
+        161..=170 => loose(GOODS, PAINT[(id - POTS).to_usize()]),
+        _ => NOTHING,
+    }
+}
+
+fn thing_name(id: i32) -> str {
+    match id {
+        1 => "Forged pick",
+        7 => "Lantern",
+        8 => "Campfire",
+        9 => "Rail fence",
+        10 => "Timber crate",
+        11 => "Flower box",
+        12 => "Workbench",
+        13 => "Fibre",
+        14 => "Resin",
+        15 => "Iron ore",
+        16 => "Iron ingot",
+        17 => "Cord",
+        18 => "Tempered pick",
+        19 => "Trail boots",
+        20 => "Builder kit",
+        21 => "Glider",
+        22 => "Pier post",
+        23 => "Pier deck",
+        32 => "Aspen pole",
+        33 => "Reel rod",
+        34 => "Worm",
+        35 => "Grub",
+        36 => "Tied fly",
+        37 => "Minnow",
+        38 => "Spoon",
+        39 => "Portion of fish",
+        64 => "Torch",
+        65 => "Candles",
+        66 => "Brazier",
+        67 => "Candle ring",
+        68 => "Crystal lamp",
+        96 => "Plank door",
+        97 => "Glazed door",
+        98 => "Field gate",
+        99 => "Trapdoor",
+        100 => "Shutters",
+        101 => "Casement window",
+        102 => "Ladder",
+        103 => "Table",
+        104 => "Chair",
+        105 => "Settle",
+        106 => "Bed",
+        107 => "Shelf",
+        108 => "Chest",
+        109 => "Barrel",
+        110 => "Rug",
+        111 => "Wall hanging",
+        112 => "Flower pot",
+        113 => "Hearth",
+        114 => "Chimney",
+        115 => "Mounted fish",
+        116 => "Weathervane",
+        117 => "Cairn",
+        118 => "Furnace",
+        119 => "Loom",
+        120 => "Drying rack",
+        121 => "Dye tub",
+        128 => "Saw",
+        129 => "Chisel",
+        130 => "Spade",
+        131 => "Charcoal",
+        132 => "Lime",
+        133 => "Copper ore",
+        134 => "Copper ingot",
+        135 => "Clay",
+        136 => "Reed",
+        137 => "Moss",
+        138 => "Hide",
+        139 => "Wool",
+        140 => "Aspen leaves",
+        141 => "Evergreen sprig",
+        142 => "Poppy",
+        143 => "Lupine",
+        144 => "Daisy",
+        145 => "Ration",
+        161 => "Chalk dye",
+        162 => "Slate dye",
+        163 => "Charcoal dye",
+        164 => "Ochre dye",
+        165 => "Rust dye",
+        166 => "Poppy dye",
+        167 => "Lupine dye",
+        168 => "Moss dye",
+        169 => "Heather dye",
+        170 => "Bark dye",
+        _ => "",
+    }
+}
+
+/// The first number of a shaped item, then 32 for each material.
+// ---- Reading the tables ----
+pub const SHAPED: i32 = 256
+
+pub const ITEMS: usize = 2304
+
+/// The material of an item, or minus one for a thing.
+pub fn material_of(id: i32) -> i32 {
+    match id {
+        2 => PINE_LOG,
+        3 => PINE_BOARDS,
+        4 => FIELDSTONE,
+        5 => EARTH,
+        6 => STONE_BRICK,
+        _ => if id >= SHAPED && id < SHAPED + MATERIALS * 32 {
+            (id - SHAPED) / 32
+        } else {
+            -1
+        },
+    }
+}
+
+/// The shape of a shaped item. Things have none and give minus one.
+pub fn shape_of(id: i32) -> i32 {
+    if id >= SHAPED {
+        return id % 32
+    }
+    if id >= 2 && id <= 6 {
+        BLOCK
+    } else {
+        -1
+    }
+}
+
+/// The number of a material in a shape.
+pub fn shaped(m: i32, shape: i32) -> i32 {
+    let cube = material(m).cube
+    if shape == BLOCK && cube != 0 {
+        return cube
+    }
+    SHAPED + m * 32 + shape
+}
+
+pub fn takes(m: i32, shape: i32) -> bool {
+    material(m).shapes >> shape.to_u32() & 1u32 != 0u32
+}
+
+/// The shape a material starts with in the hand.
+pub fn first_shape(m: i32) -> i32 {
+    let mut shape = 0
+    while !takes(m, shape) {
+        shape += 1
+    }
+    shape
+}
+
+/// The next shape of a material, forward or back.
+pub fn next_shape(m: i32, shape: i32, way: i32) -> i32 {
+    let mut next = shape
+    loop {
+        next = (next + SHAPES + way) % SHAPES
+        if takes(m, next) {
+            return next
+        }
+    }
+}
+
+/// The tool a shape needs in Survival, or zero.
+pub fn tool_for(id: i32) -> i32 {
+    let m = material_of(id)
+    if m < 0 || BY_HAND >> shape_of(id).to_u32() & 1u32 != 0u32 {
+        return 0
+    }
+    material(m).tool
+}
+
+/// Something the catalogue knows and a cell can hold.
+pub fn placeable(id: i32) -> bool {
+    let m = material_of(id)
+    if m >= 0 {
+        let s = shape_of(id)
+        return s < SHAPES && takes(m, s) && shaped(m, s) == id
+    }
+    let t = thing(id)
+    t.group != 0 && t.flags & LOOSE == 0u32
+}
+
+/// Whether a number names anything at all: a piece, a tool or a good.
+pub fn known(id: i32) -> bool {
+    placeable(id) || id > 0 && id < SHAPED && thing(id).group != 0
+}
+
+/// Under which number the pack counts an item. Every shape of a material is
+/// counted as its block.
+pub fn good(id: i32) -> i32 {
+    match id {
+        PIER_POST => 2,
+        PIER_DECK => 3,
+        _ => {
+            let m = material_of(id)
+            if m >= 0 {
+                shaped(m, BLOCK)
+            } else {
+                id
+            }
+        },
+    }
+}
+
+/// Where the pack counts an item: things below 256 at their number, materials
+/// behind them.
+pub fn slot(id: i32) -> usize {
+    let whole = good(id)
+    if whole < SHAPED {
+        whole.to_usize()
+    } else {
+        (SHAPED + (whole - SHAPED) / 32).to_usize()
+    }
+}
+
+/// Counts in a pack.
+pub const PACK: usize = 320
+
+/// What a piece costs and gives back, in quarters of its good.
+pub fn quarters(id: i32) -> i32 {
+    let s = shape_of(id)
+    if s < 0 || s >= SHAPES {
+        4
+    } else {
+        QUARTERS[s.to_usize()]
+    }
+}
+
+pub fn flags(id: i32) -> u32 {
+    if material_of(id) >= 0 {
+        0u32
+    } else {
+        thing(id).flags
+    }
+}
+
+pub fn is(id: i32, flag: u32) -> bool {
+    flags(id) & flag != 0u32
+}
+
+pub fn group(id: i32) -> i32 {
+    let m = material_of(id)
+    if m >= 0 {
+        material(m).group
+    } else {
+        thing(id).group
+    }
+}
+
+pub fn group_name(group: i32) -> str {
+    GROUPS[group.to_usize()]
+}
+
+pub fn sound(id: i32) -> i32 {
+    let m = material_of(id)
+    if m >= 0 {
+        material(m).sound
+    } else {
+        thing(id).sound
+    }
+}
+
+/// Seconds to take a piece by hand.
+pub fn hard(id: i32) -> f32 {
+    let m = material_of(id)
+    if m >= 0 {
+        material(m).hard
+    } else {
+        thing(id).hard
+    }
+}
+
+/// What a piece costs and gives back, in quarters of its good. Candles count
+/// one by one. The far half of a door, a bed or a loom comes with the near one.
+pub fn worth(look: u32) -> i32 {
+    let id = item(look)
+    if id == 0 || far(look) && is(id, TALL | LONG) {
+        0
+    } else if id == CANDLES {
+        4 * (choice(look) + 1)
+    } else {
+        quarters(id)
+    }
+}
+
+/// Whether a word names a piece that can stand in a world.
+pub fn plausible(look: u32) -> bool {
+    let id = item(look)
+    placeable(id) && tone(look) <= kinds(id) && mount(look) < 3 && look >> 29u32 == 0u32 && (choices(id) == 0 || choice(look) < choices(id))
+}
+
+/// Colours beside the natural one.
+pub fn tones(id: i32) -> i32 {
+    let m = material_of(id)
+    if m >= 0 {
+        return material(m).tones
+    }
+    if thing(id).flags & DYED != 0u32 {
+        10
+    } else {
+        0
+    }
+}
+
+/// The highest number the colour bits of an item may hold. A mounted fish
+/// keeps its species there.
+pub fn kinds(id: i32) -> i32 {
+    if id == MOUNTED_FISH {
+        SPECIES.len().to_i32() - 1
+    } else {
+        tones(id)
+    }
+}
+
+pub fn choices(id: i32) -> i32 {
+    if material_of(id) >= 0 {
+        0
+    } else {
+        thing(id).choices
+    }
+}
+
+/// The colour of a piece on the map and in small pictures, 0xrrggbb.
+pub fn color(look: u32) -> i32 {
+    let id = item(look)
+    let t = tone(look)
+    let m = material_of(id)
+    if t > 0 && tones(id) == 10 {
+        return PAINT[t.to_usize()]
+    }
+    if m == LEAVES && t > 0 {
+        return if t == 1 {
+            0xa4512f
+        } else {
+            0xe6b8c4
+        }
+    }
+    if m == FLUORITE && t > 0 {
+        return 0x4fa9b5
+    }
+    if m >= 0 {
+        material(m).color
+    } else {
+        thing(id).color
+    }
+}
+
+/// A name is written in up to three parts: name, form and colour.
+pub fn name(id: i32) -> str {
+    let m = material_of(id)
+    if m >= 0 {
+        MATERIAL_NAMES[m.to_usize()]
+    } else {
+        thing_name(id)
+    }
+}
+
+pub fn form(id: i32) -> str {
+    let s = shape_of(id)
+    if s < 0 || s >= SHAPES {
+        ""
+    } else {
+        FORMS[s.to_usize()]
+    }
+}
+
+pub fn shape_name(shape: i32) -> str {
+    if shape == BLOCK {
+        "Block"
+    } else {
+        FORMS[shape.to_usize()]
+    }
+}
+
+pub fn tone_name(id: i32, tone: i32) -> str {
+    let m = material_of(id)
+    if id == MOUNTED_FISH {
+        return SPECIES[tone.to_usize()]
+    }
+    if tone == 0 {
+        return "Natural"
+    }
+    if m == LEAVES {
+        return if tone == 1 {
+            "Copper"
+        } else {
+            "Blossom"
+        }
+    }
+    if m == FLUORITE {
+        return "Aqua"
+    }
+    TONE_NAMES[tone.to_usize()]
+}
+
+test "the catalogue holds the counted pairs and every name" {
+    let mut pairs = 0
+    let mut painted = 0
+    let mut quick = 0u32
+    for m in 0..MATERIALS {
+        let row = material(m)
+        for s in 0..SHAPES {
+            if !takes(m, s) {
+                continue
+            }
+            let id = shaped(m, s)
+            pairs += 1
+            painted += 1 + row.tones
+            assert placeable(id) && material_of(id) == m && shape_of(id) == s && good(id) == shaped(m, 0)
+            assert name(id).as_bytes().len() > 0usize && id < ITEMS.to_i32()
+        }
+        assert row.shapes >> SHAPES.to_u32() == 0u32 && row.group > 0 && row.color > 0
+        assert takes(m, first_shape(m)) && next_shape(m, next_shape(m, first_shape(m), 1), -1) == first_shape(m)
+    }
+    assert pairs == 228 && painted == 575
+    for s in [BLOCK, SLAB, PAVING, POST, RAILING, WALL, ROOF, PANE] {
+        quick |= 1u32 << s.to_u32()
+    }
+    assert quick == BY_HAND
+    let mut things = 0
+    for id in 1..SHAPED {
+        let row = thing(id)
+        if row.group == 0 {
+            continue
+        }
+        assert name(id).as_bytes().len() > 0usize && row.color > 0
+        if row.flags & LOOSE == 0u32 && id > 6 && id != PIER_POST && id != PIER_DECK {
+            things += 1
+            assert placeable(id) && good(id) == id
+        }
+    }
+    assert things == 37
+}
+
+test "old numbers keep their meaning" {
+    assert shaped(PINE_BOARDS, BLOCK) == 3 && shaped(PINE_LOG, BLOCK) == 2 && shaped(FIELDSTONE, BLOCK) == 4
+    assert shaped(EARTH, BLOCK) == 5 && shaped(STONE_BRICK, BLOCK) == 6
+    assert !placeable(SHAPED + PINE_BOARDS * 32) && placeable(shaped(PINE_BOARDS, STAIR)) && !placeable(shaped(COBBLES, STAIR))
+    assert !placeable(1) && !placeable(13) && !placeable(0) && placeable(PIER_DECK)
+    assert good(PIER_POST) == 2 && good(PIER_DECK) == 3 && quarters(PIER_DECK) == 4
+    assert quarters(shaped(RED_BRICK, STAIR)) == 3 && quarters(BENCH) == 4
+    assert tool_for(shaped(PINE_BOARDS, STAIR)) == SAW && tool_for(shaped(BASALT, ARCH)) == CHISEL && tool_for(shaped(PINE_BOARDS, SLAB)) == 0
+}

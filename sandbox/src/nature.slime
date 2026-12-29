@@ -1,0 +1,114 @@
+//! Chance that is the same for the picture and for the world: what a mesh
+//! shows at a place is also what the hand finds there.
+
+use crate.game.{biome}
+
+pub fn hash(key: u32) -> f32 {
+    let x = (key ^ key >> 16u32).wrapping_mul(0x7feb352du32)
+    let y = (x ^ x >> 15u32).wrapping_mul(0x846ca68bu32)
+    ((y ^ y >> 16u32) >> 8u32).to_f32() * 0.000000059604645
+}
+
+pub fn lattice(x: i32, z: i32, mask: u32) -> f32 {
+    let a = (x + 65536).to_u32() & mask
+    let b = (z + 65536).to_u32() & mask
+    hash(a.wrapping_mul(45721u32) ^ b.wrapping_mul(296791u32))
+}
+
+pub fn smooth(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn ramp(a: f32, b: f32, t: f32) -> f32 {
+    smooth(clamp((t - a) / (b - a), 0.0, 1.0))
+}
+
+pub fn noise(p: vec2, mask: u32) -> f32 {
+    let x = p.x.floor().trunc_i32()
+    let z = p.y.floor().trunc_i32()
+    let u = smooth(p.x - x.to_f32())
+    let v = smooth(p.y - z.to_f32())
+    let a = mix(lattice(x, z, mask), lattice(x + 1, z, mask), u)
+    let b = mix(lattice(x, z + 1, mask), lattice(x + 1, z + 1, mask), u)
+    mix(a, b, v)
+}
+
+pub fn field(p: vec2) -> f32 {
+    noise(p, 65535u32)
+}
+
+/// Everything about a tree follows from its number in the region.
+pub fn tree_seed(n: usize) -> u32 {
+    n.to_u32() * 2311u32
+}
+
+// Aspen colonies follow pockets of moisture. Use the simulation's stem
+// locations for both species so their cut state survives an older save.
+pub fn deciduous(p: vec3, seed: u32, offset: vec2) -> bool {
+    let region = biome(p.xz + offset)
+    let sample = hash(seed + 1028u32)
+    if region == 1 {
+        return sample < 0.84
+    }
+    if region == 4 {
+        return sample < 0.71
+    }
+    if region == 5 {
+        return sample < 0.22
+    }
+    if region == 2 || region == 3 {
+        return false
+    }
+    if p.len() < 17.0 || p.y > 23.0 {
+        return false
+    }
+    let wet = field(p.xz * 0.043 + vec2(49.1, 18.24))
+    let shore = 1.0 - ramp(1.8, 9.0, p.y)
+    let island = min((p.xz - vec2(-40.0, -58.0)).len(), (p.xz - vec2(30.0, -48.0)).len())
+    return island < 5.8 || wet + 0.09 * shore > 0.782 && sample > 0.16
+}
+
+/// The seed of a square metre, from which stones, plants and flowers follow.
+pub fn plot(p: vec2) -> u32 {
+    let x = (p.x + 204.0).trunc_i32().to_u32()
+    let z = (p.y + 204.0).trunc_i32().to_u32()
+    (x + z * 409u32) * 167u32
+}
+
+/// How overgrown a square metre is.
+pub fn grove(grid: vec2) -> f32 {
+    field(grid * 0.163 + vec2(70.0))
+}
+
+/// How many plants a square metre has at most.
+pub const PLANTS: usize = 11
+
+/// The seed of one of them.
+pub fn plant(seed: u32, j: usize) -> u32 {
+    seed + j.to_u32() * 17u32
+}
+
+pub fn stem(grid: vec2, plant: u32) -> vec2 {
+    grid + vec2(hash(plant + 5u32), hash(plant + 6u32))
+}
+
+/// A meadow plant by its picture in the botanical sheet: 4 is grass, 5 a
+/// lupine, 6 a daisy, or a poppy in Bloomfell. Local colonies of flowers leave
+/// open grass between them.
+pub fn bloom(plant: u32, at: vec2, region: i32, grove: f32) -> i32 {
+    let patch = field(at * 0.82 + vec2(37.0))
+    let chance = if region == 4 {
+        0.052 + 0.52 * ramp(0.36, 0.83, patch)
+    } else if region == 1 || region == 5 {
+        0.004
+    } else {
+        0.045 + ramp(0.46, 0.77, patch) * (0.17 + 0.27 * grove)
+    }
+    if hash(plant + 7u32) >= chance {
+        4
+    } else if hash(plant + 8u32) > grove {
+        6
+    } else {
+        5
+    }
+}

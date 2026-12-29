@@ -1,0 +1,392 @@
+//! Fire: the body of a flame, the glow around it, its sparks and its smoke. One
+//! instance is one flame. `src/glow.slime` lists them, `web/lamps.mjs` draws
+//! them over the finished picture and into the mirror of the lake.
+
+use light.{Frame, bell, blend, develop, positive, ramp, sat, storm}
+
+use light.lamps.{outlook}
+
+use crate.{equipment}
+
+// What an instance draws, by the number of its first corner.
+const BODY: u32 = 6
+
+const SPARKS: u32 = 12
+
+const SMOKE: u32 = 60
+
+const HAND: f32 = 3.0
+
+// Rows of corners along a thread of smoke.
+const JOINTS: f32 = 8.0
+
+@copy
+struct Blaze {
+    @builtin(position)
+    clip: vec4,
+    /// Where the ray meets the quad, and how far ahead of the eye that is.
+    @location(0)
+    point: vec4,
+    /// Place on the quad, which part of the flame it is, and how strong.
+    @location(1)
+    spot: vec4,
+    /// The foot of the flame and its height.
+    @location(2)
+    foot: vec4,
+    /// How it leans for each metre of height, and its width.
+    @location(3)
+    lean: vec4,
+    @location(4)
+    color: vec4,
+    /// Its own time, its kind, how torn it is, and whether it is in the hand.
+    @location(5)
+    nature: vec4,
+}
+
+fn chance(x: f32) -> f32 {
+    fract(sin(x * 127.1) * 4378.545)
+}
+
+// Smooth noise around zero, `p` in lumps.
+fn waver(rock: texture2d<f32>, linear: sampler, p: vec2, level: f32) -> f32 {
+    (rock.sample_level(linear, p * 0.125, level).x - 0.5) * 2.6
+}
+
+// The share of the open sky at a place, from the bricks of the lamps.
+fn exposure(p: vec3, index: texture2d<f32>, bricks: texture2d<f32>) -> f32 {
+    let place = floor(p + vec3(192.0, 384.0, 192.0))
+    let chunk = floor(place * 0.0625)
+    if min(chunk.x, min(chunk.y, chunk.z)) < 0.0 || max(chunk.x, chunk.z) > 23.0 || chunk.y > 47.0 {
+        return 1.0
+    }
+    let brick = index.load(vec2i((chunk.x + chunk.z * 24.0).trunc_i32(), chunk.y.trunc_i32()), 0).x.trunc_i32() - 1
+    if brick < 0 {
+        return 1.0
+    }
+    let cell = place - chunk * 16.0 + vec3(1.0)
+    let corner = vec2i(brick % 6 * 324, brick / 6 * 18)
+    outlook(bricks.load(corner + vec2i((cell.y * 18.0 + cell.x).trunc_i32(), cell.z.trunc_i32()), 0))
+}
+
+// Distance ahead of the eye of what the picture shows there. What the hand
+// holds is stored nearer than it is, see `equipment`.
+fn reach(zbuffer: texture2d<f32>, pixel: vec2i, held: bool) -> f32 {
+    let far = 0.07 / max(0.0000001, 1.0 - zbuffer.load(pixel, 0).x)
+    if held && far < 0.1521 {
+        far / max(0.0001, 1.0 - 6.571 * far)
+    } else {
+        far
+    }
+}
+
+// How much of a flame shows past what stands before it.
+fn shown(f: Frame, clip: vec4, radius: f32, zbuffer: texture2d<f32>, held: bool) -> f32 {
+    let size = vec2(1.0 / f.pixel.x, 1.0 / f.pixel.y)
+    let middle = (clip.xy / clip.w * 0.5 + vec2(0.5)) * size
+    let mut seen = 0.0
+    for i in 0..8 {
+        let a = i.to_f32() * 2.4
+        let at = middle + vec2(cos(a), sin(a)) * (radius * sqrt((i.to_f32() + 0.5) * 0.125))
+        let pixel = vec2i(at.x.trunc_i32(), at.y.trunc_i32())
+        if at.x >= 0.0 && at.y >= 0.0 && at.x < size.x && at.y < size.y && reach(zbuffer, pixel, held) > clip.w - 0.25 {
+            seen += 0.125
+        }
+    }
+    seen
+}
+
+fn project(f: Frame, p: vec3) -> vec4 {
+    let v = vec3(p.x, p.y * f.front.w, p.z) - f.eye.xyz
+    let z = dot(v, f.front.xyz)
+    vec4(dot(v, f.east.xyz) * f.east.w, dot(v, f.up.xyz) * f.up.w, z - 0.14, z)
+}
+
+/// `a` place and height, `b` width, seed, kind and strength of the light, `c`
+/// colour and what rain leaves of it, `d` what bends it and how well it burns.
+/// Kinds: 0 a candle, 1 a torch, 2 a bed of wood or coals. Three more is one in
+/// the hand, whose place is one in the frame of the hand.
+@gpu(vertex)
+pub fn blaze(@builtin(vertex_index) id: u32, @location(0) a: vec4, @location(1) b: vec4, @location(2) c: vec4, @location(3) d: vec4, @binding(0, 0) @uniform f: Frame, @binding(0, 8) zbuffer: texture2d<f32>, @binding(0, 14) index: texture2d<f32>, @binding(0, 15) bricks: texture2d<f32>) -> Blaze {
+    let held = b.z >= HAND
+    let kind = b.z % HAND
+    let mut foot = a.xyz
+    if held {
+        let hand = equipment(a.xyz, vec3(0.0, 1.0, 0.0), vec4(0.0), f).point * vec3(1.57 / f.up.w, 1.57 / f.up.w, -1.0)
+        foot = f.eye.xyz + f.east.xyz * hand.x + f.up.xyz * hand.y + f.front.xyz * hand.z
+    }
+    let eye = f.eye.xyz * vec3(1.0, f.front.w, 1.0)
+    let seed = b.y
+    let time = f.eye.w * mix(0.4, 1.0, f.pixel.w) + seed * 61.0
+    // A picture for the menus has a world of its own.
+    let still = f.lantern.x > 99999.0
+    let open = if still {
+        1.0
+    } else {
+        exposure(foot + vec3(0.0, a.w * 0.5, 0.0), index, bricks)
+    }
+    let rain = storm(f) * ramp(0.25, 0.8, open)
+    let gust = if c.w == 1.0 {
+        0.0
+    } else {
+        f.climate.z * ramp(0.1, 0.7, open)
+    }
+    // Rain beats it down and wind blows it flat. A candle bears neither.
+    let calm = if kind == 0.0 {
+        1.0 - ramp(0.62, 0.8, gust)
+    } else {
+        1.0 - 0.25 * gust
+    }
+    let burn = d.w * mix(1.0, c.w, rain) * calm
+    let pulse = 1.0 + (0.07 * sin(time * 7.3) + 0.05 * sin(time * 12.7 + 1.3)) * min(1.0, kind + 0.2)
+    let high = a.w * burn * pulse
+    let wide = b.x * mix(0.6, 1.0, burn)
+    let blown = vec3(f.bolt.x, 0.0, f.bolt.y) * (gust * mix(0.75, 1.3, min(1.0, kind)))
+    let wander = vec3(sin(time * 2.1) + 0.6 * sin(time * 5.3), 0.0, cos(time * 1.7) + 0.6 * sin(time * 4.1 + 2.0)) * (0.05 * min(1.0, kind + 0.25))
+    let lean = d.xyz + blown + wander
+    let corner = vec2(if id % 6u32 == 1u32 || id % 6u32 == 2u32 || id % 6u32 == 4u32 {
+        1.0
+    } else {
+        -1.0
+    }, if id % 6u32 == 2u32 || id % 6u32 == 4u32 || id % 6u32 == 5u32 {
+        1.0
+    } else {
+        -1.0
+    })
+    let axis = (vec3(0.0, 1.0, 0.0) + lean).normalize()
+    let middle = foot + (vec3(0.0, 1.0, 0.0) + lean) * (high * 0.5)
+    let view = (middle - eye).normalize()
+    let side = cross(view, axis).normalize()
+    let top = cross(side, view)
+    let mut p = middle
+    let mut spot = vec4(corner, 1.0, burn)
+    let mut strength = 1.0
+    if id >= BODY && id < SPARKS {
+        if high <= 0.001 {
+            p = eye
+        } else {
+            let margin = wide * 2.4
+            let tall = abs(dot(axis, top)) * high * 0.62 + margin * sqrt(sat(1.0 - dot(axis, top) * dot(axis, top))) + margin * 0.3
+            p = middle + side * (corner.x * margin * 1.15) + top * (corner.y * tall * 1.12)
+        }
+    } else if id < BODY {
+        // The glow keeps a few pixels at any distance, so that a lit window or
+        // a fire on the far shore is seen from everywhere.
+        let away = (middle - eye).len()
+        let least = f.pixel.y * away * mix(1.0, 0.5, sat(-f.front.w)) * 2.0 / f.up.w
+        let radius = max(0.24 * sqrt(max(0.05, b.w)), least * 9.0)
+        p = middle + side * (corner.x * radius) + top * (corner.y * radius)
+        let sunny = 1.0 - 0.94 * f.sun.w * ramp(0.02, 0.37, f.sun.y) * open * (1.0 - f.world.y) * min(1.0, abs(f.world.x - 1.0))
+        let mut seen = 1.0
+        let clip = project(f, middle)
+        if f.front.w > 0.0 && clip.w > 0.1 && !still {
+            seen = shown(f, clip, max(2.5, 0.5 * a.w * f.up.w / (2.0 * f.pixel.y * clip.w)), zbuffer, held)
+        }
+        let hazy = exp2(-away * (0.0016 + 0.006 * storm(f)))
+        let alive = if a.w > 0.0 {
+            burn * pulse
+        } else {
+            1.0
+        }
+        strength = sunny * seen * hazy * alive * sqrt(b.w) * ramp(0.25, 1.2, away)
+        spot = vec4(corner, 0.0, radius / max(0.0001, least))
+        if strength <= 0.001 {
+            p = eye
+        }
+    } else if id < SMOKE {
+        let n = floor((id - SPARKS).to_f32() / 6.0)
+        let own = chance(seed * 7.0 + n * 3.7)
+        let life = 0.7 + 0.9 * own
+        let turn = time / life + own * 9.0
+        let age = fract(turn)
+        let luck = chance(floor(turn) * 0.37 + own * 5.0 + seed)
+        let rate = if kind == 2.0 {
+            0.75
+        } else {
+            0.22
+        }
+        if kind == 0.0 || luck > rate * burn || f.pixel.w == 0.0 {
+            p = eye
+        } else {
+            let wild = vec3(chance(luck * 31.0) - 0.5, 0.0, chance(luck * 57.0) - 0.5)
+            let t = age * life
+            let speed = 0.75 + 0.7 * chance(luck * 83.0)
+            let bob = vec3(sin(t * 9.0 + luck * 40.0), 0.3 * sin(t * 13.0), cos(t * 7.0 + luck * 70.0))
+            let path = foot + vec3(0.0, high * 0.45, 0.0) + wild * (b.x * 1.4) + (vec3(0.0, speed, 0.0) + wild * 0.55 + lean * 1.1) * t + bob * (0.035 * t)
+            let least = f.pixel.y * (path - eye).len() * 2.0 / f.up.w
+            let size = 0.0011 + 0.0012 * chance(luck * 11.0)
+            let drawn = max(size, least * 0.75)
+            let along = (vec3(0.0, speed, 0.0) + lean).normalize()
+            let across = cross((path - eye).normalize(), along).normalize()
+            p = path + across * (corner.x * drawn * 1.6) + along * (corner.y * (drawn * 1.6 + speed * 0.007))
+            strength = min(1.0, size / drawn * 2.0) * (1.0 - age * age) * (0.7 + 0.3 * sin(t * 40.0 + luck * 9.0))
+        }
+        spot = vec4(corner, 2.0, age)
+    } else {
+        // A ribbon that turns its face to the eye, wound by the air it rises in.
+        let row = floor((id - SMOKE).to_f32() / 6.0) + corner.y * 0.5 + 0.5
+        let t = row / JOINTS
+        let length = mix(0.7, if kind == 2.0 {
+            3.4
+        } else {
+            1.7
+        }, open)
+        let rise = t * length
+        let curl = vec3(sin(rise * 3.1 - time * 1.1) + 0.5 * sin(rise * 7.0 - time * 2.3), 0.0, cos(rise * 2.7 - time * 0.9)) * (0.07 * t * (0.4 + t))
+        let path = foot + vec3(0.0, high * 0.8 + rise, 0.0) + lean * (high * 0.8) + (blown * 0.9 + d.xyz * 0.5) * (rise * (0.5 + 0.5 * t)) + curl
+        let across = cross((path - eye).normalize(), axis).normalize()
+        p = path + across * (corner.x * (b.x * 0.55 + rise * 0.1))
+        let steep = 1.0 - ramp(0.8, 0.98, abs(view.y))
+        let near = ramp(0.25, 0.7, (path - eye).len()) * (1.0 - ramp(26.0, 40.0, (path - eye).len()))
+        strength = steep * near * d.w * (0.5 + 0.8 * rain) * min(1.0, kind) * mix(0.6, 1.0, open)
+        if strength <= 0.001 {
+            p = eye
+        }
+        spot = vec4(corner.x, rise, 3.0, t)
+    }
+    let clip = project(f, p)
+    Blaze {
+        clip: clip,
+        point: vec4(p, clip.w),
+        spot: spot,
+        foot: vec4(foot, high),
+        lean: vec4(lean, wide),
+        color: vec4(c.xyz, strength),
+        nature: vec4(time, kind, gust + 0.5 * rain, if held {
+            1.0
+        } else {
+            0.0
+        }),
+    }
+}
+
+// How much fuel burns at a place in a flame, one unit high and one wide.
+fn fuel(q: vec3, kind: f32, torn: f32, time: f32, rock: texture2d<f32>, linear: sampler) -> f32 {
+    let y = q.y
+    if y < -0.06 || y > 1.3 {
+        return 0.0
+    }
+    if kind == 0.0 {
+        let radius = 0.92 * sqrt(sat(y * 3.4 + 0.12)) * pow(sat(1.0 - y), 0.72)
+        return sat((radius - q.xz.len()) * 3.0)
+    }
+    let high = positive(y)
+    if kind == 2.0 {
+        // Tongues rise and fall over the bed, each where the wood is hottest.
+        let drift = vec2(waver(rock, linear, vec2(high * 1.1 - time * 1.9, 3.0), 3.0), waver(rock, linear, vec2(7.0, high * 1.0 - time * 1.7), 3.0)) * (0.75 * high)
+        let s = q.xz + drift
+        let r = s.len()
+        let tongue = waver(rock, linear, s * 1.5 + vec2(time * 0.83, -time * 0.61), 3.0)
+        let peak = positive(1.02 - 0.72 * r * r) * (0.74 + 0.95 * tongue)
+        let lick = waver(rock, linear, vec2(s.x * 1.7 + s.y * 0.9, high * 2.1 - time * 3.7), 2.0)
+        let tear = waver(rock, linear, vec2(s.y * 2.9 - s.x * 1.3, high * 4.3 - time * 5.9), 2.0)
+        return sat((peak - high + lick * (0.24 + 0.4 * high) + tear * (0.16 + 0.3 * high)) * 3.1) * ramp(1.25, 0.95, r)
+    }
+    let drift = vec2(waver(rock, linear, vec2(high * 1.25 - time * 2.6, 3.0), 3.0), waver(rock, linear, vec2(7.0, high * 1.1 - time * 2.3), 3.0)) * ((0.9 + torn) * high)
+    let s = q.xz + drift
+    let r = s.len()
+    let radius = 1.02 * sqrt(sat(high * 4.0 + 0.8)) * pow(sat(1.04 - high * 0.94), 0.95)
+    let lick = waver(rock, linear, vec2(s.x * 1.1 + s.y * 0.7, high * 2.0 - time * 4.1), 2.0)
+    let tear = waver(rock, linear, vec2(s.y * 2.3 - s.x * 1.1, high * 4.6 - time * 6.7), 2.0)
+    sat((radius - r + lick * (0.18 + 1.05 * high) + tear * (0.08 + 0.8 * high * (1.0 + torn))) * 1.9)
+}
+
+// March through the flame and gather what it shines and what it hides.
+fn body(v: Blaze, f: Frame, limit: f32, grain: f32, rock: texture2d<f32>, linear: sampler) -> vec4 {
+    let eye = f.eye.xyz * vec3(1.0, f.front.w, 1.0)
+    let high = v.foot.w
+    let wide = v.lean.w
+    // Straighten the flame, so that it stands one unit high and one wide.
+    let from = eye - v.foot.xyz
+    let ray = v.point.xyz - eye
+    let o = vec3((from.x - v.lean.x * from.y) / wide, from.y / high, (from.z - v.lean.z * from.y) / wide)
+    let d = vec3((ray.x - v.lean.x * ray.y) / wide, ray.y / high, (ray.z - v.lean.z * ray.y) / wide)
+    // The egg that holds it.
+    let form = vec3(0.45, 1.5, 0.45)
+    let u = (o - vec3(0.0, 0.58, 0.0)) * form
+    let w = d * form
+    let b = dot(u, w)
+    let c = dot(u, u) - 1.0
+    let e = b * b - dot(w, w) * c
+    if e <= 0.0 {
+        return vec4(0.0)
+    }
+    let root = sqrt(e)
+    let start = max(0.0, (-b - root) / dot(w, w))
+    let stop = min((-b + root) / dot(w, w), limit)
+    if stop <= start {
+        return vec4(0.0)
+    }
+    let kind = v.nature.y
+    let step = (stop - start) / 22.0
+    let thick = step * d.len()
+    let mut heat = 0.0
+    let mut soot = 0.0
+    let mut blue = 0.0
+    let mut clear = 1.0
+    for i in 0..22 {
+        let q = o + d * (start + (i.to_f32() + grain) * step)
+        // It leaves its root upright and gives way to the wind as it rises.
+        let bend = q.y * (1.0 - q.y)
+        let amount = fuel(q + vec3(v.lean.x * bend, 0.0, v.lean.z * bend) * (high / wide), kind, v.nature.z, v.nature.x, rock, linear)
+        if amount > 0.0 {
+            // Blue at the root, where the air is richest.
+            let root = ramp(0.3 - 0.12 * kind, 0.0, q.y) * (1.0 - 0.4 * kind)
+            let share = clear * (1.0 - exp2(-amount * thick * (4.6 - 1.2 * kind) * (1.0 - 0.8 * root)))
+            heat += share * (1.1 - 0.5 * sat(q.y))
+            soot += share * (1.0 - root)
+            blue += amount * thick * root * root
+            clear -= share
+        }
+    }
+    // A thin veil of flame is red, a deep one yellow and almost white.
+    let warm = blend(vec3(1.0, 0.07, 0.004), vec3(2.0, 0.25, 0.022), ramp(0.0, 0.4, heat))
+    let bright = blend(vec3(3.2, 0.82, 0.1), vec3(4.0, 1.75, 0.6), ramp(0.64, 0.95, heat))
+    let foot = vec3(0.02, 0.09, 0.62) * sat(blue * (0.6 - 0.2 * kind))
+    // It hides more than it covers, or a thin flame before a bright wall would
+    // turn the yellow of the wall.
+    vec4(develop(blend(warm, bright, ramp(0.42, 0.86, heat)) * soot + foot * clear), pow(1.0 - clear, 0.75) * 0.92)
+}
+
+/// Of the glow only the light counts, `w` holds back what is behind the rest.
+@gpu(fragment)
+pub fn flare(v: Blaze, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: texture2d<f32>, @binding(0, 2) linear: sampler, @binding(0, 8) zbuffer: texture2d<f32>) -> @location(0) vec4 {
+    let pixel = vec2i(v.clip.x.trunc_i32(), v.clip.y.trunc_i32())
+    let grain = fract(52.982 * fract(dot(v.clip.xy, vec2(0.06711056, 0.00583715))))
+    let far = if f.front.w < 0.0 || f.lantern.x > 99999.0 {
+        100000.0
+    } else {
+        reach(zbuffer, pixel, v.nature.w > 0.5)
+    }
+    let part = v.spot.z
+    if part < 0.5 {
+        // Eyes and air spread a light: a small hard star and a wide soft bloom.
+        let r = v.spot.xy.len()
+        let star = bell(r * r * v.spot.w * v.spot.w * 0.16) * ramp(14.0, 9.3, v.spot.w)
+        let bloom = bell(r * r * 13.0) * 0.2 + bell(r * r * 3.4) * 0.09
+        let shine = (star * 1.5 + bloom) * ramp(1.0, 0.72, r) * v.color.w
+        return vec4(min(vec3(1.0), sqrt(v.color.xyz) * shine), 0.0)
+    }
+    if part < 1.5 {
+        return body(v, f, far / v.point.w, grain, rock, linear)
+    }
+    if v.point.w > far {
+        return vec4(0.0)
+    }
+    if part < 2.5 {
+        let shape = ramp(1.0, 0.1, v.spot.xy.len())
+        let cooled = blend(vec3(1.0, 0.83, 0.5), vec3(1.0, 0.36, 0.08), v.spot.w)
+        return vec4(cooled * (shape * v.color.w), shape * v.color.w * 0.6)
+    }
+    let t = v.spot.w
+    let rise = v.spot.y
+    let time = v.nature.x
+    let curl = rock.sample_level(linear, vec2(v.spot.x * 0.05 + v.foot.x * 0.3, rise * 0.13 - time * 0.09), 1.0).x
+    let wisp = rock.sample_level(linear, vec2(v.spot.x * 0.09 + curl * 0.35, rise * 0.24 - time * 0.13), 1.0).x
+    let edge = v.spot.x + (curl - 0.5) * 2.4 * t
+    let thread = bell(edge * edge * 5.0) * ramp(0.36, 0.66, wisp) * ramp(1.0, 0.8, abs(v.spot.x))
+    let amount = thread * ramp(0.0, 0.1, t) * ramp(1.0, 0.25, t) * v.color.w * ramp(0.0, 0.2, far - v.point.w)
+    let ambient = blend(vec3(0.012, 0.018, 0.03), vec3(0.34, 0.36, 0.39), f.sun.w * (1.0 - f.world.y))
+    let lit = ambient + v.color.xyz * (0.36 * bell(rise * 2.2))
+    let alpha = amount * 0.3
+    vec4(develop(lit) * alpha, alpha)
+}

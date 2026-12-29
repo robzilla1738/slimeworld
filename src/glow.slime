@@ -1,0 +1,282 @@
+//! Light that pieces give to their surroundings.
+
+use sandbox.{Game}
+
+use sandbox.build.{seat}
+
+use sandbox.catalogue.{FIRE, LANTERN}
+
+use sandbox.lamps.{glow, shine}
+
+use sandbox.piece.{at, corner, item}
+
+use crate.valley.{hash}
+
+use crate.weather.{wave}
+
+mod bricks
+
+mod trials
+
+mod wicks
+
+use bricks.{work, Bricks, BATCH, TEXELS}
+
+use wicks.{burning, root, source}
+
+pub use wicks.{burns, hanging, sheltered, wick, GROUP, RAGS, RING, STAFF, WALL_STAFF}
+
+/// A lamp near the eye.
+@copy
+struct Near {
+    place: vec3,
+    look: u32,
+    strength: f32,
+    away: f32,
+}
+
+// The burning lamps nearest the eye. A look of zero is none.
+fn closest(g: Game, h: [f32], foul: bool) -> [Near; 5] {
+    let mut best = [Near { place: vec3(0.0), look: 0u32, strength: 0.0, away: 12000.0 }; 5]
+    for i in 0usize..g.lamps.count {
+        let cell = g.lamps.cells[i]
+        // Its seat and its flame lie less than two metres from its middle.
+        if (corner(cell) + vec3(0.5) - g.eye).len() - 2.0 > best[4].away.sqrt() {
+            continue
+        }
+        let look = at(g.pieces, cell)
+        let strength = wick(look).y * burns(g, h, cell, look, foul)
+        if strength == 0.0 {
+            continue
+        }
+        let place = source(g, h, cell, look)
+        let away = (place - g.eye).len_sq()
+        let mut k = 5usize
+        while k > 0usize && best[k - 1usize].away > away {
+            k -= 1usize
+            if k + 1usize < 5usize {
+                best[k + 1usize] = best[k]
+            }
+        }
+        if k < 5usize {
+            best[k] = Near { place, look, strength, away }
+        }
+    }
+    best
+}
+
+/// The two lights nearest the eye and their strength, then the nearest open
+/// fire within twelve metres, for its sound.
+pub fn nearest(b: Bake, g: Game, h: [f32]) -> [vec4; 3] {
+    let mut pos = [vec4(0.0); 3]
+    let near = closest(g, h, b.foul)
+    for k in 0usize..2usize {
+        pos[k] = vec4(near[k].place, near[k].strength)
+    }
+    let mut away = 144.0
+    for i in 0usize..g.lamps.count {
+        let cell = g.lamps.cells[i]
+        if (corner(cell) - g.eye).len_sq() > 256.0 || item(at(g.pieces, cell)) != FIRE {
+            continue
+        }
+        let p = source(g, h, cell, at(g.pieces, cell))
+        if (p - g.eye).len_sq() < away {
+            away = (p - g.eye).len_sq()
+            pos[2] = vec4(p, 1.0)
+        }
+    }
+    pos
+}
+
+/// Flames shown at the most, and the numbers that tell one.
+const FLAMES: usize = 6000
+
+const PARTS: usize = 16
+
+// Added to the kind of a flame that is held.
+const HAND: f32 = 3.0
+
+// Two lights are written anew in every frame: the flame in the hand and the
+// lamp of the cage.
+const MOVING: usize = 2
+
+// Closer than this a flame is a body with sparks and smoke. Farther away it
+// is a light.
+const CLOSE: f32 = 80.0
+
+// How bad a storm must be to put out candles, and how weak it must be again
+// before they burn.
+const GALE: [f32; 2] = [0.35, 0.2]
+
+/// The light of every lamp around: bricks for the surfaces it falls on and a
+/// list of flames. See `shaders/light/src/lamps.slime` for how it is read.
+pub struct Bake {
+    bricks: Bricks,
+    /// Where the eye was when the flames were listed, and how many there were.
+    eye: vec3,
+    close: usize,
+    flames: usize,
+    foul: bool,
+}
+
+/// The flame of what is held in the hand.
+@copy
+pub struct Brand {
+    pub look: u32,
+    /// Its foot in the frame of the hand.
+    pub foot: vec3,
+    /// What bends it, and how well it burns.
+    pub lean: vec3,
+    pub burn: f32,
+}
+
+/// What moves the light of lamps in a frame.
+pub struct Air {
+    pub time: f32,
+    /// Strength of the storm, 0 to 1.
+    pub storm: f32,
+    pub brand: Brand,
+    /// The light in the hand and the lamp of the cage, each with its strength.
+    pub hand: vec4,
+    pub cage: vec4,
+}
+
+fn store(mut out: [u32], i: usize, a: vec4, b: vec4, c: vec4, d: vec4) {
+    let row = [a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, c.x, c.y, c.z, c.w, d.x, d.y, d.z, d.w]
+    for k in 0usize..PARTS {
+        out[i * PARTS + k] = row[k].to_bits()
+    }
+}
+
+// List the flames of the region, those that show a body first.
+fn gather(mut b: Bake, g: Game, h: [f32], mut out: [u32]) {
+    b.eye = g.eye
+    let mut n = 0usize
+    for pass in 0usize..2usize {
+        for i in 0usize..g.lamps.count {
+            let cell = g.lamps.cells[i]
+            let near = (corner(cell) - g.eye).len() < CLOSE
+            let look = at(g.pieces, cell)
+            if near != (pass == 0usize) || n + 8usize > FLAMES {
+                continue
+            }
+            let share = burns(g, h, cell, look, b.foul)
+            if share == 0.0 {
+                continue
+            }
+            if near {
+                n += body(corner(cell) + seat(g, h, cell, look), look, cell, share, mut out[n * PARTS..])
+            } else {
+                let light = shine(look)
+                let flame = burning(look)
+                store(mut out, n, vec4(source(g, h, cell, look), flame.size.x), vec4(flame.size.y, hash(cell), flame.kind, wick(look).y * share), vec4(light.xyz, flame.rain), vec4(0.0, 0.0, 0.0, 1.0))
+                n += 1usize
+            }
+        }
+        if pass == 0usize {
+            b.close = n
+        }
+    }
+    b.flames = n
+}
+
+/// List the flames of one piece. `out` takes sixteen numbers for each of them
+/// as `shaders/src/flame.slime` reads them. Returns how many there are.
+pub fn body(foot: vec3, look: u32, seed: u32, share: f32, mut out: [u32]) -> usize {
+    let flame = burning(look)
+    let light = shine(look)
+    for k in 0usize..flame.count {
+        // Only one of several candles carries the light around them.
+        let halo = if k == 0usize {
+            wick(look).y * share
+        } else {
+            0.0
+        }
+        store(mut out, k, vec4(foot + root(look, k), flame.size.x), vec4(flame.size.y, hash(seed + k.to_u32() * 7919u32), flame.kind, halo), vec4(light.xyz, flame.rain), vec4(0.0, 0.0, 0.0, 1.0))
+    }
+    flame.count
+}
+
+// Flames lean this way and that, and their light moves with them: by two
+// centimetres, slowly, no two of them in step.
+fn sway(time: f32, place: vec3) -> vec3 {
+    let turn = place.x * 3.1 + place.z * 2.3
+    vec3(wave(time * 2.1 + turn), 0.5 * wave(time * 3.7 + turn * 1.7), wave(time * 1.7 + turn * 2.9)) * 0.013
+}
+
+// ---- The report ----
+// Words of the report for the page: news of the bricks, then of the flames.
+const ANEW: usize = 0
+
+const WRITTEN: usize = 1
+
+const NUMBERS: usize = 2
+
+const CHANGED: usize = 6
+
+const LISTED: usize = 7
+
+const BODIES: usize = 8
+
+const CHANGES: usize = 10
+
+const LIGHTS: usize = 80
+
+/// Bring the light up to date, a little in each frame. `web/lamps.mjs` passes
+/// on what this finds: `texels` holds the bricks written, then the flame in
+/// the hand, the lamp of the cage and all others. `report` tells what is new
+/// and which lamps are nearest or move. Returns how many flames there are, the two
+/// that move included.
+pub fn bake(mut b: Bake, mut g: Game, h: [f32], air: Air, mut texels: [u32], mut report: [u32]) -> i32 {
+    let foul = air.storm > if b.foul {
+        GALE[1]
+    } else {
+        GALE[0]
+    }
+    let mut stirred = (g.eye - b.eye).len() > 4.0 || foul != b.foul
+    b.foul = foul
+    for i in 0usize..g.pieces.unlit.len() {
+        stirred = stirred || g.pieces.unlit[i] != 0u32
+    }
+    let news = work(mut b.bricks, mut g, h, foul, mut texels[0usize..BATCH * TEXELS])
+    report[ANEW] = news.anew.to_u32()
+    report[WRITTEN] = news.written.to_u32()
+    for i in 0usize..BATCH {
+        report[NUMBERS + i] = news.bricks[i]
+    }
+    report[CHANGED] = news.count.to_u32()
+    for i in 0usize..news.count {
+        report[CHANGES + i * 2usize] = news.changes[i][0]
+        report[CHANGES + i * 2usize + 1usize] = news.changes[i][1]
+    }
+    report[LISTED] = stirred.to_u32()
+    if stirred {
+        gather(mut b, g, h, mut texels[BATCH * TEXELS + MOVING * PARTS..])
+    }
+    let held = air.brand
+    let flame = burning(held.look)
+    let color = shine(held.look)
+    store(mut texels[BATCH * TEXELS..], 0usize, vec4(held.foot, flame.size.x), vec4(flame.size.y, 0.37, HAND + flame.kind, wick(held.look).y), vec4(color.xyz, flame.rain), vec4(held.lean, held.burn))
+    store(mut texels[BATCH * TEXELS..], 1usize, vec4(air.cage.xyz, 0.0), vec4(0.0, 0.71, 0.0, air.cage.w), vec4(glow(LANTERN).xyz, 1.0), vec4(0.0, 0.0, 0.0, 1.0))
+    report[BODIES] = (MOVING + b.close).to_u32()
+    // The four nearest get an angle and a movement of their own. They give
+    // that up as the fifth comes as near, so none of them changes suddenly.
+    let near = closest(g, h, foul)
+    let edge = near[4].away.sqrt()
+    for k in 0usize..4usize {
+        let lamp = near[k]
+        let light = shine(lamp.look)
+        let own = clamp((edge - lamp.away.sqrt()) * 0.5, 0.0, 1.0)
+        let place = vec4(lamp.place + sway(air.time, lamp.place) * burning(lamp.look).kind, light.w)
+        let color = vec4(light.xyz * lamp.strength, own)
+        let row = [place.x, place.y, place.z, place.w, color.x, color.y, color.z, color.w]
+        for i in 0usize..8usize {
+            report[LIGHTS + k * 8usize + i] = row[i].to_bits()
+        }
+    }
+    let row = [air.hand.x, air.hand.y, air.hand.z, air.hand.w, air.cage.x, air.cage.y, air.cage.z, air.cage.w]
+    for i in 0usize..8usize {
+        report[LIGHTS + 32usize + i] = row[i].to_bits()
+    }
+    (MOVING + b.flames).to_i32()
+}
