@@ -11,4 +11,6 @@ pub struct Moment {
     pub dt: f32,
     /// False for players who asked for less motion.
     pub motion: bool,
+    /// The hand has a spear to throw or a pick raised against an animal.
+    pub armed: bool,
 }

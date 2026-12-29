@@ -84,8 +84,8 @@ pub fn burning(look: u32) -> Flame {
         },
         BRAZIER => Flame { size: vec2(0.5, 0.23), kind: 2.0, rain: 0.6, count: 1usize },
         CANDLE_RING => Flame { size: vec2(0.042, 0.0075), kind: 0.0, rain: 0.0, count: 8usize },
-        HEARTH => Flame { size: vec2(0.34, 0.19), kind: 2.0, rain: 1.0, count: 1usize },
-        FURNACE => Flame { size: vec2(0.2, 0.11), kind: 2.0, rain: 1.0, count: 1usize },
+        HEARTH => Flame { size: vec2(0.42, 0.15), kind: 2.0, rain: 1.0, count: 1usize },
+        FURNACE => Flame { size: vec2(0.24, 0.09), kind: 2.0, rain: 1.0, count: 1usize },
         _ => Flame { size: vec2(0.36, 0.058), kind: 1.0, rain: 0.4, count: 1usize },
     }
 }

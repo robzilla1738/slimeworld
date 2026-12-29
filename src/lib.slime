@@ -1283,6 +1283,7 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
             daylight: c.daylight,
             dt,
             motion: k[18] == 0.0,
+            armed: c.hunt.held || c.wild.guard > 0.0,
         }
         let told = parts.step(mut c.parts, mut c.game, c.heights, c.trees[0usize..c.total], mut input, k, moment, mut c.sound)
         if told != 0 {

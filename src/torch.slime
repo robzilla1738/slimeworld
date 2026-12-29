@@ -1,5 +1,5 @@
 //! A torch or a lantern in the hand. It is raised and put away with one key,
-//! never burns down, and gives way to the pick while that swings.
+//! never burns down, and gives way to the pick and the spear.
 
 use sandbox.{Game, Input, Tree, fresh}
 
@@ -34,7 +34,7 @@ const LIT: i32 = 3802
 
 const OUT: i32 = 3803
 
-// Seconds it stays at the belt after the last stroke of the pick, and that a
+// Seconds it stays at the belt after the last stroke or throw, and that a
 // soaked torch takes to catch fire again.
 const STROKE: f32 = 0.6
 
@@ -116,7 +116,7 @@ fn turn(mut s: Torch, g: Game) -> i32 {
     }
 }
 
-// Let it burn for a frame while the player digs, swims or stands in the rain.
+// Let it burn for a frame while the player digs, fights, swims or stands in rain.
 // Returns true if water has just put it out.
 fn kindle(mut s: Torch, g: Game, h: [f32], mine: bool, now: Moment) -> bool {
     if s.raised != 0u32 && !owns(g, item(s)) {
@@ -125,7 +125,7 @@ fn kindle(mut s: Torch, g: Game, h: [f32], mine: bool, now: Moment) -> bool {
     if s.raised == 0u32 {
         return false
     }
-    s.busy = if mine && g.selected == PICK {
+    s.busy = if mine && g.selected == PICK || now.armed {
         STROKE
     } else {
         max(0.0, s.busy - now.dt)
@@ -308,7 +308,15 @@ pub fn restore(mut s: Torch, words: [u32]) {
 }
 
 test "a torch is raised, goes out in water and catches fire again" {
-    let now = Moment { cmd: 0, time: 30.0, hour: 23.0, daylight: 0.0, dt: 0.05, motion: true }
+    let now = Moment {
+        cmd: 0,
+        time: 30.0,
+        hour: 23.0,
+        daylight: 0.0,
+        dt: 0.05,
+        motion: true,
+        armed: false,
+    }
     let h = [4.0; 148225]
     let mut g = fresh()
     let mut s = Torch {
@@ -342,6 +350,8 @@ test "a torch is raised, goes out in water and catches fire again" {
         kindle(mut s, g, h, false, now)
     }
     assert held(s, g)
+    kindle(mut s, g, h, false, Moment { armed: true, ..now })
+    assert !held(s, g)
     // It says once that the water has put it out.
     g.swimming = true
     assert kindle(mut s, g, h, false, now) && !kindle(mut s, g, h, false, now)

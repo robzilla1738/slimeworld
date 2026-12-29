@@ -64,7 +64,7 @@ const OUTER: i32 = 32
 const SKYWARD: i32 = 12
 
 // Work for a frame, in cells. About a millisecond.
-const SHIFT: i32 = 150000
+const SHIFT: i32 = 120000
 
 @copy
 struct Job {
