@@ -512,14 +512,18 @@ fn vitals(mut p: Hud, mut q: [f32], wild: Wild, breath: f32, raised: bool, motio
 }
 
 // The animal under the crosshair.
-fn quarry(mut q: [f32], mid: f32, base: f32, wild: Wild) {
+fn quarry(mut q: [f32], mid: f32, base: f32, wild: Wild, afloat: bool) {
     if wild.focus == 0 {
         return
     }
     rect(mut q, mid - 68.0, base, 136.0, 38.0, 9.0, INK, 0.78, 0.0)
     text(mut q, mid, base + 13.0, 13.0, 620, 0, WHITE, species(wild.focus))
     if wild.carcass {
-        text(mut q, mid, base + 26.0, 11.0, 550, 0, GOLD, "Hold strike to butcher")
+        text(mut q, mid, base + 26.0, 11.0, 550, 0, GOLD, if afloat {
+            "Push it ashore"
+        } else {
+            "Hold strike to butcher"
+        })
     } else {
         meter(mut q, mid - 52.0, base + 25.0, 104.0, wild.enemy_hp, flush(wild.enemy_hp))
     }
@@ -537,7 +541,7 @@ fn overlay(mut p: Hud, mut q: [f32], g: Game, hour: f32, wild: Wild, motion: boo
     if !g.creative {
         vitals(mut p, mut q, wild, g.breath, g.gliding || g.flying, motion)
     }
-    quarry(mut q, x, y + 29.0, wild)
+    quarry(mut q, x, y + 29.0, wild, g.swimming)
     bar(mut p, mut q, g, wild)
     if g.swimming && g.hoist == 0.0 && !p.touch && w > 460.0 && h > 400.0 {
         afloat(mut q, w, h, g.submerged > 0.5)

@@ -320,13 +320,13 @@ struct Ring {
     under: vec3,
 }
 
-const PLUME: f32 = 60.0
+pub const PLUME: f32 = 60.0
 
 const VANE: f32 = 61.0
 
-// The scene shader unpacks a colour in steps of 1/1024 and, from the
-// fractions, a position on the skin that places every feather.
-fn paint(kind: f32, tone: vec3, skin: vec3) -> vec4 {
+/// The scene shader unpacks a colour in steps of 1/1024 and, from the
+/// fractions, a position on the skin that places every feather, scale and vein.
+pub fn paint(kind: f32, tone: vec3, skin: vec3) -> vec4 {
     let q = skin * 0.2 + vec3(0.5)
     vec4(kind, (tone.x * 1024.0).floor() + q.x, (tone.y * 1024.0).floor() + q.y, (tone.z * 1024.0).floor() + q.z)
 }
@@ -350,7 +350,7 @@ pub fn around(a: vec2, step: vec2) -> vec2 {
 
 pub const SIXTH: vec2 = vec2(0.5, 0.8660254)
 
-const TENTH: vec2 = vec2(0.809017, 0.5877853)
+pub const TENTH: vec2 = vec2(0.809017, 0.5877853)
 
 const THIRD: vec2 = vec2(-0.5, 0.8660254)
 

@@ -28,12 +28,12 @@ dependencies = ["anatomy", "sandbox"]
 name = "sandbox"
 version = "1.0.0"
 source = "path:sandbox"
-sha256 = "3f07630a041351c27e2032ebd05c6869ef6a94dedb35c6e29949073cef637c82"
+sha256 = "1e363eed3a5b009a7ff72cd0063692bbbcc774a450ec1a28934f61f398c17488"
 dependencies = ["cues"]
 
 [[package]]
 name = "slimeworld"
 version = "1.0.0"
 source = "path:slimeworld"
-sha256 = "2205f71fb3cc43d35f40cc029a4bb0d58603473fe5a4737bd7c77e991d36f540"
+sha256 = "4ad3f005e78bdae877066ed5020dca1ba9860ca799afae73c17c86f0ddccdf5b"
 dependencies = ["anatomy", "cues", "motion", "sandbox"]

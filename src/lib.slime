@@ -55,6 +55,8 @@ mod bird
 
 mod body
 
+mod critter
+
 mod life
 
 mod archive
@@ -100,6 +102,7 @@ use levels.{LEVEL, share}
 use sandbox.{
     ground,
     arrive,
+    posture,
     nearby_station,
     configure,
     produce,
@@ -243,14 +246,10 @@ fn terrain(mut c: Client, region: Region, data: [f32]) -> bool {
         }
     }
     c.last_eye = c.game.eye
-    body.rest(mut c.body)
-    arms.rest(mut c.arms)
-    c.head = body.still(c.game)
     c.rock_origin = vec3(1000.0)
     c.dirty = 511
     hunt.clear(mut c.hunt)
     life.reset(mut c.life, c.game, c.heights)
-    water.dry(mut c.water)
     wake.calm(mut c.wakes)
     c.settle = 0.0
     for i in 0usize..c.hits.len() {
@@ -261,6 +260,13 @@ fn terrain(mut c: Client, region: Region, data: [f32]) -> bool {
     c.wake = vec4(0.0)
     c.trail = vec4(0.0)
     true
+}
+
+// Whoever is put down somewhere else stands there still and dry.
+fn compose(mut c: Client) {
+    body.rest(mut c.body)
+    arms.rest(mut c.arms)
+    water.dry(mut c.water)
 }
 
 // Days since the world began. The weather and the animals go by it, so both
@@ -297,6 +303,8 @@ pub fn open_world(mut c: Client, saved: [f32]) -> i32 {
         c.ui.alternate = c.game.selected >= 8
         c.active = true
     }
+    compose(mut c)
+    c.head = body.still(c.game)
     c.day = story.day
     c.hour = story.hour
     c.trailhead = story.trailhead
@@ -375,11 +383,7 @@ pub fn enter_region(mut c: Client, saved: [f32]) -> i32 {
     let stock = c.game.stock
     let selected = c.game.selected
     let free = c.game.creative
-    let flying = c.game.flying
-    let facing = vec2(c.game.yaw, c.game.pitch)
-    let eye = c.game.eye
-    let velocity = c.game.velocity
-    let breath = c.game.breath
+    let stride = posture(c.game)
     let origin = current(c.game)
     let underground = stratum.burial(c.game, c.heights) > 0.0
     let revision = c.game.revision
@@ -394,12 +398,7 @@ pub fn enter_region(mut c: Client, saved: [f32]) -> i32 {
     c.game.creative = free
     c.game.revision = revision + 1
     if c.gate == 0 {
-        frontier.land(mut c.game, c.heights, origin, eye, underground)
-        c.game.yaw = facing.x
-        c.game.pitch = facing.y
-        c.game.flying = flying
-        c.game.velocity = velocity
-        c.game.breath = breath
+        frontier.land(mut c.game, c.heights, origin, stride, underground)
     } else if key == LAKE {
         landmark(mut c, c.gate)
     } else if region.realm == 0 {
@@ -414,6 +413,9 @@ pub fn enter_region(mut c: Client, saved: [f32]) -> i32 {
         }
     }
     let on_foot = c.gate == 0
+    if !on_foot {
+        compose(mut c)
+    }
     notify(mut c.ui, if on_foot {
         69
     } else {
@@ -426,6 +428,7 @@ pub fn enter_region(mut c: Client, saved: [f32]) -> i32 {
         24.0 * (date(c.day, c.hour) - date(story.day, story.hour))
     }
     c.gate = 0
+    c.head = body.still(c.game)
     c.game.depth = max(0.0, ground(c.heights, c.game.eye.x, c.game.eye.z) - c.game.eye.y)
     wildlife.reset(mut c.wild, c.game, c.heights, c.trees[0usize..c.total], archive.animals(saved), hours, on_foot)
     1
@@ -1172,6 +1175,7 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
             0
         },
         shove: vec2(0.0),
+        yields: 0.0,
     }
     if input.select > 0 && !c.ui.hidden && cmd != BELT {
         notify(mut c.ui, 0)

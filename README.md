@@ -2,7 +2,7 @@
 
 **[Play in your browser](https://slimeworld-fnr.pages.dev/)** · [Watch 27 seconds of gameplay](preview/below-the-ridge.mp4) · [First trip and controls](#first-trip) · [Build from source](#rebuild)
 
-**One HTML file. 1.4 MB. About 790 KB with gzip.**
+**One HTML file. 1.4 MB. About 800 KB with gzip.**
 
 Walk from a glacial lake into a mountain, listen for water in the dark, then dig your own way back to daylight. Slimeworld is a single-player wilderness game built with [Slime 0.0.8](https://github.com/robzilla1738/slime). That one file contains the code that grows the forest, sculpts the deer hair by hair and synthesizes the sound of a pick striking rock.
 
@@ -12,22 +12,22 @@ Walk from a glacial lake into a mountain, listen for water in the dark, then dig
 
 **Play offline.** Open [dist/index.html](dist/index.html) on GitHub and select **Download raw file**. Open the file in Chrome, Firefox or Safari with hardware-accelerated WebGL 2. Click the landscape to look around and start audio.
 
-## What fits in 790 KB?
+## What fits in 800 KB?
 
 The most revealing number is **43 KB**. That’s the size of the compiled [botanical painter](botany.slime). At startup it paints conifers, aspen, branches, shrubs, grass and flowers onto eight 1,024 × 1,024 tiles. Arranged in a 4 × 2 texture atlas, those pixels occupy **32 MiB**, roughly **779 times** the size of the program that drew them.
 
 | Inside the game | Approximate size or count |
 | --- | ---: |
-| [Complete offline game](dist/index.html) | 1.42 MB |
-| Same file compressed with gzip | 790 KB |
-| Main WebAssembly module | 889 KB |
+| [Complete offline game](dist/index.html) | 1.44 MB |
+| Same file compressed with gzip | 800 KB |
+| Main WebAssembly module | 901 KB |
 | Animal sculptor | 416 KB |
 | Audio engine | 436 KB |
 | Botanical painter | 43 KB |
 | Slime source, including tests | 1.9 MB |
-| Slime files and lines | 120 files · 53,000 lines |
+| Slime files and lines | 121 files · 53,500 lines |
 | GPU entry points written in Slime | 8 vertex · 11 fragment |
-| Automated tests | 152 |
+| Automated tests | 155 |
 | External game engines | 0 |
 | Textures, models or audio clips fetched at runtime | 0 |
 
@@ -156,7 +156,7 @@ You start with three rations. Sprinting and swimming increase hunger. Eat with *
 
 Red deer, wolves, boar, bears, foxes and hares go about their day whether or not you are there. They feed, drink, rest, sleep at their own hours, take cover from storms and hunt each other. They see you sooner in the open, in daylight and when you move fast, hear your steps and smell you downwind. An animal that has noticed you raises its head first, then grows restless, then runs. Stay low and against the wind to get close.
 
-A blow to the chest or head does the most harm. A wounded animal bleeds, tires and can be followed. Hold the strike on a carcass to butcher it. A stag feeds you for longer than a hare, and other animals may find the carcass before you do.
+A blow to the chest or head does the most harm. A wounded animal bleeds, tires and can be followed. Hold the strike on a carcass to butcher it. One that floats in deep water has to be pushed ashore first. A stag feeds you for longer than a hare, and other animals may find the carcass before you do.
 
 Every attacker warns you. Wolves growl and circle for several seconds before the first of them comes in. A campfire keeps them away, so light one before dark, or turn and fight. They wait on the shore while you swim and leave when one of them falls. Boar and rutting stags threaten, then charge in a straight line you can step out of. A bear's first charge is a bluff. Ash wolves live in the Veil and spiders underground.
 
@@ -241,7 +241,7 @@ The game saves to IndexedDB when you build, craft, move items, travel or pause, 
 - [sandbox/src/volume.slime](sandbox/src/volume.slime) stores excavation intervals, traces rays and finds floors and ceilings. [src/stratum.slime](src/stratum.slime) generates the gallery network and builds the rock mesh from the same samples. [src/shaft.slime](src/shaft.slime) constructs the timber entrance.
 - [src/wildlife.slime](src/wildlife.slime) runs the animals, survival and close combat, with one file for each concern in [src/wildlife](src/wildlife). [src/hunt.slime](src/hunt.slime) drives spear throwing.
 - [anatomy](anatomy/src/lib.slime) holds the skeletons, [fauna](fauna/src/lib.slime) sculpts the animals around them in background threads and [motion](motion/src/lib.slime) poses every bone. [src/herd.slime](src/herd.slime) decides which animals to draw and how finely.
-- [src/life.slime](src/life.slime) keeps the birds, fish and insects around you. [src/bird.slime](src/bird.slime) builds the birds. [src/weather.slime](src/weather.slime) moves one weather front over all of them, and [src/body.slime](src/body.slime) turns your steps into the movement of the view.
+- [src/life.slime](src/life.slime) keeps the birds, fish and insects around you. [src/bird.slime](src/bird.slime) builds the birds and [src/critter.slime](src/critter.slime) the rest. [src/weather.slime](src/weather.slime) moves one weather front over all of them, and [src/body.slime](src/body.slime) turns your steps into the movement of the view.
 - [src/arms.slime](src/arms.slime) swims with both of your hands. [src/water.slime](src/water.slime) keeps the bubbles, the dust of the lake and the drops that a splash throws up, and [src/wake.slime](src/wake.slime) follows every body that moves through the lake.
 - [src/valley.slime](src/valley.slime), [src/mesh.slime](src/mesh.slime) and [botany.slime](botany.slime) generate the land, structures, vegetation, plant textures, material maps, flock geometry and harvest effects.
 - [src/fracture.slime](src/fracture.slime) clips Voronoi cells to each solid, then advances the resulting fragments against the terrain and building surfaces. The mesh code animates the tree hinge and draws the individual fracture faces.

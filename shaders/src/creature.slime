@@ -482,7 +482,7 @@ pub fn fur(v: Fur, @binding(0, 0) @uniform f: Frame) -> @location(0) vec4 {
     // Hairs of one lock lean on each other towards their tips. A coat has to
     // be longer than its locks are wide for that.
     let l = lock(root / spacing, n)
-    let clump = ramp(0.3, 1.5, v.bend.w / spacing) * ramp(0.7, 0.25, footprint / spacing)
+    let clump = ramp(0.3, 1.5, v.bend.w / spacing) * ramp(0.5, 0.2, footprint / spacing)
     let pull = (0.28 + 0.45 * wet) * t * clump
     let gap = ramp(0.2, 0.7, l.away.len()) * clump
     let sway = (l.dice - n * dot(l.dice, n) - vec3(0.29)) * (v.bend.w * 0.3 * t * t * clump)
@@ -508,7 +508,7 @@ pub fn fur(v: Fur, @binding(0, 0) @uniform f: Frame) -> @location(0) vec4 {
         discard()
     }
     // Thick strands stand for many hairs, whose contrasts average out.
-    let fine = exp2(-0.7 * positive(merge))
+    let fine = exp2(-positive(merge))
     let dice = blend(vec3(0.62, 0.5, 0.5), h.dice, fine)
     let shade = 1.0 - 0.25 * gap * (1.0 - 0.5 * t)
     let color = dye(v, mix(0.56, h.along, fine), dice, l.dice.y) * (shade * (0.86 + 0.28 * mix(0.5, l.dice.z, clump)))

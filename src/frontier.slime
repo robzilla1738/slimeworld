@@ -1,7 +1,23 @@
 //! Fixed-size local grids preserve precision at long distances. Both the
 //! horizon and the next playable grid sample the same world coordinates.
 
-use sandbox.{Tree, Game, ground, climate, arrive}
+use sandbox.{
+    Tree,
+    Game,
+    Input,
+    Posture,
+    ground,
+    climate,
+    arrive,
+    posture,
+    resume,
+    start,
+    tick,
+    view,
+    fresh,
+    idle,
+    EYE,
+}
 
 use sandbox.volume.{opening, excavate}
 
@@ -128,14 +144,20 @@ pub fn crossing(g: Game) -> Region {
 
 // Subtract the integer origins before converting the one-region delta to
 // metres. An underground crossing should stay in the adjoining corridor.
-pub fn land(mut g: Game, h: [f32], origin: Region, eye: vec3, underground: bool) {
+pub fn land(mut g: Game, h: [f32], origin: Region, from: Posture, underground: bool) {
     let delta = vec2(origin.x.wrapping_sub(g.region_x).to_f32(), origin.z.wrapping_sub(g.region_z).to_f32())
-    let p = eye.xz + delta * 384.0
+    let p = from.eye.xz + delta * 384.0
     let x = clamp(p.x, -191.0, 191.0)
     let z = clamp(p.y, -191.0, 191.0)
     arrive(mut g, h, vec2(x, z))
+    let mut y = max(from.eye.y, if from.swimming {
+        // Both sides share the water, and only the bed can be in the way.
+        ground(h, x, z) + 0.5
+    } else {
+        g.eye.y
+    })
     if underground {
-        let center = vec3(x, eye.y - 0.78, z)
+        let center = vec3(x, from.eye.y - 0.78, z)
         let mut gap = opening(g.cuts, h, center)
         // A tunnel dug through a border opens onto fresh rock at the
         // other side. Extend it one stroke, without awarding materials.
@@ -145,16 +167,10 @@ pub fn land(mut g: Game, h: [f32], origin: Region, eye: vec3, underground: bool)
             }
         }
         if gap.y - gap.x >= 1.8 {
-            g.eye.y = clamp(eye.y, gap.x + 1.68, gap.y - 0.12)
-            return
+            y = clamp(from.eye.y, gap.x + EYE, gap.y - 0.12)
         }
     }
-    g.eye.y = if g.swimming && eye.y < g.eye.y {
-        // A diver goes on at the same depth.
-        max(eye.y, ground(h, x, z) + 0.5)
-    } else {
-        max(g.eye.y, eye.y)
-    }
+    resume(mut g, Posture { eye: vec3(x, y, z), ..from })
 }
 
 pub fn scout(g: Game, trailhead: Region) -> Region {
@@ -458,4 +474,55 @@ test "distant surface, horizon and adjacent regions share the same lattice" {
     assert y != elevation(east, vec2(0.0))
     assert y != elevation(other, vec2(0.0))
     assert y != elevation(far, vec2(1.0, 0.0))
+}
+
+test "a border breaks neither a glide, a dive, a crouch nor a fall" {
+    let mut g = fresh()
+    let mut trees = [Tree { x: 0.0, z: 0.0, height: 0.0, cut: true }; 1]
+    for i in 0usize..4usize {
+        let mut h = [if i == 1usize {
+            -9.0
+        } else {
+            2.0
+        }; 148225]
+        g.region_x = 0
+        start(mut g, h)
+        arrive(mut g, h, vec2(180.0, 7.0))
+        g.stock[21] = 1
+        g.yaw = 1.5707964
+        if i == 1usize {
+            g.eye.y = -3.0
+        } else if i != 2usize {
+            g.eye.y = 14.0
+            g.grounded = false
+        }
+        let keys = Input { forward: 1.0, jump: i == 0usize, down: i == 2usize, ..idle() }
+        // The glider falls before the wing opens. The diver goes down for a
+        // moment and swims on at that depth.
+        for j in 0usize..24usize {
+            tick(mut g, mut h, mut trees, Input {
+                jump: keys.jump && j > 11usize,
+                down: i == 1usize || keys.down,
+                ..keys,
+            }, 1.0 / 60.0)
+        }
+        g.eye.x = 191.62
+        let before = view(g)
+        let way = posture(g)
+        g.region_x = 1
+        land(mut g, h, Region { x: 0, z: 0, realm: 0 }, way, false)
+        assert g.eye.x == -191.0 && g.eye.z == before.z
+        assert abs(view(g).y - before.y) < 0.001 && g.yaw == way.yaw
+        assert g.gliding == (i == 0usize) && g.swimming == (i == 1usize) && g.sneaking == (i == 2usize)
+        let speed = g.velocity
+        let mut last = view(g)
+        for j in 0usize..20usize {
+            tick(mut g, mut h, mut trees, keys, 1.0 / 60.0)
+            let head = view(g)
+            // Nothing lifts anyone, and all but the diver sink no slower.
+            assert head.y <= last.y + 0.002 && head.x > last.x
+            last = head
+        }
+        assert i == 1usize || g.velocity.y <= speed.y + 0.01
+    }
 }

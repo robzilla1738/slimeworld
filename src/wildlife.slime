@@ -189,7 +189,7 @@ pub fn tick(mut w: Wild, g: Game, h: [f32], mut input: Input, dt: f32, m: Moment
             live(mut w, g, h, i, m, dt)
         }
     }
-    input.shove = gait.part(mut w, g, h)
+    gait.part(mut w, g, h, mut input, dt)
     life.answer(mut w, dt)
     w.menace += (quarrel.pressure(w) - w.menace) * min(1.0, 2.5 * dt)
 }

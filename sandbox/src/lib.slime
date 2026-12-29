@@ -42,8 +42,10 @@ pub struct Input {
     pub home: bool,
     pub select: i32,
     pub craft: i32,
-    /// How far something that moves has pushed the player since the last tick.
+    /// How far something that moves has pushed the player since the last tick,
+    /// and how fast it gives way itself to whoever runs into it.
     pub shove: vec2,
+    pub yields: f32,
 }
 
 pub mod volume
@@ -524,6 +526,96 @@ fn settle(mut g: Game) {
     g.heave = 0.0
     g.hoist = 0.0
     g.brink = false
+}
+
+/// How the player moves and holds themselves, whatever ground is under them.
+@copy
+pub struct Posture {
+    pub eye: vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub velocity: vec3,
+    pub flying: bool,
+    pub gliding: bool,
+    pub swimming: bool,
+    pub grounded: bool,
+    pub sneaking: bool,
+    noise: f32,
+    breath: f32,
+    submerged: f32,
+    gait: f32,
+    idle: f32,
+    stroking: vec2,
+    crouch: vec2,
+    ledge: vec2,
+    grade: f32,
+    airborne: f32,
+    leapt: bool,
+    diving: bool,
+    heave: f32,
+    jump_held: bool,
+    jump_wish: f32,
+    rose: bool,
+}
+
+pub fn posture(g: Game) -> Posture {
+    Posture {
+        eye: g.eye,
+        yaw: g.yaw,
+        pitch: g.pitch,
+        velocity: g.velocity,
+        flying: g.flying,
+        gliding: g.gliding,
+        swimming: g.swimming,
+        grounded: g.grounded,
+        sneaking: g.sneaking,
+        noise: g.noise,
+        breath: g.breath,
+        submerged: g.submerged,
+        gait: g.gait,
+        idle: g.idle,
+        stroking: g.stroking,
+        crouch: g.crouch,
+        ledge: g.ledge,
+        grade: g.grade,
+        airborne: g.airborne,
+        leapt: g.leapt,
+        diving: g.diving,
+        heave: g.heave,
+        jump_held: g.jump_held,
+        jump_wish: g.jump_wish,
+        rose: g.rose,
+    }
+}
+
+/// Carry on in a posture on other ground. A climb out of the water has to
+/// begin again, for its edge was left behind.
+pub fn resume(mut g: Game, p: Posture) {
+    g.eye = p.eye
+    g.yaw = p.yaw
+    g.pitch = p.pitch
+    g.velocity = p.velocity
+    g.flying = p.flying
+    g.gliding = p.gliding
+    g.swimming = p.swimming
+    g.grounded = p.grounded
+    g.sneaking = p.sneaking
+    g.noise = p.noise
+    g.breath = p.breath
+    g.submerged = p.submerged
+    g.gait = p.gait
+    g.idle = p.idle
+    g.stroking = p.stroking
+    g.crouch = p.crouch
+    g.ledge = p.ledge
+    g.grade = p.grade
+    g.airborne = p.airborne
+    g.leapt = p.leapt
+    g.diving = p.diving
+    g.heave = p.heave
+    g.jump_held = p.jump_held
+    g.jump_wish = p.jump_wish
+    g.rose = p.rose
 }
 
 /// What a piece is made of, as the item of the belt that shares its look and
@@ -1139,9 +1231,15 @@ fn move_player(mut g: Game, h: [f32], trees: [Tree], k: Input, dt: f32) {
     g.depth = max(0.0, ground(h, g.eye.x, g.eye.z) - g.eye.y)
 }
 
-// Whatever pushes the player also takes the speed that runs into it.
-fn give_way(v: vec2, shove: vec2) -> vec2 {
-    v - shove * (min(0.0, dot(v, shove)) / max(0.000001, shove.len_sq()))
+// Whatever pushes the player also takes the speed that runs into it, but for
+// what it gives way itself.
+fn give_way(v: vec2, k: Input) -> vec2 {
+    let size = k.shove.len()
+    if size < 0.000001 {
+        return v
+    }
+    let away = k.shove / size
+    v + away * max(0.0, -dot(v, away) - k.yields)
 }
 
 fn walk(mut g: Game, h: [f32], trees: [Tree], k: Input, still: f32, dt: f32) {
@@ -1157,7 +1255,7 @@ fn walk(mut g: Game, h: [f32], trees: [Tree], k: Input, still: f32, dt: f32) {
         }
     }
     drive(mut g, k, depth, dt)
-    g.velocity.xz = give_way(g.velocity.xz, k.shove)
+    g.velocity.xz = give_way(g.velocity.xz, k)
     let mut vy = g.velocity.y
     let plunge = -vy
     let p = sidestep(g, h, trees, from, g.velocity.x * dt + k.shove.x, 0.0)
@@ -1490,7 +1588,7 @@ fn swim(mut g: Game, h: [f32], trees: [Tree], k: Input, still: f32, dt: f32) {
     }
     let drag = grip + 0.9 * max(0.0, g.velocity.len() - 3.4)
     let mut v = g.velocity + (wish - g.velocity) * (1.0 - exp(-drag * dt))
-    v.xz = give_way(v.xz, k.shove)
+    v.xz = give_way(v.xz, k)
     let mut y = from.y + v.y * dt
     let heave = lift(g)
     if floating {
@@ -3526,6 +3624,7 @@ pub fn idle() -> Input {
         select: 0,
         craft: 0,
         shove: vec2(0.0),
+        yields: 0.0,
     }
 }
 

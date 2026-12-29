@@ -1179,7 +1179,7 @@ fn buildings(mut v: [f32], mut ids: [u32], mut m: Mesh, g: Game, h: [f32]) {
     crafted(mut v, mut ids, mut m, g, h, fittings)
 }
 
-// One botanical sheet with a 2px inset to protect the mip chain.
+// One botanical sheet, a little inside its edges.
 fn plant_uv(id: i32, u: f32, t: f32) -> vec2 {
     vec2((id % 4).to_f32() + 0.002 + u * 0.996, (id / 4).to_f32() + 0.009 + t * 0.982) * vec2(0.25, 0.5)
 }

@@ -116,11 +116,12 @@ fn ground_held(w: Wild, i: usize, m: Moment) -> f32 {
     }
 }
 
-/// Whether an animal stands up to the player instead of going its way.
+/// Whether an animal stands up to the player instead of going its way. It needs
+/// ground under its feet for that.
 pub fn provoked(w: Wild, i: usize, m: Moment) -> bool {
     let a = w.animals[i]
     let far = to_player(w, i).len()
-    w.you.mortal && a.threat == PLAYER && a.fright > WARY && a.rest <= 0.0 && far < ground_held(w, i, m) && abs(w.you.feet.y - a.p.y) < 4.0
+    w.you.mortal && a.threat == PLAYER && a.fright > WARY && a.rest <= 0.0 && a.act != SWIM && far < ground_held(w, i, m) && abs(w.you.feet.y - a.p.y) < 4.0
 }
 
 pub fn confront(mut w: Wild, i: usize) {
@@ -179,6 +180,8 @@ pub fn brawl(mut w: Wild, g: Game, h: [f32], i: usize, m: Moment, arrived: bool,
         return
     }
     match a.mode {
+        // Nobody stands up to anyone while it swims.
+        Mode.Warn | Mode.Charge if a.act == SWIM => retreat(mut w, i, unit(gap, a.dir), 22.0),
         Mode.Warn => warn(mut w, g, h, i, m, unit(gap, a.dir), far, dt),
         Mode.Charge => charge(mut w, g, h, i, unit(gap, a.dir), far, arrived),
         Mode.Press => press(mut w, i, unit(gap, a.dir), far, dt),
@@ -250,19 +253,24 @@ fn warn(mut w: Wild, g: Game, h: [f32], i: usize, m: Moment, toward: vec2, far: 
 }
 
 // The line is set when the rush begins and hardly bends after that. A step
-// aside at the last moment lets it thunder past.
+// aside at the last moment lets it thunder past, and one blow spends it.
 fn charge(mut w: Wild, g: Game, h: [f32], i: usize, toward: vec2, far: f32, arrived: bool) {
     let a = w.animals[i]
+    let aim = if far > 5.0 && a.since < 1.2 {
+        toward
+    } else {
+        a.aim
+    }
+    w.animals[i].aim = aim
+    let past = dot(aim, toward) < 0.1
     if busy(a) {
+        if a.mark == PLAYER && !past && a.clock > a.span * CONTACT {
+            w.animals[i].pace = 0.0
+        }
         return
     }
     let p = body(w, i)
     let bluff = a.form == BEAR && a.bluffs == 0 && a.health >= 1.0
-    if far > 5.0 && a.since < 1.2 {
-        w.animals[i].aim = toward
-    }
-    let aim = w.animals[i].aim
-    let past = dot(aim, toward) < 0.1
     if a.pace <= 0.0 || far > 5.0 && !past {
         let run = if bluff {
             far - 3.4
@@ -285,14 +293,20 @@ fn charge(mut w: Wild, g: Game, h: [f32], i: usize, toward: vec2, far: f32, arri
         w.animals[i].until = 2.6
         return
     }
-    if past && far > 2.5 || arrived || a.stall > 0.4 || a.since > 5.0 {
+    if a.mark == PLAYER || past && far > 2.5 || arrived || a.stall > 0.4 || a.since > 5.0 {
         w.animals[i].bluffs += 1
+        w.animals[i].mark = NOBODY
         halt(mut w.animals[i])
         if a.bluffs >= 2 || a.form == STAG {
             retreat(mut w, i, toward, 22.0)
         } else {
+            // After a blow it stands closer, so it takes longer to come again.
             enter(mut w.animals[i], Mode.Warn)
-            w.animals[i].until = 1.2
+            w.animals[i].until = if a.mark == PLAYER {
+                2.4
+            } else {
+                1.2
+            }
         }
         return
     }

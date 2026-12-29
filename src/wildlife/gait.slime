@@ -5,7 +5,7 @@ use anatomy.{SPIDER}
 
 use motion.{STAND, GRAZE, DRINK, REST, SLEEP, WATCH, CALL, SCRATCH, SHAKE, ROOT, REAR, FEED, SWIM}
 
-use sandbox.{Game, ground}
+use sandbox.{Game, Input, ground}
 
 use crate.wildlife.being.{Animal, Build, Wild, alive, body, heft, keep}
 
@@ -230,7 +230,8 @@ pub fn travel(mut w: Wild, g: Game, h: [f32], i: usize, dt: f32) -> bool {
 }
 
 // The room that a body takes up: a line on the map with a radius, how high it
-// reaches and how hard it is to push aside. What lies stays where it is.
+// reaches and how hard it is to push aside. What lies stays where it is, unless
+// it drifts on the water.
 @copy
 struct Bulk {
     p: vec3,
@@ -239,6 +240,7 @@ struct Bulk {
     top: f32,
     heft: f32,
     lies: bool,
+    drifts: bool,
 }
 
 const PERSON: Bulk = Bulk {
@@ -248,6 +250,7 @@ const PERSON: Bulk = Bulk {
     top: 1.68,
     heft: 1.9,
     lies: false,
+    drifts: false,
 }
 
 fn bulk(w: Wild, i: usize) -> Bulk {
@@ -272,6 +275,7 @@ fn bulk(w: Wild, i: usize) -> Bulk {
         },
         heft: heft(w, i),
         lies: stretched && !drifts,
+        drifts,
     }
 }
 
@@ -320,11 +324,15 @@ fn give(mut w: Wild, g: Game, h: [f32], i: usize, way: vec2) {
     }
 }
 
+// How fast a swimmer could push along something that weighs nothing.
+const TOWING: f32 = 2.0
+
 /// Bodies that ran into each other make room, the lighter one more than the
-/// heavier. Returns how far the player has to give way.
-pub fn part(mut w: Wild, g: Game, h: [f32]) -> vec2 {
+/// heavier. The player learns how far to give way.
+pub fn part(mut w: Wild, g: Game, h: [f32], mut input: Input, dt: f32) {
     let you = Bulk { p: w.you.feet, top: w.you.eye.y - w.you.feet.y, ..PERSON }
-    let mut shove = vec2(0.0)
+    input.shove = vec2(0.0)
+    input.yields = 0.0
     for i in 0usize..w.animals.len() {
         if w.animals[i].form == 0 {
             continue
@@ -348,21 +356,25 @@ pub fn part(mut w: Wild, g: Game, h: [f32]) -> vec2 {
         }
         // People step over what does not reach their knees.
         let a = bulk(w, i)
-        if a.top < 0.35 {
+        if a.top < 0.35 && !a.drifts {
             continue
         }
         // The last bit eases out, or somebody who leans on it would tremble.
         let deep = overlap(you, a)
         let way = deep * max(0.2, 1.0 - 0.05 / max(deep.len(), 0.05))
-        let share = if a.lies {
+        let mut share = if a.lies {
             1.0
         } else {
             a.heft / (a.heft + you.heft)
         }
-        shove += way * share
+        if a.drifts && way != vec2(0.0) {
+            // A swimmer pushes a carcass along at an even speed.
+            input.yields = TOWING * (1.0 - share)
+            share = max(0.0, 1.0 - input.yields * dt / way.len())
+        }
+        input.shove += way * share
         give(mut w, g, h, i, way * (share - 1.0))
     }
-    shove
 }
 
 // Some things can only be done standing still, and swimming leaves no choice.

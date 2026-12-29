@@ -413,7 +413,7 @@ fn hide(form: i32, b: Build, p: vec3, q: vec3, n: vec3, tag: i32) -> Paint {
         // mane from it, which ends below the jaw.
         let along = clamp((q.x - 0.4) * 0.63 + (q.y - 1.0) * 0.77, 0.0, 0.7) / 0.7
         let under = ramp(0.45, -0.6, n.y - n.x * 0.6 + 0.4 * (tuft - 0.5))
-        let nape = ramp(0.02, 0.2, along)
+        let nape = ramp(0.0, 0.5, along + 0.3 * (tuft - 0.5) + 0.2 * (blotch - 0.5))
         let jaw = ramp(1.0, 0.76, along)
         let ruff = max(nape * jaw, brisket)
         color = blend(color, blend(c.neck, c.throat, under * jaw), max(nape, brisket))

@@ -1,12 +1,12 @@
 //! The rules of the wild, tried out in real country.
 
-use anatomy.{STAG, HIND, WOLF, BOAR, HARE, SPIDER}
+use anatomy.{STAG, HIND, WOLF, BOAR, BEAR, HARE, SPIDER}
 
 use cues.{Cue, DEER_CRY, DEER_GRUNT, GROWL, HOWL}
 
-use motion.{Bone, FEED, FLINCH, SWIM, DEAD}
+use motion.{Bone, FEED, FLINCH, STRIKE, REAR, THREAT, SWIM, DEAD}
 
-use sandbox.{Block, Game, Input, Tree, arrive, fresh, ground, idle, start, view}
+use sandbox.{Block, Game, Input, Tree, arrive, fresh, ground, idle, start, tick as play, view}
 
 use crate.cavern.{populate as cavern}
 
@@ -198,6 +198,14 @@ fn elapse(mut c: Country, m: Moment, velocity: vec2, seconds: f32) {
         tick(mut c.w, c.g, c.h, mut input, dt, m, false)
         c.w.calls.pending = 0usize
     }
+}
+
+// One step in which the player presses on and the animals press back.
+fn press(mut c: Country, m: Moment, forward: f32) {
+    let mut input = Input { forward, ..idle() }
+    tick(mut c.w, c.g, c.h, mut input, 0.033, m, false)
+    c.w.calls.pending = 0usize
+    play(mut c.g, mut c.h, mut c.trees[0usize..c.total], input, 0.033)
 }
 
 fn bring(mut c: Country, form: i32, at: vec2, dir: vec2) -> usize {
@@ -568,7 +576,7 @@ test "nobody stands inside another body, and what lies there stays" {
 
 test "a swimmer that bleeds to death does not swim on" {
     let mut c = country(0)
-    let i = bring(mut c, STAG, vec2(62.0, -59.6), vec2(1.0, 0.0))
+    let i = bring(mut c, STAG, vec2(-14.0, -134.0), vec2(1.0, 0.0))
     c.w.animals[i] = Animal { act: SWIM, health: 0.0001, bleed: 1.0, speed: 1.4, ..c.w.animals[i] }
     c.w.animals[i].p.y = -0.86
     elapse(mut c, fair(12.0), vec2(0.0), 1.0)
@@ -581,6 +589,32 @@ test "a swimmer that bleeds to death does not swim on" {
     let mut input = idle()
     tick(mut c.w, c.g, c.h, mut input, 0.033, fair(12.0), false)
     assert input.shove.y > 0.1 && c.w.animals[i].p.z < from.z - 0.01 && c.w.animals[i].p.y == from.y
+    // One who keeps at it moves it along, slowly but at an even speed.
+    c.g.eye.z = from.z + 1.5
+    for k in 0..240 {
+        press(mut c, fair(12.0), 1.0)
+        assert k < 60 || c.g.velocity.z < -0.4 && c.g.velocity.z > -1.2
+    }
+    assert from.z - c.w.animals[i].p.z > 2.0
+}
+
+test "one blow spends a charge, however far it pushes the player" {
+    let mut c = country(0)
+    c.g.eye = vec3(120.0, ground(c.h, 120.0, 90.0) + 1.68, 90.0)
+    let i = bring(mut c, STAG, vec2(120.0, 84.5), vec2(0.0, 1.0))
+    c.w.animals[i].fright = 1.2
+    c.w.animals[i].threat = PLAYER
+    let mut blows = 0
+    for _ in 0..240 {
+        let before = c.w.health
+        press(mut c, fair(18.5), 0.0)
+        if c.w.health < before {
+            blows += 1
+        }
+    }
+    let pushed = c.g.eye.z - 90.0
+    assert blows == 1 && pushed > 0.3 && pushed < 2.5
+    assert c.w.animals[i].mode != Mode.Charge
 }
 
 test "no animal walks where it could not stand, and none is left without a way" {
@@ -710,6 +744,29 @@ test "a pack that would attack on the shore lets a swimmer go" {
         c.g.submerged = 1.0
         elapse(mut c, night, vec2(0.0), 0.1)
         assert (c.w.you.plain == 0.0) == (afloat == 1)
+    }
+}
+
+test "an animal that swims flees from a swimmer and never fights one" {
+    for form in [STAG, BOAR, BEAR] {
+        for charging in 0..2 {
+            let mut c = country(0)
+            let i = bring(mut c, form, vec2(-14.0, -134.0), vec2(1.0, 0.0))
+            c.w.animals[i] = Animal { act: SWIM, fright: 1.2, threat: PLAYER, ..c.w.animals[i] }
+            c.w.animals[i].p.y = -0.8
+            if charging == 1 {
+                c.w.animals[i].mode = Mode.Charge
+            }
+            c.g.eye = vec3(-11.0, 0.155, -134.0)
+            c.g.swimming = true
+            for k in 0..60 {
+                elapse(mut c, fair(18.5), vec2(0.0), 0.1)
+                let a = c.w.animals[i]
+                assert a.act != STRIKE && a.act != REAR && a.act != THREAT
+                assert k == 0 || a.mode != Mode.Warn && a.mode != Mode.Charge
+            }
+            assert (c.w.animals[i].p - c.g.eye).len() > 6.0
+        }
     }
 }
 

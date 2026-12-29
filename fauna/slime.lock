@@ -14,5 +14,5 @@ dependencies = []
 name = "fauna"
 version = "1.0.0"
 source = "path:fauna"
-sha256 = "825470d6fd7a8a7c6b88ebb764bfc555d15e3cf0b2f0fcffda04c56c17403c52"
+sha256 = "951521084b8894165eeaba5bc3ba64233c4aa5e22690fc98692abdb40d437819"
 dependencies = ["anatomy"]
