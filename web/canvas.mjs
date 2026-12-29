@@ -1,5 +1,5 @@
 // Canvas 2D display list. Cache generated raster commands by revision.
-function overlay(canvas,raster) {
+function overlay(canvas,raster,album) {
   let revision=-1, image
   const ctx=canvas.getContext('2d')
   const decode=new TextDecoder()
@@ -37,6 +37,12 @@ function overlay(canvas,raster) {
         while (i<end) ctx.lineTo(q[i++],q[i++])
         ctx.closePath()
         ctx.fill()
+        continue
+      }
+      if (op===8) {
+        const at=album.find(q[i++]), x=q[i++], y=q[i++], size=q[i++]
+        i++
+        if (at) ctx.drawImage(album.atlas,...at,album.SIZE,album.SIZE,x,y,size,size)
         continue
       }
       const x=q[i++],y=q[i++],a=q[i++],b=q[i++]

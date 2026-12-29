@@ -1,0 +1,402 @@
+//! How built surfaces are laid out: courses, cells and grain. All of it is
+//! measured in metres over the world, so a wall never repeats and its joints
+//! run on from piece to piece.
+
+use light.{blend, ramp, sat}
+
+/// Edges of a face behind which nothing of its kind follows.
+pub const LEFT: i32 = 1
+
+pub const RIGHT: i32 = 2
+
+pub const FOOT: i32 = 4
+
+pub const HEAD: i32 = 8
+
+/// The cut across the grain.
+pub const END: i32 = 16
+
+/// Something above keeps rain and frost away.
+pub const DRY: i32 = 32
+
+/// One trunk or pole, not a stack of them.
+pub const WHOLE: i32 = 64
+
+/// Stones set around an arch.
+pub const RING: i32 = 128
+
+/// A place on a surface.
+@copy
+pub struct Spot {
+    /// Metres along the wall or the grain, and across it.
+    pub at: vec2,
+    /// How far that moves from one pixel to the next.
+    pub dx: vec2,
+    pub dy: vec2,
+    /// Metres that a pixel covers.
+    pub wide: f32,
+    pub point: vec3,
+    pub normal: vec3,
+    /// The corners of the building at both ends of the face, seen from above.
+    pub left: vec2,
+    pub right: vec2,
+    /// Toward the sun and the eye: along, across and out of the surface.
+    pub sun: vec3,
+    pub eye: vec3,
+    pub edges: i32,
+    /// Its colour with pigment, and whether it has any.
+    pub rgb: vec3,
+    pub dyed: f32,
+}
+
+/// What a surface is at one point.
+@copy
+pub struct Skin {
+    pub rgb: vec3,
+    pub rough: f32,
+    /// How fast it rises along and across.
+    pub slope: vec2,
+    /// Skylight and sunlight that reach the bottom of its relief.
+    pub open: f32,
+    pub lit: f32,
+    pub metal: f32,
+    /// Light that wanders through from the other side.
+    pub sheer: f32,
+    /// Light of its own.
+    pub glow: f32,
+}
+
+pub fn matte(rgb: vec3, rough: f32) -> Skin {
+    Skin {
+        rgb: rgb,
+        rough: rough,
+        slope: vec2(0.0),
+        open: 1.0,
+        lit: 1.0,
+        metal: 0.0,
+        sheer: 0.0,
+        glow: 0.0,
+    }
+}
+
+pub fn either(a: Skin, b: Skin, t: f32) -> Skin {
+    Skin {
+        rgb: blend(a.rgb, b.rgb, t),
+        rough: mix(a.rough, b.rough, t),
+        slope: a.slope + (b.slope - a.slope) * t,
+        open: mix(a.open, b.open, t),
+        lit: mix(a.lit, b.lit, t),
+        metal: mix(a.metal, b.metal, t),
+        sheer: mix(a.sheer, b.sheer, t),
+        glow: mix(a.glow, b.glow, t),
+    }
+}
+
+/// The same place with its axes exchanged, for boards that stand upright.
+pub fn upended(s: Spot) -> Spot {
+    let mut t = s
+    t.at = s.at.yx
+    t.dx = s.dx.yx
+    t.dy = s.dy.yx
+    t.sun = s.sun.yxz
+    t.eye = s.eye.yxz
+    t
+}
+
+/// The place with its axes swung by an angle, so grain need not run square.
+pub fn swung(s: Spot, turn: f32) -> Spot {
+    let c = cos(turn)
+    let n = sin(turn)
+    let mut t = s
+    t.at = vec2(s.at.x * c - s.at.y * n, s.at.x * n + s.at.y * c)
+    t.dx = vec2(s.dx.x * c - s.dx.y * n, s.dx.x * n + s.dx.y * c)
+    t.dy = vec2(s.dy.x * c - s.dy.y * n, s.dy.x * n + s.dy.y * c)
+    t
+}
+
+pub fn righted(k: Skin) -> Skin {
+    let mut t = k
+    t.slope = k.slope.yx
+    t
+}
+
+pub fn has(s: Spot, edge: i32) -> bool {
+    s.edges / edge % 2 == 1
+}
+
+/// Whether something of this size can still be told apart.
+pub fn seen(s: Spot, size: f32) -> f32 {
+    ramp(0.52, 0.17, s.wide / size)
+}
+
+pub fn hash(p: vec2) -> f32 {
+    let a = fract(vec3(p.x, p.y, p.x) * 0.1031)
+    let b = a + vec3(dot(a, a.yzx + vec3(33.33)))
+    fract((b.x + b.y) * b.z)
+}
+
+pub fn hash3(p: vec2) -> vec3 {
+    let a = fract(vec3(p.x, p.y, p.x) * vec3(0.1031, 0.103, 0.0973))
+    let b = a + vec3(dot(a, a.yxz + vec3(33.33)))
+    fract((vec3(b.x, b.x, b.y) + vec3(b.y, b.z, b.z)) * b.zyx)
+}
+
+/// Reads a texture with the gradients of the surface, so a branch may ask.
+pub fn grain(t: texture2d<f32>, linear: sampler, s: Spot, scale: vec2, shift: vec2) -> vec4 {
+    t.sample_grad(linear, s.at * scale + shift, s.dx * scale, s.dy * scale)
+}
+
+/// A noise with its middle drawn apart, since a wide pixel evens it out.
+pub fn vivid(x: f32) -> f32 {
+    ramp(0.3, 0.7, x)
+}
+
+/// The slopes of a noise, from -1 to 1.
+pub fn bumps(t: vec4) -> vec2 {
+    t.xy * 2.0 - vec2(1.0)
+}
+
+/// The third channel of a texture as a height, with how fast it rises for
+/// each metre along and across.
+pub fn carved(t: texture2d<f32>, linear: sampler, s: Spot, scale: vec2, shift: vec2) -> vec3 {
+    let step = vec2(0.0016) / scale
+    let mut a = s
+    a.at.x += step.x
+    let mut b = s
+    b.at.y += step.y
+    let h = grain(t, linear, s, scale, shift).z
+    vec3((grain(t, linear, a, scale, shift).z - h) / step.x, (grain(t, linear, b, scale, shift).z - h) / step.y, h)
+}
+
+/// How much one course that lies over the next shades it. `below` is how far
+/// under the edge above the place is, and `thick` how far that edge stands out.
+pub fn eclipse(s: Spot, below: f32, thick: f32) -> f32 {
+    let reach = thick * max(0.0, s.sun.y) / max(0.08, s.sun.z)
+    let soft = max(0.003, s.wide * 0.7)
+    ramp(reach - soft, reach + soft, below)
+}
+
+/// A stone, brick, board or tile.
+// ---- Courses ----
+@copy
+pub struct Unit {
+    /// Its number along the course, and the course.
+    pub id: vec2,
+    /// Metres from its left and lower edge, and to its right and upper one.
+    pub lo: vec2,
+    pub hi: vec2,
+}
+
+fn stray(i: f32, seed: f32, play: f32) -> f32 {
+    i + play * (hash(vec2(i, seed)) - 0.5)
+}
+
+// The interval a point falls into when its borders stray from whole numbers:
+// where it begins and ends, and its number.
+fn interval(x: f32, seed: f32, play: f32) -> vec3 {
+    let mid = floor(x)
+    let i = if x < stray(mid, seed, play) {
+        mid - 1.0
+    } else if x >= stray(mid + 1.0, seed, play) {
+        mid + 1.0
+    } else {
+        mid
+    }
+    vec3(stray(i, seed, play), stray(i + 1.0, seed, play), i)
+}
+
+/// Courses of stones about `size` metres large. `play` is how much of that
+/// their joints stray, and `bond` how far a course is set off from the last.
+pub fn courses(p: vec2, size: vec2, play: vec2, bond: f32) -> Unit {
+    let v = p.y / size.y
+    let row = interval(v, 7.3, play.y)
+    let u = p.x / size.x + bond * (row.z + 0.6 * play.x * hash(vec2(row.z, 2.9)))
+    let column = interval(u, row.z * 1.31 + 41.7, play.x)
+    Unit {
+        id: vec2(column.z, row.z),
+        lo: (vec2(u, v) - vec2(column.x, row.x)) * size,
+        hi: (vec2(column.y, row.y) - vec2(u, v)) * size,
+    }
+}
+
+/// How far the stones at the left and right corner of a building reach along
+/// a course: one course shows their long side, the next their short one.
+pub fn turned(row: f32, long: f32, short: f32) -> vec2 {
+    if abs(row - 2.0 * floor(row * 0.5)) > 0.5 {
+        vec2(short, long)
+    } else {
+        vec2(long, short)
+    }
+}
+
+/// Sets the stones of the corners into a course. Both faces of a corner find
+/// the same stone.
+pub fn quoins(u: Unit, s: Spot, ends: vec2) -> Unit {
+    let mut unit = u
+    if has(s, LEFT) {
+        let gone = fract(s.at.x)
+        if gone < ends.x {
+            return Unit {
+                id: vec2(s.left.x + s.left.y * 57.0 + 311.0, u.id.y),
+                lo: vec2(gone, u.lo.y),
+                hi: vec2(ends.x - gone, u.hi.y),
+            }
+        }
+        unit.lo.x = min(unit.lo.x, gone - ends.x)
+    }
+    if has(s, RIGHT) {
+        let left = 1.0 - fract(s.at.x)
+        if left < ends.y {
+            return Unit {
+                id: vec2(s.right.x + s.right.y * 57.0 + 311.0, u.id.y),
+                lo: vec2(ends.y - left, u.lo.y),
+                hi: vec2(left, u.hi.y),
+            }
+        }
+        unit.hi.x = min(unit.hi.x, left - ends.y)
+    }
+    unit
+}
+
+/// Courses with stones that turn the corners of a building. Where a corner
+/// would leave a sliver of the next stone, its own stone is longer by that.
+pub fn bonded(s: Spot, at: vec2, size: vec2, play: vec2, bond: f32, long: f32, short: f32) -> Unit {
+    let u = courses(at, size, play, bond)
+    if s.edges % 4 == 0 || abs(s.normal.y) > 0.7 {
+        return u
+    }
+    let mut ends = turned(u.id.y, long, short)
+    let left = courses(vec2(at.x + ends.x - fract(s.at.x), at.y), size, play, bond).hi.x
+    let right = courses(vec2(at.x + 1.0 - fract(s.at.x) - ends.y, at.y), size, play, bond).lo.x
+    if left < short * 0.4 {
+        ends.x += left
+    }
+    if right < short * 0.4 {
+        ends.y += right
+    }
+    quoins(u, s, ends)
+}
+
+// ---- Joints ----
+@copy
+pub struct Rim {
+    /// How much of the pixel is joint.
+    pub joint: f32,
+    /// How the edge falls, for a joint one metre deep.
+    pub fall: vec2,
+    /// Metres to the middle of the joint.
+    pub edge: f32,
+}
+
+// `e` metres from the middle of a joint of half width `gap`. The share is
+// exact for a pixel of any size, so joints fade out without shimmer.
+fn border(e: f32, way: vec2, gap: f32, bend: f32, wide: f32) -> Rim {
+    let half = max(wide, 0.0004) * 0.5
+    let joint = sat((min(gap, e + half) - max(-gap, e - half)) / (2.0 * half))
+    let t = sat((e - gap) / bend)
+    Rim { joint: joint, fall: way * (6.0 * t * (1.0 - t) / bend * sat(1.6 * bend / half)), edge: e }
+}
+
+/// The rim of a stone in its course.
+pub fn rim(u: Unit, gap: f32, bend: f32, wide: f32) -> Rim {
+    let near = min(u.lo, u.hi)
+    let way = vec2(if u.lo.x < u.hi.x {
+        1.0
+    } else {
+        -1.0
+    }, if u.lo.y < u.hi.y {
+        1.0
+    } else {
+        -1.0
+    })
+    let r = gap + bend
+    let k = max(vec2(r) - near, vec2(0.0))
+    let l = k.len()
+    if l < 0.000001 {
+        return border(min(near.x, near.y), vec2(0.0), gap, bend, wide)
+    }
+    border(r - l, k * way / l, gap, bend, wide)
+}
+
+/// A surface with joints in it. `depth` is how far they lie back.
+pub fn laid(s: Spot, stone: Skin, bed: vec3, r: Rim, depth: f32, gap: f32) -> Skin {
+    let steep = max(abs(s.sun.x), abs(s.sun.y)) / max(0.05, s.sun.z)
+    let shut = sat(depth * steep / (2.0 * gap))
+    Skin {
+        rgb: stone.rgb + (bed - stone.rgb) * r.joint,
+        rough: mix(stone.rough, 0.95, r.joint),
+        slope: stone.slope * (1.0 - r.joint) + r.fall * depth,
+        open: stone.open * (1.0 - r.joint * sat(0.32 + depth * 16.0) * 0.8),
+        lit: stone.lit * (1.0 - r.joint * shut * 0.92),
+        metal: stone.metal * (1.0 - r.joint),
+        sheer: stone.sheer,
+        glow: stone.glow * (1.0 - r.joint),
+    }
+}
+
+/// An irregular stone among others, in units of the pattern.
+// ---- Cells ----
+@copy
+pub struct Cell {
+    pub id: vec2,
+    /// To the two nearest borders, and the ways they lie.
+    pub near: vec2,
+    pub first: vec2,
+    pub second: vec2,
+    /// From its middle.
+    pub from: vec2,
+}
+
+fn center(cell: vec2, play: f32) -> vec2 {
+    let odd = cell.y - 2.0 * floor(cell.y * 0.5)
+    cell + vec2(0.25 + 0.5 * odd, 0.5) + (hash3(cell).xy - vec2(0.5)) * play
+}
+
+/// Cells around points that stray from a staggered grid. Without play they
+/// are hexagons.
+pub fn cells(p: vec2, play: f32) -> Cell {
+    let base = floor(p)
+    let mut id = base
+    let mut own = vec2(0.0)
+    let mut best = 9.0
+    for i in 0..9 {
+        let c = base + vec2((i % 3 - 1).to_f32(), (i / 3 - 1).to_f32())
+        let r = center(c, play) - p
+        let d = dot(r, r)
+        if d < best {
+            best = d
+            own = r
+            id = c
+        }
+    }
+    let mut out = Cell { id: id, near: vec2(9.0), first: vec2(0.0), second: vec2(0.0), from: -own }
+    for i in 0..9 {
+        if i == 4 {
+            continue
+        }
+        let r = center(id + vec2((i % 3 - 1).to_f32(), (i / 3 - 1).to_f32()), play) - p
+        let way = (r - own).normalize()
+        let e = dot((r + own) * 0.5, way)
+        if e < out.near.x {
+            out.near = vec2(e, out.near.x)
+            out.second = out.first
+            out.first = way
+        } else if e < out.near.y {
+            out.near.y = e
+            out.second = way
+        }
+    }
+    out
+}
+
+/// The rim of a cell. `size` is how many metres a cell measures.
+pub fn hem(c: Cell, size: vec2, gap: f32, bend: f32, wide: f32) -> Rim {
+    let scale = min(size.x, size.y)
+    let r = gap + bend
+    let k = max(vec2(r) - c.near * scale, vec2(0.0))
+    let l = k.len()
+    if l < 0.000001 {
+        return border(c.near.x * scale, vec2(0.0), gap, bend, wide)
+    }
+    border(r - l, -(c.first * k.x + c.second * k.y) / l * (vec2(scale) / size), gap, bend, wide)
+}

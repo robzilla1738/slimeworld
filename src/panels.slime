@@ -12,8 +12,6 @@ pub const RESUME: i32 = 14
 
 pub const FLIGHT: i32 = 15
 
-pub const FREE: i32 = 16
-
 pub const HOME: i32 = 17
 
 pub const TIME: i32 = 18
@@ -32,23 +30,41 @@ pub const ATLAS: i32 = 25
 
 pub const BELT: i32 = 26
 
+/// Nine places of the hotbar follow.
 pub const SLOT: i32 = 30
 
 pub const SECTION: i32 = 50
 
 pub const TRAVEL: i32 = 60
 
-pub const RECIPE: i32 = 100
-
-pub const BATCH: i32 = 200
-
-pub const HARVEST: i32 = 100
-
-pub const STORE: i32 = 300
-
 pub const TAKE: i32 = 320
 
 pub const AMOUNT: i32 = 321
+
+/// Hold an item. Its number follows, as for all of these.
+pub const HOLD: i32 = 1000
+
+/// Go to the other world, or bring the survival world into the creative one.
+pub const WORLD: i32 = 4000
+
+pub const BRING: i32 = 4001
+
+/// The answer to the question that BRING asks.
+pub const REPLACE: i32 = 4003
+
+/// Rows of `recipes`.
+pub const RECIPE: i32 = 4100
+
+pub const BATCH: i32 = 4300
+
+/// Put an item into the crate.
+pub const STORE: i32 = 6000
+
+/// What a station does: pause, next crate, or an item to make.
+pub const MILL: i32 = 9000
+
+/// A tip that tells what was gained.
+pub const HARVEST: i32 = 100
 
 pub const MUTED: i32 = 0xb9c4bc
 
@@ -65,11 +81,14 @@ pub struct Hud {
     pub pressed: bool,
     pub tip: i32,
     pub quantity: i32,
-    pub extra: i32,
-    pub extra_quantity: i32,
+    /// What the last stroke gave: pairs of an item and how many.
+    pub gains: [i32; 10],
     pub section: i32,
-    pub alternate: bool,
+    /// Rows a list has been scrolled down.
+    pub scroll: i32,
     pub made: i32,
+    /// A field wants text: the host sends characters, not keys.
+    pub typing: bool,
     pub bulk: bool,
     pub duration: f32,
     pub joystick: vec2,
@@ -94,8 +113,6 @@ pub fn hint(id: i32) -> str {
         9 => "Move closer to the target",
         10 => "Flight on",
         11 => "Flight off",
-        12 => "Unlimited materials",
-        13 => "Using inventory",
         14 => "Local save unavailable",
         16 => "Morning",
         17 => "Midday",
@@ -130,6 +147,23 @@ pub fn hint(id: i32) -> str {
         90 => "Spear thrown",
         91 => "Recovered a board",
         92 => "Spear hit",
+        3500 => "Nothing to hold it there",
+        3501 => "Flight belongs to Creative",
+        3502 => "You are standing in the way",
+        3503 => "Stand within 5 m of a furnace",
+        3504 => "Stand within 5 m of a loom",
+        3505 => "Stand within 5 m of a drying rack",
+        3506 => "Stand within 5 m of a dye tub",
+        3507 => "This needs a saw",
+        3508 => "This needs a chisel",
+        3509 => "Taken back",
+        3510 => "Done again",
+        3511 => "Nothing more to take back",
+        3513 => "Too far away",
+        3514 => "You cannot pay for that",
+        3515 => "Nothing to bring back",
+        3516 => "That place is taken",
+        3517 => "This needs a spade",
         _ => "",
     }
 }
@@ -227,13 +261,5 @@ pub fn navigate(mut p: Hud, keys: [f32], n: i32) {
     }
     if keys[141] > 0.0 && p.focus > 0 {
         p.command = -1
-    }
-}
-
-pub fn slot(alternate: bool, index: i32) -> i32 {
-    if alternate && index > 1 && index < 7 {
-        index + 6
-    } else {
-        index
     }
 }

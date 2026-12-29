@@ -1,0 +1,202 @@
+//! Insects. Their muscles run at the temperature of the air, so crickets
+//! slow through the night and fall silent in the cold. Heat brings cicadas
+//! to the steppe, and flowers bring grasshoppers and bees.
+
+use crate.nature.dsp.{Bus, Filter, tune, pass, noise, chance, between, wave, approach, ramp, drift}
+
+use crate.nature.air.{Air, pan, warmth}
+
+use crate.nature.water.{bearing}
+
+const FIELD_CRICKET: i32 = 1
+
+const TREE_CRICKET: i32 = 2
+
+const CICADA: i32 = 3
+
+const GRASSHOPPER: i32 = 4
+
+const BEE: i32 = 5
+
+@copy
+struct Caller {
+    kind: i32,
+    at: vec2,
+    along: vec2,
+    own: f32,
+    clock: f32,
+    until: f32,
+    stay: f32,
+    phase: f32,
+    level: f32,
+    gain: vec2,
+    ring: Filter,
+}
+
+pub struct Meadow {
+    pub seed: u32,
+    /// Tree crickets fall into step with one another.
+    beat: f32,
+    callers: [Caller; 10],
+    sway: f32,
+}
+
+fn chosen(a: Air, heat: f32, mut seed: u32) -> i32 {
+    let night = 1.0 - a.light
+    let lush = a.land[0] + a.land[1] + a.land[4] + a.land[5]
+    let sun = ramp(9.0, 12.0, a.hour) * ramp(18.6, 16.5, a.hour)
+    let weights = [night * (0.8 * lush + 0.7 * a.land[3]), night * (0.75 * a.land[1] + 0.5 * a.land[0] + 0.7 * a.land[4] + 0.4 * a.land[5]), sun * ramp(20.0, 26.0, heat) * a.land[3], sun * ramp(14.0, 18.0, heat) * (0.9 * a.land[4] + 0.5 * a.land[3] + 0.3 * a.land[1] + 0.12 * a.land[0]), ramp(8.0, 10.0, a.hour) * ramp(18.5, 17.0, a.hour) * (0.4 * a.land[4] + 0.14 * a.land[1] + 0.07 * a.land[0])]
+    let mut pick = 1.25 * chance(mut seed)
+    for i in 0usize..weights.len() {
+        pick -= weights[i]
+        if pick < 0.0 {
+            return i.to_i32() + 1
+        }
+    }
+    0
+}
+
+pub fn stridulate(mut m: Meadow, a: Air, mut bus: Bus, frames: usize) {
+    let heat = warmth(a)
+    let fair = (1.0 - ramp(0.08, 0.4, a.storm)) * a.open * a.ground * (1.0 - a.under)
+    if fair < 0.0005 {
+        return
+    }
+    // Dolbear's law for the snowy tree cricket, in chirps per second.
+    let tempo = max(0.4, (40.0 + 8.0 * (heat - 10.0)) / 60.0)
+    m.beat += a.span * tempo
+    m.beat -= m.beat.floor()
+    drift(mut m.sway, 0.4, a.span, mut m.seed)
+    for i in 0usize..m.callers.len() {
+        m.callers[i].stay -= a.span
+        let away = (m.callers[i].at - a.here).len()
+        if m.callers[i].stay <= 0.0 || away > 60.0 {
+            move_in(mut m.callers[i], a, heat, mut m.seed)
+        }
+        if m.callers[i].kind != 0 {
+            call(mut m.callers[i], a, heat, fair, m.beat, tempo, mut m.seed, mut bus, frames)
+        }
+    }
+}
+
+fn move_in(mut c: Caller, a: Air, heat: f32, mut seed: u32) {
+    let fresh = c.own == 0.0
+    c.kind = chosen(a, heat, mut seed)
+    c.own = 0.02 + 0.98 * chance(mut seed)
+    c.clock = 0.0
+    c.until = between(0.3, 4.0, mut seed)
+    c.level = 0.0
+    c.along = vec2(0.0)
+    c.stay = between(35.0, 110.0, mut seed)
+    if fresh {
+        c.stay *= chance(mut seed)
+    }
+    let toward = bearing(a, 0.5 * noise(mut seed))
+    let distance = match c.kind {
+        CICADA => between(14.0, 45.0, mut seed),
+        BEE => 7.0,
+        _ => between(5.0, 26.0, mut seed),
+    }
+    c.at = a.here + toward * distance
+    if c.kind == BEE {
+        // A bee wanders past at arm's length and is gone.
+        let across = vec2(-toward.y, toward.x) * noise(mut seed) - toward
+        c.along = across * between(1.0, 2.3, mut seed)
+        c.stay = between(5.0, 9.0, mut seed)
+    }
+}
+
+fn call(mut caller: Caller, a: Air, heat: f32, fair: f32, beat: f32, tempo: f32, mut seed: u32, mut bus: Bus, frames: usize) {
+    let mut c = caller
+    c.at = c.at + c.along * a.span
+    let offset = c.at - a.here
+    let distance = max(offset.len(), 1.2)
+    let toward = offset * (1.0 / distance)
+    // The nearest go quiet first and are the last to trust the silence.
+    let shy = 1.0 - ramp(0.1, 0.5, a.hush * 16.0 / (distance + 6.0))
+    let night = 1.0 - a.light
+    let keen = match c.kind {
+        FIELD_CRICKET => ramp(5.5, 10.0, heat) * night * shy,
+        TREE_CRICKET => ramp(9.0, 13.5, heat) * night * shy,
+        CICADA => ramp(18.0, 24.0, heat) * a.light * shy,
+        GRASSHOPPER => ramp(13.0, 17.0, heat) * a.light * shy,
+        _ => a.light * (1.0 - 0.7 * a.gust) * ramp(0.0, 0.6, c.stay),
+    }
+    approach(mut c.level, keen, min(1.0, 2.5 * a.span))
+    let near = fair * c.level / distance
+    let gain = pan(a, toward, 0.88) * near
+    let step = (gain - c.gain) * (1.0 / frames.to_f32())
+    let tone = tune(if c.kind == CICADA {
+        5700.0 + 900.0 * c.own
+    } else {
+        7300.0 + 1500.0 * c.own
+    }, 3.2, a.dt)
+    let period = (1.1 + 0.55 * c.own) / tempo
+    let pulse = 11.0 + 0.85 * heat
+    for i in 0usize..frames {
+        c.clock += a.dt
+        c.gain = c.gain + step
+        let mut y = 0.0
+        match c.kind {
+            FIELD_CRICKET => {
+                if c.clock > c.until {
+                    c.clock = 0.0
+                    c.until = period * between(0.88, 1.12, mut seed)
+                }
+                let t = c.clock * pulse
+                if t < 4.0 {
+                    let u = (t - t.floor()) * 1.6
+                    if u < 1.0 {
+                        let e = u * (1.0 - u) * (0.7 + 0.1 * t)
+                        c.phase += (4350.0 + 650.0 * c.own) * (1.0 - 0.025 * u) * a.dt
+                        y = 0.24 * e * wave(c.phase)
+                    }
+                }
+            },
+            TREE_CRICKET => {
+                let part = beat + 0.09 * c.own + i.to_f32() * a.dt * tempo
+                let t = (part - part.floor()) * (15.0 + 3.0 * c.own)
+                if t < 8.0 {
+                    let u = t - t.floor()
+                    c.phase += (2560.0 + 25.0 * heat + 90.0 * c.own) * a.dt
+                    y = 0.13 * u * (1.0 - u) * wave(c.phase)
+                }
+            },
+            CICADA => {
+                if c.clock > c.until {
+                    c.clock = 0.0
+                    c.until = between(11.0, 24.0, mut seed)
+                }
+                let swell = ramp(0.0, 3.2, c.clock) * ramp(11.0, 8.2, c.clock)
+                if swell > 0.0 {
+                    c.phase += (208.0 + 30.0 * c.own + 26.0 * swell) * a.dt
+                    let u = c.phase - c.phase.floor()
+                    let click = (1.0 - u) * (1.0 - u) * (0.72 + 0.28 * wave(c.clock * 8.7))
+                    y = 0.5 * swell * pass(mut c.ring, tone, noise(mut seed) * click).y
+                }
+            },
+            GRASSHOPPER => {
+                if c.clock > c.until {
+                    c.clock = 0.0
+                    c.until = between(1.8, 6.0, mut seed)
+                }
+                let length = 0.45 + 0.8 * c.own
+                if c.clock < length {
+                    let t = c.clock * (17.0 + 9.0 * c.own)
+                    let u = t - t.floor()
+                    let e = u * (1.0 - u) * ramp(0.0, 0.16, c.clock) * ramp(length, length - 0.1, c.clock)
+                    y = 1.05 * e * pass(mut c.ring, tone, noise(mut seed)).y
+                }
+            },
+            _ => {
+                let wobble = 1.0 + 0.045 * wave(c.clock * 0.9 + c.own) + 0.02 * wave(c.clock * 3.7)
+                c.phase += (168.0 + 66.0 * c.own) * wobble * a.dt
+                y = 0.01 * (wave(c.phase + 0.24 * wave(c.phase)) + 0.5 * wave(2.0 * c.phase + 0.3 * wave(c.phase)))
+            },
+        }
+        bus.dry[i] = bus.dry[i] + c.gain * y
+        bus.wet[i] = bus.wet[i] + c.gain * (y * 0.12)
+    }
+    c.phase -= c.phase.floor()
+    caller = c
+}

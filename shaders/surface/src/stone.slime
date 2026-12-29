@@ -1,0 +1,658 @@
+//! Stone, brick, tile and plaster: what a mason lays in courses.
+
+use light.{blend, ramp, sat}
+
+use crate.pattern.{
+    bonded,
+    bumps,
+    carved,
+    cells,
+    courses,
+    either,
+    grain,
+    has,
+    hash3,
+    hem,
+    laid,
+    matte,
+    quoins,
+    rim,
+    seen,
+    turned,
+    vivid,
+    DRY,
+    FOOT,
+    HEAD,
+    LEFT,
+    RIGHT,
+    RING,
+    Skin,
+    Spot,
+    Unit,
+}
+
+use crate.wood.{oak, sawn}
+
+fn level(s: Spot) -> bool {
+    abs(s.normal.y) > 0.7
+}
+
+// Lime and sand between the stones.
+fn mortar(s: Spot, rgb: vec3, rock: texture2d<f32>, linear: sampler) -> vec3 {
+    let sand = grain(rock, linear, s, vec2(4.3), vec2(0.4, 0.1))
+    rgb * (0.72 + 0.5 * sand.y)
+}
+
+/// The rock of the valley, as its cliffs and the first houses show it: dark
+/// and warm in turn, with quartz, and lichen where it lies open.
+@copy
+struct Bedrock {
+    rgb: vec3,
+    /// Cracks run through it, about half a metre apart.
+    slope: vec2,
+    /// How dark the plate between them is.
+    crack: f32,
+}
+
+fn bedrock(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Bedrock {
+    let broad = grain(rock, linear, s, vec2(0.021), vec2(0.3, 0.1))
+    let fine = grain(rock, linear, s, vec2(0.147, 0.111), vec2(0.015) * broad.x)
+    let fleck = grain(rock, linear, s, vec2(0.71, 0.84), vec2(0.217, 0.753))
+    let vein = carved(relief, linear, s, vec2(0.068, 0.091), vec2(0.008) * fine.x)
+    let plate = grain(relief, linear, s, vec2(0.068, 0.091), vec2(0.008) * fine.x).w
+    let chip = grain(relief, linear, s, vec2(0.508), vec2(0.023) * fine.x)
+    let fold = s.at.y * 4.71 + s.at.x * 1.34 + 11.0 * broad.x + 1.91 * fine.x
+    let strata = 0.48 * sin(fold) + 0.32 * sin(2.187 * fold + 1.11 * fine.z)
+    let tone = fine.x * 0.47 + plate * 0.18 + broad.z * 0.35 + strata * 0.081
+    let stone = blend(vec3(0.057, 0.078, 0.097), vec3(0.436, 0.366, 0.273), ramp(0.262, 0.786, tone))
+    let fault = ramp(0.002, 0.057, vein.z + 0.065 * (fleck.x - 0.5) + 0.044 * (chip.x - 0.5))
+    let silica = ramp(0.63, 0.83, fleck.y) * ramp(0.2, 0.6, chip.w)
+    let grit = 0.25 + fleck.y * 0.71 + chip.w * 0.364 + fine.z * 0.42
+    let rgb = (stone * grit + vec3(0.46, 0.45, 0.41) * silica) * (0.21 + 0.79 * fault)
+    let mat = 0.37 * broad.x + 0.29 * fine.z + 0.28 * fleck.x + 0.19 * (chip.w - 0.5)
+    let open = ramp(-0.14, 0.91, s.normal.y) * if has(s, DRY) {
+        0.0
+    } else {
+        1.0
+    }
+    let soft = blend(vec3(0.050, 0.068, 0.026), vec3(0.300, 0.300, 0.085), fleck.x)
+    Bedrock {
+        rgb: blend(rgb, soft * (0.4 + fleck.y), ramp(0.5, 0.66, mat) * open * 0.8),
+        slope: vein.xy * (0.011 / 0.073) * ramp(0.08, 0.04, vein.z) * seen(s, 0.05) + bumps(chip) * 0.22 * seen(s, 0.03) + bumps(fleck).yx * 0.1,
+        crack: 1.0 - fault,
+    }
+}
+
+/// The bare rock in the plates it broke into. Around an arch it is cut to fit.
+fn fieldstone(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let ground = bedrock(s, rock, relief, linear)
+    let mut stone = matte(ground.rgb, 0.8)
+    stone.slope = ground.slope
+    stone.open = 1.0 - 0.45 * ground.crack
+    if !has(s, RING) {
+        return stone
+    }
+    let u = voussoir(s, 0.178, 0.22)
+    stone.rgb = stone.rgb * (0.85 + 0.35 * hash3(u.id).x)
+    laid(s, stone, vec3(0.060, 0.054, 0.046), rim(u, 0.0075, 0.03, s.wide), 0.02, 0.0075)
+}
+
+/// Split granite, fitted by eye into deep joints where moss grows.
+fn mossy(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.7), vec2(0.0))
+    let fine = grain(rock, linear, s, vec2(3.1), vec2(0.2, 0.7))
+    let dents = grain(relief, linear, s, vec2(1.1, 0.9), vec2(0.0))
+    let size = vec2(0.36, 0.235)
+    let gap = 0.0085
+    // Large stones, laid long and short in turn, hold the corners. The others
+    // end where those begin.
+    let v = s.at.y * 3.0
+    let mut quoin = quoins(Unit {
+        id: vec2(0.0, floor(v)),
+        lo: vec2(1.0, fract(v) / 3.0),
+        hi: vec2(1.0, (1.0 - fract(v)) / 3.0),
+    }, s, turned(floor(v), 0.52, 0.31))
+    if has(s, RING) {
+        quoin = voussoir(s, 0.178, 0.22)
+    }
+    let bent = slow.xz - vec2(0.5)
+    let c = cells((s.at + bent * vec2(0.07, 0.05)) / size, 0.82)
+    let mut id = c.id
+    let mut edge = hem(c, size, gap, 0.04, s.wide)
+    let beside = min(quoin.lo.x, quoin.hi.x)
+    if quoin.id.x != 0.0 {
+        id = quoin.id
+        edge = rim(Unit { id: id, lo: quoin.lo + bent * 0.02, hi: quoin.hi - bent * 0.02 }, gap, 0.036, s.wide)
+    } else if beside < edge.edge {
+        edge = rim(Unit { id: id, lo: vec2(max(0.0, beside), 1.0), hi: vec2(1.0) }, gap, 0.036, s.wide)
+    }
+    let h = hash3(id + vec2(3.0, 11.0))
+    let warm = blend(vec3(0.235, 0.245, 0.245), vec3(0.335, 0.295, 0.240), ramp(0.55, 0.9, h.x))
+    let rgb = blend(warm, vec3(0.150, 0.160, 0.170), ramp(0.6, 0.95, h.y)) * (0.8 + 0.45 * h.z)
+    let speck = ramp(0.62, 0.8, fine.y) - ramp(0.4, 0.24, fine.y)
+    let vein = ramp(0.6, 0.72, slow.z + 0.2 * (fine.x - 0.5)) * ramp(0.4, 0.9, h.z)
+    let mut stone = matte(rgb * (0.86 + 0.3 * slow.x + 0.24 * speck * seen(s, 0.008)) + vec3(0.09, 0.086, 0.08) * vein, 0.78 - 0.2 * vein)
+    // Every stone was split its own way.
+    stone.slope = (h.xy - vec2(0.5)) * vec2(0.34, 0.3) * seen(s, 0.25) + bumps(dents) * 0.34 * seen(s, 0.05) + bumps(fine).yx * vec2(0.07)
+    let lichen = ramp(0.66, 0.74, grain(rock, linear, s, vec2(1.9), vec2(0.6, 0.2)).z + 0.16 * (h.y - 0.5)) * 0.6
+    stone.rgb = blend(stone.rgb, blend(vec3(0.42, 0.43, 0.36), vec3(0.40, 0.33, 0.10), ramp(0.6, 0.8, h.x)), lichen * 0.55)
+    let bed = laid(s, stone, mortar(s, vec3(0.345, 0.318, 0.262), rock, linear), edge, 0.021, gap)
+    let tuft = grain(rock, linear, s, vec2(5.3), vec2(0.1, 0.3))
+    let cushion = grain(rock, linear, s, vec2(1.45), vec2(0.8, 0.4))
+    let spread = 0.012 + 0.05 * ramp(0.5, 0.75, cushion.x) + 0.035 * ramp(0.2, 0.9, s.normal.y)
+    let near = ramp(spread, spread * 0.45, edge.edge + 0.012 * (tuft.y - 0.5))
+    let green = blend(vec3(0.022, 0.034, 0.009), vec3(0.120, 0.138, 0.036), sat(tuft.y * 0.9 + 0.5 * (cushion.z - 0.4)))
+    let mut moss = matte(green, 0.97)
+    moss.slope = bumps(tuft).yx * 0.5 + edge.fall * -0.006
+    moss.sheer = 0.12
+    moss.open = 0.94
+    either(bed, moss, near * 0.93)
+}
+
+/// Flat honey stones laid dry in thin courses.
+fn rubble(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.6), vec2(0.0))
+    let fine = grain(rock, linear, s, vec2(2.7), vec2(0.2, 0.7))
+    let dents = grain(relief, linear, s, vec2(1.3, 2.2), vec2(0.0))
+    let mut u = courses(s.at + (slow.xz - vec2(0.5)) * 0.05, vec2(0.44, 0.31), vec2(0.6, 0.5), 0.41)
+    if has(s, RING) {
+        u = voussoir(s, 0.103, 0.22)
+    } else if !level(s) {
+        u = bonded(s, s.at + (slow.xz - vec2(0.5)) * vec2(0.03, 0.018), vec2(0.27, 0.0833), vec2(0.72, 0.42), 0.43, 0.34, 0.19)
+    }
+    let h = hash3(u.id)
+    let honey = blend(vec3(0.520, 0.405, 0.245), vec3(0.385, 0.320, 0.235), ramp(0.35, 0.85, h.x))
+    let rgb = honey * (0.72 + 0.42 * h.y) * (0.84 + 0.18 * slow.x + 0.2 * fine.y)
+    let shell = ramp(0.75, 0.82, fine.z) * ramp(0.62, 0.8, h.z) * seen(s, 0.01)
+    let mut stone = matte(rgb + vec3(0.1, 0.09, 0.075) * shell, 0.86)
+    stone.slope = vec2(0.0, (h.z - 0.5) * 0.3) * seen(s, 0.08) + bumps(dents) * 0.36 * seen(s, 0.03) + bumps(fine).yx * 0.06
+    let r = rim(u, 0.0026 + 0.003 * slow.y, 0.009, s.wide)
+    laid(s, stone, vec3(0.170, 0.130, 0.082), r, 0.01, 0.0042)
+}
+
+/// Granite in courses of a third of a metre, as the first houses had it.
+fn stone_brick(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let ground = bedrock(s, rock, relief, linear)
+    let mut u = bonded(s, s.at, vec2(0.5, 1.0 / 3.0), vec2(0.0), 0.5, 0.5, 0.25)
+    if has(s, RING) {
+        u = voussoir(s, 0.205, 0.22)
+    }
+    let h = hash3(u.id)
+    let mut stone = matte(ground.rgb * (1.02 + 0.36 * h.x), 0.78)
+    stone.slope = ground.slope + (h.yz - vec2(0.5)) * 0.09 * seen(s, 0.3)
+    stone.open = 1.0 - 0.3 * ground.crack
+    laid(s, stone, mortar(s, vec3(0.088, 0.077, 0.064), rock, linear), rim(u, 0.0075, 0.015, s.wide), 0.014, 0.0075)
+}
+
+/// Large sawn blocks. The bands of the old dune run on from one to the next.
+fn sandstone(s: Spot, rock: texture2d<f32>, linear: sampler) -> Skin {
+    let flat = level(s)
+    let place = if flat {
+        s.at
+    } else {
+        s.at * vec2(0.42, 1.0)
+    }
+    let mut t = s
+    t.at = place
+    let wave = grain(rock, linear, t, vec2(0.17), vec2(0.0))
+    let slow = grain(rock, linear, s, vec2(0.55), vec2(0.5, 0.0))
+    let fine = grain(rock, linear, s, vec2(3.9), vec2(0.2, 0.7))
+    let lie = place.y + 0.62 * (wave.x - 0.5) + 0.05 * (slow.x - 0.5) + 0.12 * sin(place.x * 1.9 + 3.0 * wave.z)
+    let broad = fract(lie * 1.35)
+    let thin = 0.5 + 0.5 * sin(lie * 74.0 + 7.0 * slow.z)
+    let mid = 0.5 + 0.5 * sin(lie * 21.0 + 2.3 * wave.z)
+    let rose = vec3(0.380, 0.140, 0.078)
+    let cream = vec3(0.480, 0.290, 0.170)
+    let wine = vec3(0.275, 0.070, 0.048)
+    let mut rgb = blend(rose, cream, ramp(0.25, 0.62, broad) * ramp(1.0, 0.72, broad))
+    rgb = blend(rgb, wine, ramp(0.62, 0.95, mid) * 0.55)
+    rgb = blend(rgb, cream, ramp(0.7, 1.0, thin) * 0.3 * seen(s, 0.05))
+    let mut u = bonded(s, s.at, vec2(0.94, 0.5), vec2(0.36, 0.0), 0.44, 0.72, 0.4)
+    if has(s, RING) {
+        u = voussoir(s, 0.267, 0.22)
+    }
+    let h = hash3(u.id)
+    let mut stone = matte(rgb * (0.84 + 0.16 * h.x + 0.2 * fine.y), 0.84)
+    stone.slope = vec2(0.0, 0.055 * cos(lie * 74.0 + 7.0 * slow.z)) * seen(s, 0.05) + bumps(fine).yx * 0.07 + (h.xy - vec2(0.5)) * 0.05
+    laid(s, stone, rgb * 0.42, rim(u, 0.0026, 0.012, s.wide), 0.012, 0.0026)
+}
+
+/// Fine smooth blocks with joints one can hardly put a knife in.
+fn ashlar(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.41), vec2(0.0))
+    let fine = grain(rock, linear, s, vec2(2.9), vec2(0.2, 0.7))
+    let dents = grain(relief, linear, s, vec2(0.45), vec2(0.0))
+    let mut u = bonded(s, s.at, vec2(0.74, 1.0 / 3.0), vec2(0.3, 0.0), 0.5, 0.62, 0.32)
+    if has(s, RING) {
+        u = voussoir(s, 0.205, 0.22)
+    }
+    let h = hash3(u.id)
+    let pale = blend(vec3(0.520, 0.430, 0.285), vec3(0.440, 0.385, 0.290), h.x)
+    let mut rgb = pale * (0.8 + 0.26 * h.y) * (0.78 + 0.26 * slow.x + 0.18 * fine.y)
+    let pit = ramp(0.77, 0.83, fine.y) * seen(s, 0.008)
+    rgb = rgb * (1.0 - 0.3 * pit)
+    let mut stone = matte(rgb, 0.68)
+    stone.slope = bumps(dents) * 0.075 + bumps(fine).yx * 0.03 + (h.yz - vec2(0.5)) * 0.03 * seen(s, 0.3)
+    laid(s, stone, vec3(0.330, 0.275, 0.190), rim(u, 0.0016, 0.0095, s.wide), 0.006, 0.0016)
+}
+
+// Stones around an arch: `at.x` runs along the ring in metres, `at.y` out
+// from the opening.
+fn voussoir(s: Spot, wide: f32, deep: f32) -> Unit {
+    let i = floor(s.at.x / wide)
+    let k = s.at.x - i * wide
+    Unit { id: vec2(i, 91.0), lo: vec2(k, s.at.y), hi: vec2(wide - k, deep - s.at.y) }
+}
+
+/// The sides of six-sided columns, or their ends as a pavement.
+fn basalt(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.6), vec2(0.0))
+    let fine = grain(rock, linear, s, vec2(4.1), vec2(0.2, 0.7))
+    let dents = grain(relief, linear, s, vec2(1.3), vec2(0.0))
+    let pore = ramp(0.75, 0.82, fine.y) * seen(s, 0.007)
+    if level(s) && !has(s, RING) {
+        let size = vec2(0.29, 0.25)
+        let c = cells(s.at / size, 0.09)
+        let h = hash3(c.id)
+        let r = hem(c, size, 0.0026, 0.008, s.wide)
+        let mut top = matte(vec3(0.093, 0.101, 0.111) * (0.78 + 0.5 * h.x) * (0.85 + 0.3 * slow.x) * (1.0 - 0.5 * pore), 0.36 + 0.2 * slow.z)
+        top.slope = (h.xy - vec2(0.5)) * 0.035 + bumps(dents) * 0.05
+        return laid(s, top, vec3(0.032, 0.034, 0.036), r, 0.006, 0.0026)
+    }
+    let x = s.at.x * 5.0 + 0.12 * (slow.x - 0.5)
+    let i = floor(x)
+    let k = hash3(vec2(i, 5.0))
+    let y = s.at.y * 1.7 + k.x * 3.0
+    let j = floor(y)
+    let h = hash3(vec2(i, j))
+    let u = Unit {
+        id: vec2(i, j),
+        lo: vec2(x - i, y - j) / vec2(5.0, 1.7),
+        hi: vec2(i + 1.0 - x, j + 1.0 - y) / vec2(5.0, 1.7),
+    }
+    let mut face = matte(vec3(0.088, 0.096, 0.107) * (0.75 + 0.55 * h.x) * (0.8 + 0.4 * slow.x + 0.2 * (fine.x - 0.5)) * (1.0 - 0.5 * pore), 0.62)
+    let ochre = ramp(0.62, 0.8, slow.z) * 0.35
+    face.rgb = blend(face.rgb, vec3(0.160, 0.115, 0.070), ochre)
+    // Neighbouring sides of the columns turn away from each other.
+    let turned = if i - 2.0 * floor(i * 0.5) > 0.5 {
+        0.3
+    } else {
+        -0.3
+    }
+    face.slope = vec2(turned * (0.6 + 0.7 * k.y), 0.05 * sin(s.at.y * 41.0 + 4.0 * slow.x) * seen(s, 0.12)) * seen(s, 0.3) + bumps(dents) * 0.2 * seen(s, 0.04)
+    let r = rim(u, 0.0032, 0.016, s.wide)
+    laid(s, face, vec3(0.022, 0.023, 0.025), r, 0.016, 0.0032)
+}
+
+/// Round stones of the river, set upright in sand.
+fn cobbles(s: Spot, rock: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.5), vec2(0.0))
+    let fine = grain(rock, linear, s, vec2(3.7), vec2(0.2, 0.7))
+    let size = vec2(0.135, 0.108)
+    let c = cells((s.at + (slow.xz - vec2(0.5)) * 0.03) / size, 0.72)
+    let h = hash3(c.id)
+    let r = hem(c, size, 0.0055, 0.034, s.wide)
+    let cool = blend(vec3(0.200, 0.212, 0.225), vec3(0.400, 0.375, 0.330), h.x)
+    let rust = blend(cool, vec3(0.300, 0.190, 0.140), ramp(0.8, 0.97, h.y))
+    let band = 0.5 + 0.5 * sin((s.at.x * (h.y - 0.5) + s.at.y * (h.z - 0.3)) * 330.0 + slow.z * 9.0)
+    let quartz = ramp(0.93, 1.0, band) * ramp(0.7, 0.8, h.z) * seen(s, 0.02)
+    let mut stone = matte(rust * (0.62 + 0.55 * h.z) * (0.88 + 0.24 * fine.x) + vec3(0.2) * quartz, 0.46 + 0.2 * fine.y)
+    stone.slope = (h.xy - vec2(0.5)) * 0.16 * seen(s, 0.12) + bumps(fine).yx * 0.03
+    let sand = mortar(s, vec3(0.300, 0.250, 0.175), rock, linear)
+    laid(s, stone, sand, r, 0.036, 0.0055)
+}
+
+/// Twelve courses to the metre. Each shows a long and a short brick in turn,
+/// and bricks turn the corners of the house.
+// ---- Brick ----
+fn flemish(s: Spot) -> Unit {
+    let v = s.at.y * 12.0
+    let row = floor(v)
+    let odd = row - 2.0 * floor(row * 0.5) > 0.5
+    let y = vec2(v - row, row + 1.0 - v) / 12.0
+    let gone = fract(s.at.x)
+    let left = has(s, LEFT)
+    let right = has(s, RIGHT) && (!left || gone > 0.5)
+    // Measure from the corner. The other courses are set off by a quarter
+    // of the pattern, with a narrow brick beside the corner.
+    let from = if right {
+        1.0 - gone
+    } else {
+        gone
+    }
+    let short = if right {
+        !odd
+    } else {
+        odd
+    }
+    let shift = if short {
+        1.0 / 6.0
+    } else {
+        0.0
+    }
+    let x = if left || right {
+        from
+    } else {
+        s.at.x
+    }
+    if (left || right) && short && x < 0.1667 {
+        let mark = if right {
+            s.right
+        } else {
+            s.left
+        }
+        // A short brick, then the narrow one.
+        if x < 0.1111 {
+            return Unit {
+                id: vec2(mark.x + 57.0 * mark.y, row),
+                lo: vec2(x, y.x),
+                hi: vec2(0.1111 - x, y.y),
+            }
+        }
+        return Unit {
+            id: vec2(mark.x + 57.0 * mark.y + 0.5, row),
+            lo: vec2(x - 0.1111, y.x),
+            hi: vec2(0.1667 - x, y.y),
+        }
+    }
+    let w = (x - shift) * 3.0
+    let i = floor(w)
+    let k = (w - i) / 3.0
+    let whole = floor(s.at.x) * 6.0 + i
+    if k < 0.2222 {
+        return Unit { id: vec2(whole, row), lo: vec2(k, y.x), hi: vec2(0.2222 - k, y.y) }
+    }
+    Unit { id: vec2(whole + 0.5, row), lo: vec2(k - 0.2222, y.x), hi: vec2(0.3333 - k, y.y) }
+}
+
+// A floor of bricks laid in herringbone.
+fn herringbone(at: vec2) -> Unit {
+    let p = at * 9.0
+    let c = floor(p)
+    let f = p - c
+    let turn = c.x + c.y - 4.0 * floor((c.x + c.y) * 0.25)
+    // Four cells in a row along each diagonal make two bricks lying and two
+    // standing.
+    let lies = if turn < 1.5 {
+        1.0
+    } else {
+        0.0
+    }
+    let first = if turn - 2.0 * floor(turn * 0.5) < 0.5 {
+        1.0
+    } else {
+        0.0
+    }
+    if lies > 0.5 {
+        let from = f.x + 1.0 - first
+        return Unit {
+            id: vec2(c.x - 1.0 + first, c.y),
+            lo: vec2(from, f.y) / 9.0,
+            hi: vec2(2.0 - from, 1.0 - f.y) / 9.0,
+        }
+    }
+    let from = f.y + first
+    Unit {
+        id: vec2(c.x, c.y - first) + vec2(0.5),
+        lo: vec2(f.x, from) / 9.0,
+        hi: vec2(1.0 - f.x, 2.0 - from) / 9.0,
+    }
+}
+
+/// Bricks made by hand, in lime.
+fn brick(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.9), vec2(0.0))
+    let fine = grain(rock, linear, s, vec2(3.7), vec2(0.2, 0.7))
+    let dents = grain(relief, linear, s, vec2(1.7), vec2(0.0))
+    let mut u = flemish(s)
+    if has(s, RING) {
+        u = voussoir(s, 0.0785, 0.22)
+    } else if level(s) {
+        u = herringbone(s.at)
+    }
+    let bent = (slow.xz - vec2(0.5)) * 0.005
+    u.lo = u.lo + bent
+    u.hi = u.hi - bent
+    let h = hash3(u.id)
+    let red = blend(vec3(0.330, 0.088, 0.050), vec3(0.410, 0.150, 0.088), h.x)
+    let plum = blend(red, vec3(0.225, 0.062, 0.045), ramp(0.55, 0.95, h.y))
+    let short = u.id.x - floor(u.id.x) > 0.25 && !level(s)
+    let burnt = if short {
+        ramp(0.5, 0.75, h.z)
+    } else {
+        ramp(0.95, 1.0, h.z)
+    }
+    let clay = blend(plum, vec3(0.092, 0.060, 0.062), burnt * 0.8)
+    let mut skin = matte(clay * (0.74 + 0.3 * slow.x + 0.24 * fine.y), 0.86 - 0.3 * burnt)
+    let ash = ramp(0.66, 0.8, slow.z + 0.2 * (fine.x - 0.5))
+    skin.rgb = blend(skin.rgb, vec3(0.460, 0.330, 0.250), ash * 0.35)
+    skin.slope = (h.xy - vec2(0.5)) * vec2(0.09, 0.14) * seen(s, 0.07) + bumps(dents) * 0.24 * seen(s, 0.02) + bumps(fine).yx * 0.08
+    let gap = 0.0043
+    laid(s, skin, mortar(s, vec3(0.440, 0.390, 0.310), rock, linear), rim(u, gap, 0.0062, s.wide), 0.007, gap)
+}
+
+/// Unglazed floor tiles, cloudy from the kiln.
+fn quarry(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.8), vec2(0.0))
+    let fine = grain(rock, linear, s, vec2(3.3), vec2(0.2, 0.7))
+    let dents = grain(relief, linear, s, vec2(0.7), vec2(0.0))
+    let u = courses(s.at + (slow.xz - vec2(0.5)) * 0.004, vec2(0.2), vec2(0.0), 0.0)
+    let h = hash3(u.id)
+    let cloud = grain(rock, linear, s, vec2(1.1), h.xy)
+    let mut rgb = blend(vec3(0.290, 0.098, 0.054), vec3(0.440, 0.190, 0.105), sat(h.x * 0.6 + cloud.x * 0.65 - 0.1))
+    rgb = blend(rgb, vec3(0.280, 0.085, 0.050), ramp(0.8, 1.0, h.y) * 0.6)
+    let worn = ramp(0.5, 0.75, slow.x)
+    let mut skin = matte(rgb * (0.82 + 0.16 * fine.x + 0.14 * fine.y), mix(0.62, 0.4, worn))
+    skin.slope = (h.yz - vec2(0.5)) * 0.035 * seen(s, 0.2) + bumps(dents) * 0.07
+    laid(s, skin, mortar(s, vec3(0.330, 0.270, 0.200), rock, linear), rim(u, 0.0035, 0.009, s.wide), 0.005, 0.0035)
+}
+
+/// Small glazed tiles cut by hand. No two lie in one plane, so each throws
+/// back another piece of the sky.
+fn zellige(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.7), vec2(0.0))
+    let fine = grain(rock, linear, s, vec2(3.3), vec2(0.2, 0.7))
+    let dents = grain(relief, linear, s, vec2(0.6), vec2(0.0))
+    let u = courses(s.at, vec2(0.1), vec2(0.0), 0.0)
+    let h = hash3(u.id)
+    let pool = grain(rock, linear, s, vec2(1.9), h.xy)
+    let deep = s.rgb * (0.62 + 0.36 * h.x + 0.3 * (pool.x - 0.4))
+    let warm = deep * blend(vec3(0.94, 1.0, 1.05), vec3(1.04, 0.99, 0.9), h.y)
+    let mut skin = matte(warm, 0.1)
+    skin.slope = (h.yz - vec2(0.5)) * 0.13 * seen(s, 0.1) + bumps(dents) * 0.055
+    // Chips at the edges show the clay.
+    let edge = min(min(u.lo.x, u.hi.x), min(u.lo.y, u.hi.y))
+    let chip = ramp(0.0045, 0.0015, edge - 0.006 * ramp(0.62, 0.8, fine.y)) * ramp(0.4, 0.6, slow.z) * seen(s, 0.02)
+    skin = either(skin, matte(vec3(0.440, 0.290, 0.190), 0.8), chip * 0.8)
+    let r = rim(u, 0.0011, 0.0045, s.wide)
+    laid(s, skin, vec3(0.240, 0.205, 0.160), r, 0.0035, 0.0011)
+}
+
+/// Lime put on with a trowel: soft waves, hair lines and a damp foot.
+// ---- Plaster ----
+fn plaster(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.19), vec2(0.3, 0.1))
+    let mid = grain(rock, linear, s, vec2(0.83), vec2(0.0))
+    let fine = grain(rock, linear, s, vec2(3.9), vec2(0.2, 0.7))
+    let sweep = grain(relief, linear, s, vec2(0.21, 0.33), vec2(0.0))
+    let stroke = grain(relief, linear, s, vec2(0.8, 1.9), (slow.xz - vec2(0.5)) * 0.3)
+    let crack = grain(relief, linear, s, vec2(0.021, 0.024), (mid.xz - vec2(0.5)) * 0.006 + vec2(0.4, 0.2))
+    let hair = ramp(0.012 + s.wide * 1.2, 0.0, crack.z) * ramp(0.52, 0.66, slow.x + 0.2 * (mid.x - 0.5)) * seen(s, 0.012)
+    let mut rgb = s.rgb * (0.62 + 0.13 * vivid(slow.x) + 0.12 * vivid(mid.x) + 0.1 * vivid(fine.y) + 0.14 * (stroke.x - 0.5))
+    let bloom = ramp(0.55, 0.8, mid.z * 0.6 + slow.z * 0.4)
+    rgb = blend(rgb, rgb * vec3(1.05, 1.02, 0.96) + vec3(0.012), bloom)
+    let mut skin = matte(rgb * (1.0 - 0.42 * hair), 0.9)
+    skin.slope = bumps(sweep) * 0.17 + bumps(stroke) * 0.14 + bumps(fine).yx * 0.06
+    skin
+}
+
+/// Oak beams with plaster between them: posts at corners and every two
+/// metres, rails at the foot and head of the wall, braces beside the corners.
+fn half_timber(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let infill = plaster(s, rock, relief, linear)
+    if level(s) {
+        return infill
+    }
+    let half = 0.095
+    let gone = fract(s.at.x)
+    let up = fract(s.at.y)
+    let left = has(s, LEFT)
+    let right = has(s, RIGHT)
+    let odd = floor(s.at.x) - 2.0 * floor(s.at.x * 0.5) > 0.5
+    // How far inside each beam the place is, and the way along it.
+    let mut near = -1.0
+    let mut q = vec2(0.0)
+    let mut id = vec3(0.0)
+    let mut way = vec2(0.0, 1.0)
+    let corner = left || right
+    let from_left = left && (gone < 0.5 || !right)
+    let x = if from_left {
+        gone
+    } else {
+        1.0 - gone
+    }
+    let y = if has(s, FOOT) {
+        up
+    } else {
+        1.0 - up
+    }
+    let bent = (grain(rock, linear, s, vec2(0.11), vec2(0.7)).x - 0.5) * 0.03
+    let post = if corner && x < 0.5 {
+        half * 2.0 - x + bent
+    } else if odd {
+        half - gone + bent
+    } else {
+        half - 1.0 + gone + bent
+    }
+    let brace = if corner && (has(s, FOOT) || has(s, HEAD)) {
+        0.075 - abs(x + y - 0.98) * 0.7071
+    } else {
+        -1.0
+    }
+    let rail = max(if has(s, FOOT) {
+        half * 1.7 - up
+    } else {
+        -1.0
+    }, if has(s, HEAD) {
+        half * 1.7 - 1.0 + up
+    } else {
+        -1.0
+    })
+    if brace > near {
+        near = brace
+        way = if from_left == has(s, FOOT) {
+            vec2(0.7071, -0.7071)
+        } else {
+            vec2(0.7071)
+        }
+        q = vec2(dot(s.at, way), 0.075 - brace)
+        id = hash3(floor(s.at) + vec2(31.0))
+    }
+    if rail > 0.0 || rail > near {
+        near = rail
+        way = vec2(1.0, 0.0)
+        q = vec2(s.at.x, half * 0.85 - rail)
+        id = hash3(vec2(floor(s.at.y + 0.5), 3.0))
+    }
+    if post > 0.0 || post > near {
+        near = post
+        way = vec2(0.0, 1.0)
+        q = vec2(s.at.y, half - post)
+        id = hash3(vec2(floor(s.at.x + 0.5), 9.0))
+    }
+    let mut t = s
+    let side = vec2(-way.y, way.x)
+    t.at = vec2(dot(s.at, way), dot(s.at, side))
+    t.dx = vec2(dot(s.dx, way), dot(s.dx, side))
+    t.dy = vec2(dot(s.dy, way), dot(s.dy, side))
+    let mut beam = sawn(t, q, id, oak(), rock, linear)
+    beam.slope = way * beam.slope.x + side * beam.slope.y
+    let dowel = ramp(0.013, 0.01, vec2(q.y, min(up, 1.0 - up) - 0.07).len()) * seen(s, 0.02)
+    beam.rgb = blend(beam.rgb, vec3(0.150, 0.092, 0.050), dowel * 0.7)
+    // The beams stand a finger's breadth out of the plaster.
+    let share = sat(near / max(0.0008, s.wide) + 0.5)
+    let shade = ramp(-0.026, 0.0, near) * seen(s, 0.05)
+    let mut wall = infill
+    wall.open = wall.open * (1.0 - 0.4 * shade)
+    wall.lit = wall.lit * (1.0 - 0.35 * shade)
+    beam.open = 1.0 - 0.3 * ramp(0.006, 0.0, near)
+    either(wall, beam, share)
+}
+
+/// Earth stamped in layers between boards.
+fn rammed(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.31), vec2(0.0))
+    let mid = grain(rock, linear, s, vec2(1.3), vec2(0.4, 0.2))
+    let fine = grain(rock, linear, s, vec2(4.3), vec2(0.2, 0.7))
+    let stones = grain(relief, linear, s, vec2(0.9), vec2(0.0))
+    let y = s.at.y + 0.035 * (slow.x - 0.5) + 0.012 * (mid.x - 0.5)
+    let u = courses(vec2(0.5, y), vec2(1.0, 0.111), vec2(0.0, 0.5), 0.0)
+    let h = hash3(vec2(u.id.y, 23.0))
+    let ochre = vec3(0.350, 0.205, 0.110)
+    let rose = vec3(0.300, 0.155, 0.090)
+    let grey = vec3(0.300, 0.215, 0.140)
+    let mut rgb = blend(blend(ochre, rose, ramp(0.3, 0.7, h.x)), grey, ramp(0.6, 0.9, h.y))
+    // Each layer is dense at its head and loose at its foot.
+    let loose = ramp(0.055, 0.0, u.lo.y)
+    let pebble = ramp(0.1, 0.22, stones.z) * ramp(0.84 - 0.2 * loose, 0.9 - 0.2 * loose, stones.w) * seen(s, 0.03)
+    rgb = rgb * (0.76 + 0.2 * mid.x + 0.26 * fine.y + 0.1 * h.z - 0.14 * loose)
+    rgb = blend(rgb, vec3(0.270, 0.225, 0.170) * (0.5 + 0.8 * fract(stones.w * 17.0)), pebble * 0.75)
+    let mut skin = matte(rgb, 0.93)
+    let line = ramp(0.004 + s.wide, 0.0, min(u.lo.y, u.hi.y)) * seen(s, 0.04)
+    skin.rgb = skin.rgb * (1.0 - 0.3 * line)
+    skin.slope = bumps(stones) * (0.12 + 0.3 * loose) * seen(s, 0.04) + bumps(fine).yx * 0.1 + vec2(0.0, 0.3 * line)
+    if level(s) {
+        return skin
+    }
+    // The holes of the ties that held the boards.
+    let hole = vec2(fract(s.at.x + 0.5) - 0.5, (fract(s.at.y * 1.2 + 0.4) - 0.5) / 1.2)
+    let deep = ramp(0.0135 + s.wide * 0.5, 0.0115 - s.wide * 0.5, hole.len()) * seen(s, 0.03)
+    skin.rgb = skin.rgb * (1.0 - 0.9 * deep)
+    skin.open = 1.0 - 0.9 * deep
+    skin.lit = 1.0 - deep
+    skin
+}
+
+/// Materials 7 to 19, and rammed earth.
+pub fn masonry(s: Spot, m: i32, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    if m == 7 {
+        return fieldstone(s, rock, relief, linear)
+    }
+    if m == 8 {
+        return mossy(s, rock, relief, linear)
+    }
+    if m == 9 {
+        return rubble(s, rock, relief, linear)
+    }
+    if m == 10 {
+        return stone_brick(s, rock, relief, linear)
+    }
+    if m == 11 {
+        return sandstone(s, rock, linear)
+    }
+    if m == 12 {
+        return ashlar(s, rock, relief, linear)
+    }
+    if m == 13 {
+        return basalt(s, rock, relief, linear)
+    }
+    if m == 14 {
+        return cobbles(s, rock, linear)
+    }
+    if m == 15 {
+        return brick(s, rock, relief, linear)
+    }
+    if m == 16 {
+        return quarry(s, rock, relief, linear)
+    }
+    if m == 17 {
+        return zellige(s, rock, relief, linear)
+    }
+    if m == 18 {
+        return plaster(s, rock, relief, linear)
+    }
+    if m == 19 {
+        return half_timber(s, rock, relief, linear)
+    }
+    rammed(s, rock, relief, linear)
+}

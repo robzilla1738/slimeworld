@@ -1,0 +1,419 @@
+//! Every shape as a mesh. What aiming and walking meet is a list of convex
+//! solids; here a mason, a carpenter and a glazier finish them: eased edges,
+//! log ends, laid roofs, voussoirs, glazing bars. Only what is close gets it
+//! all, and from far a piece is its bare solid again.
+//! 
+//! A piece is drawn in a cell of one metre. Its vertices carry a surface, a
+//! brightness with the colour and the edges added to it, and a place on the
+//! face in metres.
+
+mod stuff
+
+mod timberwork
+
+mod stonework
+
+mod roofing
+
+mod glazing
+
+mod greenery
+
+use sandbox.catalogue.{
+    color,
+    material_of,
+    placeable,
+    shape_of,
+    shaped,
+    sound as voice,
+    ARCH,
+    BLOCK,
+    BRACE,
+    CEDAR_LOG,
+    CHARRED_BOARDS,
+    COBBLES,
+    EARTH,
+    EAVE,
+    FLUORITE,
+    GLACIER_ICE,
+    GLASS,
+    HEDGE,
+    IRON,
+    ITEMS,
+    LEAVES,
+    PACKED_SNOW,
+    PANE,
+    PANEL,
+    PILLAR,
+    PLASTER,
+    POST,
+    RAILING,
+    RAMMED_EARTH,
+    RED_BRICK,
+    ROOF,
+    RUBBLE,
+    SAND,
+    SANDSTONE,
+    SLAB,
+    STAIR,
+    THATCH,
+    TRUNK,
+    TURF,
+    WALL,
+    WEDGE,
+    WOOL,
+}
+
+use sandbox.piece.{far, flipped, item, look as compose, mount, quarter, tone}
+
+use sandbox.shapes.{
+    leave,
+    solid,
+    spread,
+    Part,
+    Solid,
+    BEND,
+    BOX,
+    CREST,
+    EAVES,
+    EAVES_ACROSS,
+    END_LEFT,
+    END_RIGHT,
+    HIP,
+    ROUND,
+    VALLEY,
+    VAULT,
+}
+
+use crate.masonry.glazing.{pane}
+
+use crate.masonry.greenery.{grass, sprays}
+
+use crate.masonry.roofing.{roof}
+
+use crate.masonry.stonework.{arch, garden, pillar}
+
+use crate.masonry.stuff.{
+    hull,
+    lathe,
+    made_of,
+    Paint,
+    Place,
+    CRAFT as SURFACES,
+    GHOST,
+    PLAIN as EVEN,
+    WAYS,
+}
+
+use crate.masonry.timberwork.{brace, fence, post, stack, steps, trunk}
+
+use crate.mesh.{Mesh}
+
+/// Surfaces of the shader `craft` follow this number: first the materials by
+/// their own numbers, then plain colours.
+pub const CRAFT: f32 = SURFACES
+
+const GOLD: Paint = Paint { kind: GHOST, tint: 1.0, rgb: 0.0 }
+
+// How many sides a round thing has.
+fn sides(level: u32) -> usize {
+    match level {
+        1 => 20usize,
+        2 => 10usize,
+        _ => 6usize,
+    }
+}
+
+// Metres that tools and weather take off the edges of a material.
+fn wear(m: i32) -> f32 {
+    if m <= CHARRED_BOARDS {
+        return 0.008
+    }
+    if m <= RUBBLE {
+        return 0.022
+    }
+    match m {
+        PLASTER | RAMMED_EARTH => 0.018,
+        THATCH | TURF | WOOL => 0.045,
+        EARTH | SAND | PACKED_SNOW => 0.035,
+        GLACIER_ICE => 0.024,
+        FLUORITE => 0.016,
+        GLASS | IRON => 0.004,
+        HEDGE | LEAVES => 0.06,
+        _ => 0.011,
+    }
+}
+
+fn below(slope: vec3, drop: f32, way: f32) -> vec4 {
+    // y <= slope.y - drop + slope.x * x + slope.z * z, or the reverse.
+    let n = vec3(-slope.x, 1.0, -slope.z) * way
+    let size = n.len()
+    vec4(n / size, (slope.y - drop) * way / size)
+}
+
+fn planes(s: Part) -> [vec4; 9] {
+    let mut all = [vec4(-1.0, 0.0, 0.0, -s.lo.x), vec4(1.0, 0.0, 0.0, s.hi.x), vec4(0.0, 0.0, -1.0, -s.lo.z), vec4(0.0, 0.0, 1.0, s.hi.z), vec4(0.0, -1.0, 0.0, -s.lo.y), vec4(0.0, 1.0, 0.0, s.hi.y), vec4(0.0), vec4(0.0), vec4(0.0)]
+    if s.form != BOX {
+        all[6] = below(s.rise, 0.0, 1.0)
+        all[7] = below(s.rise, s.depth, -1.0)
+        all[8] = vec4(-s.side.x, 0.0, -s.side.z, s.side.y) / max(0.001, s.side.xz.len())
+    }
+    all
+}
+
+// The bare form of a part, without the faces in `skip`.
+fn part(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, s: Part, skip: u32, level: u32) {
+    if s.form == ROUND {
+        let mid = (s.lo + s.hi) * 0.5
+        lathe(mut v, mut ids, mut m, p, mid.x, mid.z, [vec2((s.hi.x - s.lo.x) * 0.5, s.lo.y), vec2((s.hi.x - s.lo.x) * 0.5, s.hi.y)], sides(level), true)
+        return
+    }
+    if s.form == VAULT {
+        arch(mut v, mut ids, mut m, p, sides(level), false)
+        return
+    }
+    let all = planes(s)
+    let count = if s.form == BOX {
+        6usize
+    } else if s.form == HIP || s.form == VALLEY {
+        9usize
+    } else {
+        8usize
+    }
+    hull(mut v, mut ids, mut m, p, all[0usize..count], skip)
+}
+
+fn body(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Solid, p: Place, level: u32) {
+    for i in 0usize..s.count {
+        // What stands on another part has no underside.
+        let stands = i > 0usize && s.parts[i].form == BOX && s.parts[i].lo.y > 0.001 && s.parts[i].lo.y == s.parts[i - 1usize].hi.y
+        part(mut v, mut ids, mut m, p, s.parts[i], if stands {
+            16u32
+        } else {
+            0u32
+        }, level)
+    }
+}
+
+/// The mesh of anything built. Things without a mesh of their own show the
+/// colour they have on the map, `bright` times. `level` is 1 near the eye and
+/// 3 far away.
+pub fn plain(mut v: [f32], mut ids: [u32], mut m: Mesh, look: u32, joins: u32, at: vec3, hidden: u32, bright: f32, level: u32) {
+    let id = item(look)
+    let material = material_of(id)
+    let s = solid(look, joins)
+    let near = level == 1u32
+    let mut p = Place {
+        at,
+        turn: s.turn,
+        hidden,
+        paint: if material < 0 {
+            Paint { kind: EVEN, tint: bright * 0.5, rgb: color(look).to_f32() }
+        } else {
+            made_of(material, tone(look))
+        },
+        ease: if near {
+            wear(material)
+        } else {
+            0.0
+        },
+        grain: vec3(0.0),
+        edges: 0,
+        joins,
+        flush: if shape_of(id) == BLOCK || shape_of(id) == PANEL {
+            joins & 63u32
+        } else {
+            0u32
+        },
+    }
+    if material < 0 {
+        body(mut v, mut ids, mut m, s, p, level)
+        return
+    }
+    let log = voice(id) == TRUNK
+    let shape = shape_of(id)
+    if material == LEAVES {
+        // One crown, not a pile of cubes.
+        p.hidden |= joins & 63u32
+    }
+    match shape {
+        BLOCK if log => if mount(look) == 0 {
+            trunk(mut v, mut ids, mut m, p, sides(level))
+        } else {
+            stack(mut v, mut ids, mut m, p, (mount(look) - 1).to_usize() * 2usize, 1.0, joins, level)
+        },
+        SLAB if log => {
+            p.turn = p.turn & 4
+            stack(mut v, mut ids, mut m, p, (quarter(look) % 2).to_usize() * 2usize, 0.5, 0u32, level)
+        },
+        STAIR if (material <= CHARRED_BOARDS || material == IRON) && level < 3u32 => steps(mut v, mut ids, mut m, p, s, material == IRON),
+        POST => post(mut v, mut ids, mut m, p, s.parts[0], log, sides(level)),
+        BRACE => brace(mut v, mut ids, mut m, p, planes(s.parts[0]), log, sides(level)),
+        RAILING if level < 3u32 => fence(mut v, mut ids, mut m, p, material, spread(look, joins), level),
+        WALL if level < 3u32 && material != HEDGE => garden(mut v, mut ids, mut m, p, spread(look, joins), joins, material != PACKED_SNOW),
+        PILLAR => pillar(mut v, mut ids, mut m, p, joins, sides(level)),
+        ARCH => arch(mut v, mut ids, mut m, p, sides(level), material <= RED_BRICK && material != COBBLES),
+        ROOF | EAVE if !flipped(look) => {
+            let low = shape == EAVE
+            roof(mut v, mut ids, mut m, p, material, if low && far(look) {
+                0.5
+            } else {
+                0.0
+            }, if low {
+                0.5
+            } else {
+                1.0
+            }, if low {
+                0.25
+            } else {
+                0.3
+            }, joins, level)
+        },
+        PANE => pane(mut v, mut ids, mut m, p, material, spread(look, joins), joins, tone(look) != 0, level),
+        _ => {
+            if shape == STAIR || shape == WEDGE {
+                p.joins = 63u32
+            }
+            body(mut v, mut ids, mut m, s, p, level)
+        },
+    }
+    if !near {
+        return
+    }
+    let seed = ((at.x + 192.0) * 7.0 + (at.y + 64.0) * 1543.0 + (at.z + 192.0) * 389.0).trunc_i32().to_u32()
+    if material == TURF && shape <= SLAB && !(shape == SLAB && !flipped(look) && hidden & 32u32 != 0u32) {
+        grass(mut v, mut ids, mut m, p, if shape == SLAB && !flipped(look) {
+            0.5
+        } else {
+            1.0
+        }, seed)
+    }
+    if material >= HEDGE && shape != ARCH {
+        for i in 0usize..s.count {
+            sprays(mut v, mut ids, mut m, p, s.parts[i].lo, s.parts[i].hi, material, tone(look), seed + i.to_u32() * 7919u32, if material == HEDGE {
+                30u32
+            } else {
+                14u32
+            })
+        }
+    }
+}
+
+/// The edges of a piece about to be set.
+pub fn ghost(mut v: [f32], mut ids: [u32], mut m: Mesh, look: u32, joins: u32, at: vec3) {
+    let s = solid(look, joins)
+    body(mut v, mut ids, mut m, s, Place {
+        at,
+        turn: s.turn,
+        hidden: 0u32,
+        paint: GOLD,
+        ease: 0.0,
+        grain: vec3(0.0),
+        edges: 0,
+        joins,
+        flush: 0u32,
+    }, 1u32)
+}
+
+/// Light passes through these, so a piece behind one stays in sight.
+pub fn clear(look: u32) -> bool {
+    material_of(item(look)) == GLASS
+}
+
+/// The box around a piece, from the lower corner of its cell.
+pub fn frame(s: Solid) -> [vec3; 2] {
+    let mut lo = vec3(9.0)
+    let mut hi = vec3(-9.0)
+    for i in 0usize..s.count {
+        let a = leave(s.turn, s.parts[i].lo, 1.0)
+        let b = leave(s.turn, s.parts[i].hi, 1.0)
+        lo = min(lo, min(a, b))
+        hi = max(hi, max(a, b))
+    }
+    [lo, hi]
+}
+
+fn blank() -> Mesh {
+    Mesh { vertex: 0usize, index: 0usize, offset: vec2(0.0), realm: 0 }
+}
+
+fn all_in(p: vec3, lo: vec3, hi: vec3, e: f32) -> bool {
+    p.x > lo.x - e && p.y > lo.y - e && p.z > lo.z - e && p.x < hi.x + e && p.y < hi.y + e && p.z < hi.z + e
+}
+
+test "every shape is meshed within reach of its cell, at every level and in any company" {
+    let mut v = [0.0; 60000]
+    let mut ids = [0u32; 30000]
+    let mut shown = 0
+    let free = EAVES | EAVES_ACROSS | END_LEFT | END_RIGHT | CREST
+    let company = [0u32, 63u32, free, free | 1u32 << BEND, free | 2u32 << BEND, 3u32 << BEND, 4u32 << BEND, free | 5u32 << BEND]
+    for id in 2..ITEMS.to_i32() {
+        if !placeable(id) {
+            continue
+        }
+        for turn in 0..8 {
+            let look = compose(id, turn, 0, 0)
+            let mut m = blank()
+            ghost(mut v, mut ids, mut m, look, 0u32, vec3(0.0))
+            let around = frame(solid(look, 0u32))
+            for i in 0usize..m.vertex {
+                assert all_in(vec3(v[i * 10usize], v[i * 10usize + 1usize], v[i * 10usize + 2usize]), around[0], around[1], 0.0005)
+            }
+            for j in 0u32..3u32 {
+                m = blank()
+                let joins = company[(turn + j.to_i32()).to_usize() % 8usize]
+                plain(mut v, mut ids, mut m, look, joins, vec3(0.0), 0u32, 1.0, j + 1u32)
+                // Only in the middle of a crown is there nothing to see.
+                assert m.index > 0usize || material_of(id) == LEAVES && joins == 63u32
+                assert m.index % 3usize == 0usize
+                for i in 0usize..m.vertex {
+                    let k = i * 10usize
+                    assert all_in(vec3(v[k], v[k + 1usize], v[k + 2usize]), vec3(0.0), vec3(1.0), 0.5)
+                    let n = vec3(v[k + 3usize], v[k + 4usize], v[k + 5usize])
+                    assert v[k + 6usize] < CRAFT || abs(n.len() - 1.0) < 0.001
+                }
+            }
+            shown += 1
+        }
+    }
+    assert shown > 2000
+}
+
+test "faces look outwards and hidden ones are left out" {
+    let mut v = [0.0; 6000]
+    let mut ids = [0u32; 3000]
+    let stone = compose(shaped(SANDSTONE, BLOCK), 0, 0, 0)
+    for mask in 0u32..64u32 {
+        for level in 1u32..4u32 {
+            let mut m = blank()
+            plain(mut v, mut ids, mut m, stone, 0u32, vec3(4.0), mask, 1.0, level)
+            let mut area = [0.0; 6]
+            for i in 0usize..m.index / 3usize {
+                let a = place_of(v, ids[i * 3usize])
+                let b = place_of(v, ids[i * 3usize + 1usize])
+                let c = place_of(v, ids[i * 3usize + 2usize])
+                let across = cross(b - a, c - a) * 0.5
+                for f in 0usize..6usize {
+                    if abs(dot(across.normalize(), WAYS[f])) > 0.99 {
+                        assert dot((a + b + c) / 3.0 - vec3(4.5), WAYS[f]) > 0.49 || dot((a + b + c) / 3.0 - vec3(4.5), WAYS[f]) < -0.49
+                        if dot(a - vec3(4.5), WAYS[f]) > 0.0 {
+                            area[f] += across.len()
+                        }
+                    }
+                }
+            }
+            for f in 0usize..6usize {
+                if mask >> f.to_u32() & 1u32 != 0u32 {
+                    assert area[f] == 0.0
+                } else {
+                    assert area[f] > 0.94 && area[f] < 1.0001
+                }
+            }
+        }
+    }
+}
+
+fn place_of(v: [f32], i: u32) -> vec3 {
+    let k = i.to_usize() * 10usize
+    vec3(v[k], v[k + 1usize], v[k + 2usize])
+}

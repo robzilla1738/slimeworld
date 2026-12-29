@@ -1,0 +1,355 @@
+//! Every placed piece of a region, found by its cell. The cell is the only
+//! identity of a piece: slots move when another piece is taken away.
+
+/// Pieces a region can hold.
+pub const LIMIT: usize = 65536
+
+/// No cell. The grid ends long before this number.
+pub const NOWHERE: u32 = 0xffffffff
+
+/// Chunks are cubes of sixteen metres: 24 east, 24 south, 48 up.
+pub const CHUNKS: usize = 27648
+
+/// A chained hash over dense arrays. Slots count from one, zero is none.
+pub struct Pieces {
+    pub count: usize,
+    pub heads: [u32; 65536],
+    pub links: [u32; 65536],
+    pub cells: [u32; 65536],
+    pub looks: [u32; 65536],
+    /// Pieces in each chunk.
+    pub tally: [u32; 27648],
+    /// One bit for each chunk whose mesh is out of date.
+    pub stale: [u32; 864],
+    /// One bit for each chunk that a new piece or a dig may light differently.
+    pub unlit: [u32; 864],
+}
+
+@copy
+pub struct Spot {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+pub fn empty() -> Pieces {
+    Pieces {
+        count: 0usize,
+        heads: [0u32; 65536],
+        links: [0u32; 65536],
+        cells: [0u32; 65536],
+        looks: [0u32; 65536],
+        tally: [0u32; 27648],
+        stale: [0u32; 864],
+        unlit: [0u32; 864],
+    }
+}
+
+/// Forget every piece and call every chunk out of date.
+pub fn clear(mut g: Pieces) {
+    g.count = 0usize
+    for i in 0usize..g.heads.len() {
+        g.heads[i] = 0u32
+    }
+    for i in 0usize..g.tally.len() {
+        g.tally[i] = 0u32
+    }
+    for i in 0usize..g.stale.len() {
+        g.stale[i] = 0xffffffffu32
+        g.unlit[i] = 0xffffffffu32
+    }
+}
+
+pub fn valid(x: i32, y: i32, z: i32) -> bool {
+    x >= -192 && x < 192 && z >= -192 && z < 192 && y >= -384 && y < 380
+}
+
+/// The number of a cell, or NOWHERE outside the region.
+pub fn key(x: i32, y: i32, z: i32) -> u32 {
+    if !valid(x, y, z) {
+        return NOWHERE
+    }
+    (x + 192).to_u32() | (z + 192).to_u32() << 9u32 | (y + 384).to_u32() << 18u32
+}
+
+pub fn spot(cell: u32) -> Spot {
+    Spot {
+        x: (cell & 511u32).to_i32() - 192,
+        y: (cell >> 18u32).to_i32() - 384,
+        z: (cell >> 9u32 & 511u32).to_i32() - 192,
+    }
+}
+
+pub fn beside(cell: u32, x: i32, y: i32, z: i32) -> u32 {
+    let s = spot(cell)
+    key(s.x + x, s.y + y, s.z + z)
+}
+
+pub fn corner(cell: u32) -> vec3 {
+    let s = spot(cell)
+    vec3(s.x.to_f32(), s.y.to_f32(), s.z.to_f32())
+}
+
+/// The cell a point lies in.
+pub fn around(p: vec3) -> u32 {
+    key(p.x.floor().trunc_i32(), p.y.floor().trunc_i32(), p.z.floor().trunc_i32())
+}
+
+/// What stands in a cell: item, turn, state and tone in one word.
+pub fn look(item: i32, turn: i32, state: i32, tone: i32) -> u32 {
+    item.to_u32() | turn.to_u32() << 12u32 | state.to_u32() << 17u32 | tone.to_u32() << 25u32
+}
+
+pub fn item(look: u32) -> i32 {
+    (look & 4095u32).to_i32()
+}
+
+pub fn turn(look: u32) -> i32 {
+    (look >> 12u32 & 31u32).to_i32()
+}
+
+pub fn quarter(look: u32) -> i32 {
+    (look >> 12u32 & 3u32).to_i32()
+}
+
+pub fn flipped(look: u32) -> bool {
+    look >> 14u32 & 1u32 != 0u32
+}
+
+/// 0 standing on the floor, 1 on a wall, 2 below a ceiling. For logs and
+/// posts the axis: 0 upright, 1 along X, 2 along Z.
+pub fn mount(look: u32) -> i32 {
+    (look >> 15u32 & 3u32).to_i32()
+}
+
+pub fn state(look: u32) -> i32 {
+    (look >> 17u32 & 255u32).to_i32()
+}
+
+pub const OPEN: u32 = 0x20000
+
+pub const LIT: u32 = 0x40000
+
+/// The upper half of a door, the head of a bed, the high half of a low roof.
+pub const FAR: u32 = 0x80000
+
+pub fn open(look: u32) -> bool {
+    look & OPEN != 0u32
+}
+
+pub fn lit(look: u32) -> bool {
+    look & LIT != 0u32
+}
+
+pub fn far(look: u32) -> bool {
+    look & FAR != 0u32
+}
+
+/// The small choice of a piece, 0 to 31: a plant, a sign, a number of candles.
+pub fn choice(look: u32) -> i32 {
+    (look >> 20u32 & 31u32).to_i32()
+}
+
+pub fn choose(look: u32, choice: i32) -> u32 {
+    look & ~(31u32 << 20u32) | choice.to_u32() << 20u32
+}
+
+pub fn tone(look: u32) -> i32 {
+    (look >> 25u32 & 15u32).to_i32()
+}
+
+pub fn dyed(look: u32, tone: i32) -> u32 {
+    look & ~(15u32 << 25u32) | tone.to_u32() << 25u32
+}
+
+pub fn turned(look: u32, turn: i32) -> u32 {
+    look & ~(31u32 << 12u32) | turn.to_u32() << 12u32
+}
+
+/// One step for each quarter: north, east, south, west.
+pub fn step(quarter: i32) -> Spot {
+    match quarter & 3 {
+        0 => Spot { x: 0, y: 0, z: -1 },
+        1 => Spot { x: 1, y: 0, z: 0 },
+        2 => Spot { x: 0, y: 0, z: 1 },
+        _ => Spot { x: -1, y: 0, z: 0 },
+    }
+}
+
+fn bin(cell: u32) -> usize {
+    (cell.wrapping_mul(0x9e3779b1u32) >> 16u32).to_usize()
+}
+
+pub fn chunk(cell: u32) -> usize {
+    ((cell & 511u32) >> 4u32).to_usize() + (cell >> 13u32 & 31u32).to_usize() * 24usize + (cell >> 22u32).to_usize() * 576usize
+}
+
+/// The lower corner of a chunk.
+pub fn origin(chunk: usize) -> Spot {
+    let n = chunk.to_i32()
+    Spot { x: n % 24 * 16 - 192, y: n / 576 * 16 - 384, z: n / 24 % 24 * 16 - 192 }
+}
+
+pub fn find(g: Pieces, cell: u32) -> usize {
+    let mut slot = g.heads[bin(cell)]
+    while slot != 0u32 {
+        let i = slot.to_usize() - 1usize
+        if g.cells[i] == cell {
+            return slot.to_usize()
+        }
+        slot = g.links[i]
+    }
+    0usize
+}
+
+/// What stands in a cell, or zero.
+pub fn at(g: Pieces, cell: u32) -> u32 {
+    let slot = find(g, cell)
+    if slot == 0usize {
+        0u32
+    } else {
+        g.looks[slot - 1usize]
+    }
+}
+
+/// Set the bits of the chunks that come within `reach` cells of a cell. A
+/// reach must be shorter than a chunk.
+pub fn mark(mut bits: [u32], cell: u32, reach: i32) {
+    let s = spot(cell)
+    for i in 0..27 {
+        let near = key(s.x + (i % 3 - 1) * reach, s.y + (i / 9 - 1) * reach, s.z + (i / 3 % 3 - 1) * reach)
+        if near != NOWHERE {
+            let n = chunk(near)
+            bits[n / 32usize] |= 1u32 << (n % 32usize).to_u32()
+        }
+    }
+}
+
+/// Call the chunk of a cell and every chunk that touches the cell out of date.
+pub fn soil(mut g: Pieces, cell: u32) {
+    mark(mut g.stale, cell, 1)
+    mark(mut g.unlit, cell, 1)
+}
+
+/// Put a piece into a cell, in place of whatever stood there. False when the
+/// region is full.
+pub fn put(mut g: Pieces, cell: u32, look: u32) -> bool {
+    let old = find(g, cell)
+    if old == 0usize {
+        if g.count == LIMIT || cell == NOWHERE {
+            return false
+        }
+        let i = g.count
+        let b = bin(cell)
+        g.cells[i] = cell
+        g.links[i] = g.heads[b]
+        g.count += 1usize
+        g.heads[b] = g.count.to_u32()
+        g.tally[chunk(cell)] += 1u32
+        g.looks[i] = look
+    } else {
+        g.looks[old - 1usize] = look
+    }
+    soil(mut g, cell)
+    true
+}
+
+fn relink(mut g: Pieces, slot: u32, to: u32) {
+    let b = bin(g.cells[slot.to_usize() - 1usize])
+    if g.heads[b] == slot {
+        g.heads[b] = to
+        return
+    }
+    let mut at = g.heads[b].to_usize() - 1usize
+    while g.links[at] != slot {
+        at = g.links[at].to_usize() - 1usize
+    }
+    g.links[at] = to
+}
+
+/// Empty a cell. The last piece moves into the slot that comes free.
+pub fn remove(mut g: Pieces, cell: u32) -> u32 {
+    let slot = find(g, cell)
+    if slot == 0usize {
+        return 0u32
+    }
+    let i = slot - 1usize
+    let look = g.looks[i]
+    let next = g.links[i]
+    relink(mut g, slot.to_u32(), next)
+    let last = g.count - 1usize
+    if i != last {
+        relink(mut g, last.to_u32() + 1u32, slot.to_u32())
+        g.cells[i] = g.cells[last]
+        g.looks[i] = g.looks[last]
+        g.links[i] = g.links[last]
+    }
+    g.count = last
+    g.tally[chunk(cell)] -= 1u32
+    soil(mut g, cell)
+    look
+}
+
+test "a word holds every item, turn, state and tone" {
+    let word = look(2303, 31, 255, 15)
+    assert item(word) == 2303 && turn(word) == 31 && state(word) == 255 && tone(word) == 15
+    assert quarter(word) == 3 && flipped(word) && mount(word) == 3 && open(word) && lit(word) && far(word) && choice(word) == 31
+    let post = choose(dyed(turned(look(500, 0, 1, 0), 9), 7), 18)
+    assert item(post) == 500 && turn(post) == 9 && tone(post) == 7 && choice(post) == 18 && open(post) && !lit(post)
+    for i in 0..4 {
+        assert mount(turned(post, i * 8)) == i
+    }
+    let s = spot(key(-192, 379, 191))
+    assert s.x == -192 && s.y == 379 && s.z == 191
+    assert key(192, 0, 0) == NOWHERE && key(0, 380, 0) == NOWHERE && key(0, 0, -193) == NOWHERE
+    let low = origin(chunk(key(17, -40, -100)))
+    assert low.x == 16 && low.y == -48 && low.z == -112
+}
+
+test "taking pieces away keeps every other one reachable" {
+    let mut g = empty()
+    clear(mut g)
+    for i in 0..60000 {
+        assert put(mut g, key(i % 250 - 125, i / 25000, i / 250 % 100), 3u32 + (i % 1000).to_u32())
+    }
+    for i in 0..30000 {
+        let k = i * 2
+        assert remove(mut g, key(k % 250 - 125, k / 25000, k / 250 % 100)) == 3u32 + (k % 1000).to_u32()
+    }
+    assert g.count == 30000usize
+    let mut sum = 0u32
+    for i in 0usize..g.tally.len() {
+        sum += g.tally[i]
+    }
+    assert sum == 30000u32
+    for i in 0..30000 {
+        let k = i * 2 + 1
+        assert at(g, key(k % 250 - 125, k / 25000, k / 250 % 100)) == 3u32 + (k % 1000).to_u32()
+        assert at(g, key(k % 250 - 126, k / 25000, k / 250 % 100)) == 0u32
+    }
+    assert remove(mut g, key(0, 100, 0)) == 0u32 && at(g, NOWHERE) == 0u32
+}
+
+test "a full region refuses one more piece but takes a change" {
+    let mut g = empty()
+    clear(mut g)
+    for i in 0..LIMIT.to_i32() {
+        assert put(mut g, key(i % 256 - 128, 0, i / 256 - 128), 3u32)
+    }
+    assert !put(mut g, key(0, 1, 0), 3u32) && put(mut g, key(0, 0, 0), 4u32)
+    assert at(g, key(0, 0, 0)) == 4u32 && at(g, key(0, 1, 0)) == 0u32
+}
+
+test "a change calls the touching chunks out of date and no others" {
+    let mut g = empty()
+    assert put(mut g, key(15, 8, 8), 3u32)
+    let here = chunk(key(15, 8, 8))
+    let east = chunk(key(16, 8, 8))
+    assert g.stale[here / 32usize] >> (here % 32usize).to_u32() & 1u32 == 1u32
+    assert g.stale[east / 32usize] >> (east % 32usize).to_u32() & 1u32 == 1u32
+    let mut dirty = 0u32
+    for i in 0usize..CHUNKS {
+        dirty += g.stale[i / 32usize] >> (i % 32usize).to_u32() & 1u32
+    }
+    assert dirty == 2u32
+}

@@ -1,0 +1,164 @@
+//! Pillars, arches and garden walls.
+
+use sandbox.shapes.{ABOVE, BELOW, SPRING}
+
+use crate.masonry.stuff.{facet, hull, lathe, point, polygon, slab, unseen, Place, RING, WAYS}
+
+use crate.mesh.{Mesh, cell}
+
+const X: vec3 = vec3(1.0, 0.0, 0.0)
+
+const Y: vec3 = vec3(0.0, 1.0, 0.0)
+
+/// A round pillar. It widens to a base at its foot and a capital at its head.
+pub fn pillar(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, joins: u32, sides: usize) {
+    let foot = joins & BELOW == 0u32
+    let head = joins & ABOVE == 0u32
+    let mut rows = [vec2(0.3, 0.0); 18]
+    let mut n = 0usize
+    if foot {
+        for r in [vec2(0.345, 0.075), vec2(0.36, 0.088), vec2(0.366, 0.107), vec2(0.36, 0.126), vec2(0.335, 0.139), vec2(0.316, 0.152), vec2(0.311, 0.17), vec2(0.3, 0.2)] {
+            rows[n] = r
+            n += 1usize
+        }
+    } else {
+        n = 1usize
+    }
+    if head {
+        for r in [vec2(0.297, 0.79), vec2(0.312, 0.798), vec2(0.312, 0.818), vec2(0.298, 0.826), vec2(0.301, 0.85), vec2(0.322, 0.886), vec2(0.36, 0.914)] {
+            rows[n] = r
+            n += 1usize
+        }
+    } else {
+        rows[n] = vec2(0.3, 1.0)
+        n += 1usize
+    }
+    lathe(mut v, mut ids, mut m, p, 0.5, 0.5, rows[0usize..n], sides, false)
+    if foot {
+        slab(mut v, mut ids, mut m, p, vec3(0.12, 0.0, 0.12), vec3(0.88, 0.076, 0.88), 0u32)
+    }
+    if head {
+        slab(mut v, mut ids, mut m, p, vec3(0.12, 0.912, 0.12), vec3(0.88, 1.0, 0.88), 0u32)
+    }
+}
+
+/// Half an arch: a block less a quarter round about its near lower edge. The
+/// stones around the opening are set in a ring.
+pub fn arch(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, sides: usize, ringed: bool) {
+    let steps = max(3usize, sides / 2usize)
+    let gap = 1.0 - SPRING
+    polygon(mut v, mut ids, mut m, p, [Y, X + Y, vec3(1.0), vec3(0.0, 1.0, 1.0)], WAYS[5])
+    polygon(mut v, mut ids, mut m, p, [vec3(0.0), X, X + Y, Y], WAYS[2])
+    polygon(mut v, mut ids, mut m, p, [vec3(0.0), X, vec3(1.0, 0.0, gap), vec3(0.0, 0.0, gap)], WAYS[4])
+    polygon(mut v, mut ids, mut m, p, [vec3(0.0, SPRING, 1.0), vec3(1.0, SPRING, 1.0), vec3(1.0), vec3(0.0, 1.0, 1.0)], WAYS[3])
+    let turn = 1.5707963 / steps.to_f32()
+    let deep = if ringed {
+        gap - 0.03
+    } else {
+        0.0
+    }
+    // The ring counts its stones from the crown, so both halves mirror.
+    let long = 1.5707963 * (SPRING + 0.1)
+    let ring = Place { edges: RING, ..p }
+    let first = m.vertex
+    for i in 0usize..steps + 1usize {
+        let t = turn * i.to_f32()
+        let way = vec3(0.0, t.sin(), -t.cos())
+        let q = vec3(0.0, 0.0, 1.0) + way * SPRING
+        for j in 0usize..2usize {
+            point(mut v, mut m, p, q + X * j.to_f32(), -way, vec2(p.at.x + p.at.z + j.to_f32(), (1.0 - t / 1.5707963) * long), 0)
+        }
+        if i > 0usize {
+            cell(mut ids, mut m, first + 2usize * (i - 1usize), 2usize)
+        }
+    }
+    for j in 0usize..2usize {
+        let side = X * j.to_f32()
+        let out = WAYS[j]
+        if unseen(p, side, out) {
+            continue
+        }
+        let base = m.vertex
+        for i in 0usize..steps + 1usize {
+            let t = turn * i.to_f32()
+            let way = vec3(0.0, t.sin(), -t.cos())
+            for k in 0usize..2usize {
+                let up = deep * k.to_f32()
+                point(mut v, mut m, ring, side + vec3(0.0, 0.0, 1.0) + way * (SPRING + up), out, vec2((1.0 - t / 1.5707963) * long, up), RING)
+            }
+            if i > 0usize && deep > 0.0 {
+                cell(mut ids, mut m, base + 2usize * (i - 1usize), 2usize)
+            }
+        }
+        // What is left between the ring and the far upper corner.
+        for i in 1usize..steps + 1usize {
+            let t = turn * i.to_f32()
+            let a = side + vec3(0.0, (t - turn).sin() * (SPRING + deep), 1.0 - (t - turn).cos() * (SPRING + deep))
+            let b = side + vec3(0.0, t.sin() * (SPRING + deep), 1.0 - t.cos() * (SPRING + deep))
+            polygon(mut v, mut ids, mut m, p, [side + Y, a, b], out)
+        }
+        let foot = vec3(0.0, 0.0, 1.0 - SPRING - deep)
+        let top = vec3(0.0, SPRING + deep, 1.0)
+        polygon(mut v, mut ids, mut m, p, [side, foot + side, Y + side], out)
+        polygon(mut v, mut ids, mut m, p, [top + side, vec3(0.0, 1.0, 1.0) + side, Y + side], out)
+    }
+}
+
+/// A low wall with coping stones and a pier where it ends or turns.
+pub fn garden(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, mask: u32, joins: u32, coped: bool) {
+    let topped = joins & ABOVE == 0u32 && coped
+    let high = if topped {
+        0.89
+    } else {
+        1.0
+    }
+    let straight = mask == 3u32 || mask == 12u32
+    let lone = joins & 15u32 != mask
+    for axis in [0usize, 2usize] {
+        let ends = mask >> axis.to_u32() & 3u32
+        if ends == 0u32 {
+            continue
+        }
+        let from = if ends & 1u32 != 0u32 {
+            0.0
+        } else {
+            0.5
+        }
+        let to = if ends & 2u32 != 0u32 {
+            1.0
+        } else {
+            0.5
+        }
+        let along = WAYS[axis + 1usize]
+        let side = vec3(1.0, 0.0, 1.0) - along
+        // The faces where it runs on into the next cell are not there.
+        let mut skip = if topped {
+            32u32
+        } else {
+            0u32
+        }
+        if ends & 1u32 != 0u32 && joins >> axis.to_u32() & 1u32 != 0u32 || !straight && ends & 1u32 == 0u32 {
+            skip |= 1u32 << axis.to_u32()
+        }
+        if ends & 2u32 != 0u32 && joins >> axis.to_u32() + 1u32 & 1u32 != 0u32 || !straight && ends & 2u32 == 0u32 {
+            skip |= 2u32 << axis.to_u32()
+        }
+        slab(mut v, mut ids, mut m, p, along * from + side * 0.3, along * to + side * 0.7 + Y * high, skip)
+        if topped {
+            slab(mut v, mut ids, mut m, p, along * from + side * 0.265 + Y * high, along * to + side * 0.735 + Y * 0.985, skip & ~32u32 | 16u32)
+        }
+    }
+    if coped && (!straight || lone) {
+        let top = if topped {
+            0.93
+        } else {
+            1.0
+        }
+        slab(mut v, mut ids, mut m, p, vec3(0.24, 0.0, 0.24), vec3(0.76, top, 0.76), 0u32)
+        if topped {
+            slab(mut v, mut ids, mut m, p, vec3(0.2, top, 0.2), vec3(0.8, 1.0, 0.8), 0u32)
+        }
+    } else if !straight {
+        slab(mut v, mut ids, mut m, p, vec3(0.3, 0.0, 0.3), vec3(0.7, high, 0.7), 0u32)
+    }
+}

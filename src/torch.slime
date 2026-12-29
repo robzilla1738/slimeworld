@@ -1,0 +1,68 @@
+//! A torch or lantern in the left hand.
+
+use sandbox.{Game, Input, Tree}
+
+use crate.mesh.{Mesh}
+
+use crate.moment.{Moment}
+
+use crate.panels.{Hud}
+
+use crate.sound.{Sound}
+
+pub struct Torch {
+    pub raised: bool,
+}
+
+/// Runs once a frame before the world moves. It may take buttons away from
+/// `input`. Returns a notice, or zero.
+pub fn step(mut s: Torch, mut g: Game, h: [f32], trees: [Tree], mut input: Input, keys: [f32], now: Moment, mut sound: Sound) -> i32 {
+    0
+}
+
+/// What its notices say. Its own numbers are 3800 to 3899.
+pub fn says(id: i32) -> str {
+    ""
+}
+
+/// Drawn over the world, below the hotbar.
+pub fn overlay(mut p: Hud, mut q: [f32], s: Torch, g: Game) {}
+
+/// Added to the meshes that are built anew each frame.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Torch, g: Game, h: [f32], time: f32) {}
+
+/// The light it gives: a place and its strength, zero for none.
+pub fn light(s: Torch, g: Game) -> vec4 {
+    vec4(0.0)
+}
+
+/// Whether the torch is held out in front of the player, in place of the pick.
+pub fn held(s: Torch, g: Game) -> bool {
+    false
+}
+
+/// Its model, asked for in each frame in which it is held.
+pub fn hand(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Torch, g: Game, time: f32) {}
+
+/// Whether it wants a key or the wheel for itself in this frame, by its code.
+/// The game then leaves it alone. Asked only while the world is shown.
+pub fn claims(s: Torch, g: Game, key: i32) -> bool {
+    false
+}
+
+/// The player has come to another region: let go of everything that belongs to
+/// a place.
+pub fn leave(mut s: Torch) {}
+
+/// Sixty-four words of the save. Whatever they hold, `restore` must cope.
+pub fn keep(s: Torch, mut words: [u32]) {
+    words[0] = if s.raised {
+        1u32
+    } else {
+        0u32
+    }
+}
+
+pub fn restore(mut s: Torch, words: [u32]) {
+    s.raised = words[0] == 1u32
+}

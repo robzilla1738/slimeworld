@@ -1,0 +1,151 @@
+//! What crates and chests hold and what stations are at work on. A vault
+//! belongs to the cell of its piece.
+
+pub const LIMIT: usize = 4096
+
+/// The largest count a slot can store.
+pub const STACK: i32 = 999999
+
+@copy
+pub struct Vault {
+    pub cell: u32,
+    /// The work of a station, packed by `station`. Zero is none.
+    pub job: u32,
+    /// Item in the lowest twelve bits, count above.
+    pub slots: [u32; 8],
+}
+
+pub struct Vaults {
+    pub count: usize,
+    pub rows: [Vault; 4096],
+}
+
+const BARE: Vault = Vault { cell: 0u32, job: 0u32, slots: [0u32; 8] }
+
+pub fn empty() -> Vaults {
+    Vaults { count: 0usize, rows: [BARE; 4096] }
+}
+
+pub fn clear(mut g: Vaults) {
+    g.count = 0usize
+}
+
+pub fn packed(item: i32, count: i32) -> u32 {
+    if count <= 0 {
+        0u32
+    } else {
+        item.to_u32() | count.to_u32() << 12u32
+    }
+}
+
+pub fn kind(slot: u32) -> i32 {
+    (slot & 4095u32).to_i32()
+}
+
+pub fn number(slot: u32) -> i32 {
+    (slot >> 12u32).to_i32()
+}
+
+/// The vault of a cell, or minus one.
+pub fn find(g: Vaults, cell: u32) -> i32 {
+    for i in 0usize..g.count {
+        if g.rows[i].cell == cell {
+            return i.to_i32()
+        }
+    }
+    -1
+}
+
+/// Give a cell an empty vault. False when there is no room for another.
+pub fn open(mut g: Vaults, cell: u32) -> bool {
+    if g.count == LIMIT {
+        return false
+    }
+    g.rows[g.count] = Vault { cell, ..BARE }
+    g.count += 1usize
+    true
+}
+
+/// Take the vault of a cell away with everything in it.
+pub fn shut(mut g: Vaults, cell: u32) {
+    let i = find(g, cell)
+    if i >= 0 {
+        g.count -= 1usize
+        g.rows[i.to_usize()] = g.rows[g.count]
+    }
+}
+
+pub fn full(g: Vaults, cell: u32) -> bool {
+    let i = find(g, cell)
+    if i < 0 {
+        return false
+    }
+    let row = g.rows[i.to_usize()]
+    for k in 0usize..row.slots.len() {
+        if row.slots[k] != 0u32 {
+            return true
+        }
+    }
+    false
+}
+
+/// How many of an item a vault holds.
+pub fn holding(g: Vaults, i: i32, item: i32) -> i32 {
+    let row = g.rows[i.to_usize()]
+    let mut n = 0
+    for k in 0usize..row.slots.len() {
+        if kind(row.slots[k]) == item {
+            n += number(row.slots[k])
+        }
+    }
+    n
+}
+
+/// Put up to `count` of an item into the first `kinds` slots, each of at most
+/// `stack`. Returns how many found room.
+pub fn deposit(mut g: Vaults, i: i32, item: i32, count: i32, kinds: usize, stack: i32) -> i32 {
+    let row = i.to_usize()
+    let mut free = kinds
+    for k in 0usize..kinds {
+        let slot = g.rows[row].slots[k]
+        if slot == 0u32 {
+            free = min(free, k)
+        } else if kind(slot) == item {
+            let n = min(count, stack - number(slot))
+            g.rows[row].slots[k] = packed(item, number(slot) + n)
+            return n
+        }
+    }
+    if free == kinds {
+        return 0
+    }
+    let n = min(count, stack)
+    g.rows[row].slots[free] = packed(item, n)
+    n
+}
+
+/// Take up to `count` of an item. Returns how many there were.
+pub fn withdraw(mut g: Vaults, i: i32, item: i32, count: i32) -> i32 {
+    let row = i.to_usize()
+    for k in 0usize..8usize {
+        let slot = g.rows[row].slots[k]
+        if slot != 0u32 && kind(slot) == item {
+            let n = min(count, number(slot))
+            g.rows[row].slots[k] = packed(item, number(slot) - n)
+            return n
+        }
+    }
+    0
+}
+
+test "a vault keeps stacks apart and gives back what it took" {
+    let mut g = empty()
+    assert open(mut g, 7u32) && open(mut g, 9u32) && find(g, 9u32) == 1 && find(g, 8u32) == -1
+    assert deposit(mut g, 1, 17, 90, 8usize, 96) == 90 && deposit(mut g, 1, 17, 20, 8usize, 96) == 6
+    assert deposit(mut g, 1, 4095, 96, 8usize, 96) == 96 && holding(g, 1, 4095) == 96 && full(g, 9u32) && !full(g, 7u32)
+    assert withdraw(mut g, 1, 17, 200) == 96 && holding(g, 1, 17) == 0
+    assert deposit(mut g, 0, 2, STACK, 1usize, STACK) == STACK && deposit(mut g, 0, 3, 1, 1usize, STACK) == 0
+    assert kind(g.rows[0].slots[0]) == 2 && number(g.rows[0].slots[0]) == STACK
+    shut(mut g, 7u32)
+    assert g.count == 1usize && find(g, 9u32) == 0 && holding(g, 0, 4095) == 96
+}

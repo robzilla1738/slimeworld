@@ -1,0 +1,12 @@
+//! What each building material looks like. `pattern` lays courses, joints and
+//! cells, and the others say what lies between them.
+
+pub mod pattern
+
+pub mod wood
+
+pub mod stone
+
+pub mod roof
+
+pub mod ground

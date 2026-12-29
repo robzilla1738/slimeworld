@@ -2,22 +2,24 @@
 
 use sandbox.{
     Game,
-    Block,
     Mill,
-    recipe,
-    available,
-    near,
-    item_name,
-    nearby_crate,
-    stored_item,
-    stored_count,
-    nearby_station,
-    products,
     mill,
-    mill_recipe,
+    nearby_crate,
+    nearby_station,
     output_ready,
+    products,
     seconds,
+    stored_count,
+    stored_item,
 }
+
+use sandbox.catalogue.{name as item_name, placeable, slot, PACK, SHAPED}
+
+use sandbox.piece.{at, item as item_of, spot, Spot}
+
+use sandbox.recipes.{available, making, near, owned, row as recipe}
+
+use sandbox.station.{mill_recipe}
 
 use crate.paint.{item, number, text, rect, line, WHITE, GOLD, INK}
 
@@ -28,7 +30,8 @@ use crate.panels.{
     AMOUNT,
     RECIPE,
     SECTION,
-    SLOT,
+    HOLD,
+    MILL,
     BATCH,
     MUTED,
     hit,
@@ -71,6 +74,7 @@ fn tabs(mut p: Hud, mut q: [f32], x: f32, y: f32, w: f32, h: f32, keys: [f32], c
     if shift != 0 {
         p.section = (p.section + shift) % count.to_i32()
         p.focus = 0
+        p.scroll = 0
         p.duration = 0.0
     }
     line(mut q, x, y + h, x + w, y + h, 1.0, WHITE, 0.15)
@@ -101,14 +105,14 @@ fn tabs(mut p: Hud, mut q: [f32], x: f32, y: f32, w: f32, h: f32, keys: [f32], c
 }
 
 fn ingredient(mut q: [f32], g: Game, id: i32, cost: i32, x: f32, y: f32, wide: bool) {
-    let ink = if g.stock[id.to_usize()] < cost {
+    let ink = if owned(g, id) < cost {
         0xffaa84
     } else {
         MUTED
     }
     if wide {
         item(mut q, id, x + 9.0, y, 19.0)
-        number(mut q, x + 55.0, y, 12.0, 1, ink, g.stock[id.to_usize()], 1usize)
+        number(mut q, x + 55.0, y, 12.0, 1, ink, owned(g, id), 1usize)
         text(mut q, x + 62.0, y, 12.0, 500, 0, MUTED, "/")
         number(mut q, x + 68.0, y, 12.0, -1, WHITE, cost, 1usize)
     } else {
@@ -125,11 +129,12 @@ fn craft_row(mut p: Hud, mut q: [f32], g: Game, id: i32, index: i32, area: vec4)
     let cy = y + h * 0.5
     let wide = w >= 440.0
     let gear = id >= 18
-    let r = recipe(id)
-    let n = available(g, id)
+    let line = making(id)
+    let r = recipe(line)
+    let n = available(g, line)
     let ready = n > 0
     let equipped = gear && g.stock[id.to_usize()] > 0
-    let hot = row(mut p, mut q, RECIPE + id, index, x, y, w, h)
+    let hot = row(mut p, mut q, RECIPE + line, index, x, y, w, h)
     let pad = if wide {
         68.0
     } else if w < 310.0 {
@@ -157,9 +162,9 @@ fn craft_row(mut p: Hud, mut q: [f32], g: Game, id: i32, index: i32, area: vec4)
     } else {
         item_name(id)
     }
-    let amount = r.output > 1
+    let amount = r.count > 1
     if amount {
-        number(mut q, u, title_y, size, -1, GOLD, r.output, 1usize)
+        number(mut q, u, title_y, size, -1, GOLD, r.count, 1usize)
     }
     text(mut q, u + if amount {
         14.0
@@ -177,25 +182,25 @@ fn craft_row(mut p: Hud, mut q: [f32], g: Game, id: i32, index: i32, area: vec4)
     if wide {
         let cost = x + w - 222.0
         if w >= 486.0 && sub {
-            text(mut q, cost - 7.0, cy - if r.b == 0 {
+            text(mut q, cost - 7.0, cy - if r.parts[2] == 0 {
                 0.0
             } else {
                 11.0
-            }, 12.0, 520, 1, MUTED, item_name(r.a))
-            if r.b > 0 {
-                text(mut q, cost - 7.0, cy + 11.0, 12.0, 520, 1, MUTED, item_name(r.b))
+            }, 12.0, 520, 1, MUTED, item_name(r.parts[0]))
+            if r.parts[2] > 0 {
+                text(mut q, cost - 7.0, cy + 11.0, 12.0, 520, 1, MUTED, item_name(r.parts[2]))
             }
         }
-        ingredient(mut q, g, r.a, r.na, cost, cy - if r.b == 0 || !sub {
+        ingredient(mut q, g, r.parts[0], r.parts[1], cost, cy - if r.parts[2] == 0 || !sub {
             0.0
         } else {
             11.0
         }, true)
-        if r.b > 0 {
+        if r.parts[2] > 0 {
             if sub {
-                ingredient(mut q, g, r.b, r.nb, cost, cy + 11.0, true)
+                ingredient(mut q, g, r.parts[2], r.parts[3], cost, cy + 11.0, true)
             } else {
-                ingredient(mut q, g, r.b, r.nb, cost + 79.0, cy, true)
+                ingredient(mut q, g, r.parts[2], r.parts[3], cost + 79.0, cy, true)
             }
         }
     } else if sub {
@@ -205,11 +210,11 @@ fn craft_row(mut p: Hud, mut q: [f32], g: Game, id: i32, index: i32, area: vec4)
         if equipped {
             text(mut q, u, cy + 9.0, 11.5, 520, -1, GOLD, benefit(id))
         } else {
-            ingredient(mut q, g, r.a, r.na, u, cy + 9.0, false)
-            if r.b != 0 {
-                let next = u + 23.0 + 6.25 * item_name(r.a).as_bytes().len().to_f32()
+            ingredient(mut q, g, r.parts[0], r.parts[1], u, cy + 9.0, false)
+            if r.parts[2] != 0 {
+                let next = u + 23.0 + 6.25 * item_name(r.parts[0]).as_bytes().len().to_f32()
                 text(mut q, next, cy + 9.0, 11.0, 600, 0, MUTED, "+")
-                ingredient(mut q, g, r.b, r.nb, next + 11.0, cy + 9.0, false)
+                ingredient(mut q, g, r.parts[2], r.parts[3], next + 11.0, cy + 9.0, false)
             }
         }
     }
@@ -262,7 +267,7 @@ fn craft_row(mut p: Hud, mut q: [f32], g: Game, id: i32, index: i32, area: vec4)
         MUTED
     }, label)
     if bulk {
-        let all = hit(mut p, BATCH + id, right - 42.0, cy - h * 0.5, 49.0, h)
+        let all = hit(mut p, BATCH + line, right - 42.0, cy - h * 0.5, 49.0, h)
         rect(mut q, right - 41.0, cy - button * 0.5, 41.0, button, 8.0, GOLD, if all {
             0.32
         } else {
@@ -272,7 +277,7 @@ fn craft_row(mut p: Hud, mut q: [f32], g: Game, id: i32, index: i32, area: vec4)
     }
 }
 
-fn storage(mut p: Hud, mut q: [f32], g: Game, area: vec4, index: i32) {
+fn storage(mut p: Hud, mut q: [f32], g: Game, area: vec4, index: i32, wheel: f32) {
     let id = stored_item(g, index)
     let n = stored_count(g, index)
     let x = area.x
@@ -308,34 +313,61 @@ fn storage(mut p: Hud, mut q: [f32], g: Game, area: vec4, index: i32) {
     } else {
         "One"
     })
-    inventory(mut p, mut q, g, vec4(x, area.y + h + 6.0, w, area.w - h - 6.0), true)
+    inventory(mut p, mut q, g, vec4(x, area.y + h + 6.0, w, area.w - h - 6.0), true, wheel)
 }
 
-fn inventory(mut p: Hud, mut q: [f32], g: Game, area: vec4, storing: bool) {
+// What the pack can show: the goods of old in their old places, then whatever
+// else the player owns.
+fn shelf(g: Game, last: i32, mut ids: [i32]) -> usize {
+    let mut n = 0usize
+    for id in 2..last + 1 {
+        ids[n] = id
+        n += 1usize
+    }
+    for k in 22usize..PACK {
+        let id = if k < SHAPED.to_usize() {
+            k.to_i32()
+        } else {
+            SHAPED + (k.to_i32() - SHAPED) * 32
+        }
+        if g.stock[k] > 0 && n < ids.len() {
+            ids[n] = id
+            n += 1usize
+        }
+    }
+    n
+}
+
+fn inventory(mut p: Hud, mut q: [f32], g: Game, area: vec4, storing: bool, wheel: f32) {
     let cols = if !storing && area.z >= 440.0 {
         5usize
     } else {
         4usize
     }
     let w = (area.z + 5.0) / cols.to_f32()
-    let count = if storing {
+    let mut ids = [0; 256]
+    let page = if storing {
         16usize
     } else {
         20usize
     }
-    let h = area.w / (count / cols).to_f32()
-    for i in 0usize..count {
-        let id = i.to_i32() + 2
-        let n = g.stock[i + 2usize]
+    let count = shelf(g, page.to_i32() + 1, mut ids)
+    let more = (count.saturating_sub(page) + cols - 1usize) / cols
+    p.scroll = clamp(p.scroll + sign(wheel).trunc_i32(), 0, more.to_i32())
+    let h = area.w / (page / cols).to_f32()
+    let first = p.scroll.to_usize() * cols
+    for i in 0usize..min(page, count - first) {
+        let id = ids[first + i]
+        let n = g.stock[slot(id)]
         let x = area.x + (i % cols).to_f32() * w
         let y = area.y + (i / cols).to_f32() * h
         let active = !storing && id == g.selected
         let action = if storing {
             STORE
         } else {
-            SLOT
+            HOLD
         }
-        let hot = (storing || id < 13) && hit(mut p, action + id, x, y, w - 5.0, h - 5.0)
+        let hot = (storing || placeable(id)) && hit(mut p, action + id, x, y, w - 5.0, h - 5.0)
         rect(mut q, x, y, w - 5.0, h - 5.0, 8.0, if active {
             GOLD
         } else {
@@ -382,8 +414,6 @@ fn inventory(mut p: Hud, mut q: [f32], g: Game, area: vec4, storing: bool) {
         }, n, 1usize)
     }
 }
-
-const MILL: i32 = 400
 
 fn instructions(mut q: [f32], a: vec4, machines: bool) {
     let step = a.w / 3.0
@@ -449,11 +479,11 @@ fn mill_status(g: Game, m: Mill) -> str {
         return "Clear the output crate"
     }
     let r = mill_recipe(m.product)
-    if m.first < r.na || m.second < r.nb {
-        let missing = if m.first < r.na {
-            r.a
+    if m.parts[0] < r.parts[1] || m.parts[1] < r.parts[3] {
+        let missing = if m.parts[0] < r.parts[1] {
+            r.parts[0]
         } else {
-            r.b
+            r.parts[2]
         }
         return match missing {
             2 => "Load logs into a crate",
@@ -583,7 +613,7 @@ fn mill_option(mut p: Hud, mut q: [f32], m: Mill, id: i32, i: i32, a: vec4) {
     } else {
         14.0
     }
-    number(mut q, a.x + pad, name_y, size, -1, ink, r.output, 1usize)
+    number(mut q, a.x + pad, name_y, size, -1, ink, r.count, 1usize)
     text(mut q, a.x + pad + 12.0, name_y, size, 650, -1, ink, item_name(id))
     let right = a.x + a.z - if compact {
         8.0
@@ -602,7 +632,7 @@ fn mill_option(mut p: Hud, mut q: [f32], m: Mill, id: i32, i: i32, a: vec4) {
     } else {
         right - 240.0
     }
-    if r.a == 0 {
+    if r.parts[0] == 0 {
         text(mut q, x, y, if compact {
             10.5
         } else {
@@ -613,21 +643,21 @@ fn mill_option(mut p: Hud, mut q: [f32], m: Mill, id: i32, i: i32, a: vec4) {
             "No input needed"
         })
     } else {
-        cost(mut q, r.a, r.na, !selected || m.first >= r.na, x, y, compact)
-        if r.b > 0 {
+        cost(mut q, r.parts[0], r.parts[1], !selected || m.parts[0] >= r.parts[1], x, y, compact)
+        if r.parts[2] > 0 {
             let offset = if compact {
                 32.0
             } else {
                 103.0
             }
-            cost(mut q, r.b, r.nb, !selected || m.second >= r.nb, x + offset, y, compact)
+            cost(mut q, r.parts[2], r.parts[3], !selected || m.parts[1] >= r.parts[3], x + offset, y, compact)
         }
     }
     number(mut q, right - 8.0, y, 11.5, 1, MUTED, seconds(id), 1usize)
     text(mut q, right, y, 11.5, 550, 1, MUTED, "s")
 }
 
-fn outlet_direction(a: Block, b: Block) -> str {
+fn outlet_direction(a: Spot, b: Spot) -> str {
     let x = b.x - a.x
     let z = b.z - a.z
     if z < 0 {
@@ -666,7 +696,7 @@ fn can_route(m: Mill) -> bool {
     m.outlets > 1 || m.outlets == 1 && m.outlet < 0
 }
 
-fn outlet(mut p: Hud, mut q: [f32], g: Game, station: Block, m: Mill, a: vec4, focus: i32) {
+fn outlet(mut p: Hud, mut q: [f32], g: Game, station: Spot, m: Mill, a: vec4, focus: i32) {
     let compact = a.z < 365.0
     let right = a.x + a.z - 11.0
     let cy = a.y + a.w * 0.5
@@ -690,7 +720,7 @@ fn outlet(mut p: Hud, mut q: [f32], g: Game, station: Block, m: Mill, a: vec4, f
             "Choose an output crate"
         })
     } else {
-        let b = g.blocks[m.outlet.to_usize()]
+        let b = spot(g.vaults.rows[m.outlet.to_usize()].cell)
         let id = stored_item(g, m.outlet)
         text(mut q, x, cy - 8.0, 12.5, 640, -1, WHITE, "Output")
         text(mut q, x + 84.0, cy - 8.0, 12.5, 640, -1, MUTED, outlet_direction(station, b))
@@ -726,9 +756,10 @@ fn machinery(mut p: Hud, mut q: [f32], g: Game, a: vec4, keys: [f32]) {
         instructions(mut q, a, true)
         return
     }
-    let b = g.blocks[station.to_usize()]
+    let cell = g.vaults.rows[station.to_usize()].cell
+    let kind = item_of(at(g.pieces, cell))
     let m = mill(g, station)
-    let choices = products(b.kind)
+    let choices = products(kind)
     let count = if choices[2] == 0 {
         2
     } else if choices[3] == 0 {
@@ -761,7 +792,7 @@ fn machinery(mut p: Hud, mut q: [f32], g: Game, a: vec4, keys: [f32]) {
         count
     }
     let step = (a.w - 2.0 * h - gap) / rows.to_f32()
-    mill_header(mut p, mut q, g, b.kind, m, vec4(a.x, a.y, a.z, h), pause_focus)
+    mill_header(mut p, mut q, g, kind, m, vec4(a.x, a.y, a.z, h), pause_focus)
     for i in 0usize..count.to_usize() {
         let id = choices[i]
         let half = split && (count == 4 || count == 3 && i < 2usize)
@@ -786,7 +817,7 @@ fn machinery(mut p: Hud, mut q: [f32], g: Game, a: vec4, keys: [f32]) {
             p.command = MILL + id
         }
     }
-    outlet(mut p, mut q, g, b, m, vec4(a.x, a.y + a.w - h, a.z, h), output_focus)
+    outlet(mut p, mut q, g, spot(cell), m, vec4(a.x, a.y + a.w - h, a.z, h), output_focus)
 }
 
 pub fn pack(mut p: Hud, mut q: [f32], g: Game, keys: [f32]) {
@@ -824,10 +855,10 @@ pub fn pack(mut p: Hud, mut q: [f32], g: Game, keys: [f32]) {
         if crate_index < 0 {
             instructions(mut q, body, false)
         } else {
-            storage(mut p, mut q, g, body, crate_index)
+            storage(mut p, mut q, g, body, crate_index, keys[11])
         }
     } else if p.section == 3 {
-        inventory(mut p, mut q, g, vec4(area.x, start, area.z, h), false)
+        inventory(mut p, mut q, g, vec4(area.x, start, area.z, h), false, keys[11])
     } else {
         let count = if p.section == 2 {
             4usize
@@ -845,7 +876,7 @@ pub fn pack(mut p: Hud, mut q: [f32], g: Game, keys: [f32]) {
                 7.0
             }))
             if keys[177usize + i] != 0.0 {
-                p.command = RECIPE + id
+                p.command = RECIPE + making(id)
             }
         }
         if keys[16] > 0.0 && p.command > RECIPE && p.command < BATCH {
@@ -866,7 +897,7 @@ pub fn pack(mut p: Hud, mut q: [f32], g: Game, keys: [f32]) {
         let station = nearby_station(g)
         if station < 0 {
             "Place a station, then aim at it"
-        } else if g.blocks[station.to_usize()].kind == 11 {
+        } else if item_of(at(g.pieces, g.vaults.rows[station.to_usize()].cell)) == 11 {
             "Grow crops for other stations"
         } else if area.z < 365.0 {
             "Feed from other crates within 3 m"
@@ -891,9 +922,9 @@ pub fn pack(mut p: Hud, mut q: [f32], g: Game, keys: [f32]) {
         }
     } else if p.section == 1 {
         if p.touch {
-            "Tap the belt arrow for camp supplies"
+            "Swipe the bar for its other row"
         } else {
-            "Press Q to switch between both belts"
+            "Press Q for the other row of the bar"
         }
     } else if area.z >= 440.0 {
         "Each recipe shows your stock / amount needed"

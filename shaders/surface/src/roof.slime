@@ -1,0 +1,249 @@
+//! What keeps the rain out: thatch, shakes, pantiles, slates and copper. On a
+//! roof `at.y` runs up the slope.
+
+use light.{blend, positive, ramp, sat}
+
+use crate.pattern.{
+    bumps,
+    carved,
+    courses,
+    eclipse,
+    either,
+    grain,
+    has,
+    hash,
+    hash3,
+    laid,
+    matte,
+    rim,
+    seen,
+    vivid,
+    DRY,
+    END,
+    HEAD,
+    Skin,
+    Spot,
+    Unit,
+}
+
+/// Lets each course lie on the one below: it leans, and its lower edge stands
+/// `thick` out and throws a shadow.
+fn lapped(s: Spot, k: Skin, u: Unit, long: f32, thick: f32) -> Skin {
+    let near = seen(s, 0.09)
+    let mut skin = k
+    skin.slope.y = skin.slope.y - thick / long
+    skin.lit = skin.lit * mix(0.86, eclipse(s, u.hi.y, thick), near)
+    skin.open = skin.open * mix(0.9, 0.42 + 0.58 * ramp(0.0, thick * 1.8, u.hi.y), near)
+    // The lower edge itself, seen from the front.
+    let butt = ramp(thick * 0.45 + s.wide * 0.5, thick * 0.3 - s.wide * 0.5, u.lo.y) * near
+    skin.slope.y = skin.slope.y - 0.9 * butt
+    skin.rgb = skin.rgb * (1.0 - 0.28 * butt)
+    skin
+}
+
+// Moss and lichen like the shaded side of a roof.
+fn growth(s: Spot, slow: vec4, fine: vec4) -> f32 {
+    let north = ramp(0.35, -0.75, s.normal.z)
+    let dry = if has(s, DRY) {
+        0.0
+    } else {
+        1.0
+    }
+    ramp(0.71 - 0.09 * north, 0.9 - 0.09 * north, slow.x * 0.62 + slow.z * 0.28 + 0.24 * fine.y) * dry
+}
+
+/// Straw combed down the slope, in layers, and cut with a knife at the eaves.
+fn thatch(s: Spot, rock: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.23), vec2(0.0))
+    let mid = grain(rock, linear, s, vec2(1.7, 0.7), vec2(0.4, 0.2))
+    if has(s, END) {
+        // Thousands of cut stalks.
+        let stalk = grain(rock, linear, s, vec2(9.0), vec2(0.0))
+        let tube = vivid(stalk.y)
+        let mut face = matte(blend(vec3(0.075, 0.048, 0.020), vec3(0.440, 0.315, 0.135), tube) * (0.6 + 0.6 * vivid(mid.x)), 0.95)
+        face.slope = (stalk.xy - vec2(0.5)) * 0.5
+        face.open = 0.6 + 0.4 * tube
+        return face
+    }
+    let bent = (slow.xz - vec2(0.5)) * 0.06
+    let straw = carved(rock, linear, s, vec2(3.7, 0.27), bent)
+    let hair = grain(rock, linear, s, vec2(8.3, 0.7), bent + vec2(0.3, 0.8))
+    let stroke = sat(0.62 * vivid(straw.z - 0.1) + 0.5 * vivid(hair.x) - 0.08)
+    // The layers show as soft ragged steps, never in one line.
+    let y = (s.at.y + 0.16 * (slow.x - 0.5) + 0.13 * (mid.x - 0.5) + 0.05 * (hair.x - 0.5)) * 2.7
+    let row = floor(y)
+    let hi = (1.0 - fract(y)) / 2.7
+    let shaded = ramp(0.075, 0.0, hi) * seen(s, 0.2)
+    let worn = vivid(slow.x + 0.24 * (hash(vec2(row, 7.0)) - 0.5))
+    let lit = blend(vec3(0.480, 0.345, 0.155), vec3(0.345, 0.285, 0.190), worn)
+    let deep = blend(vec3(0.165, 0.098, 0.036), vec3(0.130, 0.100, 0.062), worn)
+    let mut k = matte(blend(deep, lit, stroke) * (0.72 + 0.42 * vivid(mid.x)) * (1.0 - 0.5 * shaded), 0.95)
+    let green = growth(s, slow, mid)
+    k.rgb = blend(k.rgb, blend(vec3(0.040, 0.050, 0.014), vec3(0.155, 0.165, 0.050), stroke), green * 0.45)
+    k.slope = vec2(clamp(straw.x * 0.011, -0.8, 0.8) + (hair.y - 0.5) * 0.5, -0.1 - 0.5 * shaded)
+    k.open = (0.66 + 0.34 * stroke) * (1.0 - 0.45 * shaded)
+    k.lit = 1.0 - 0.5 * shaded
+    k
+}
+
+/// Cedar split along its grain, silver after a few winters.
+fn shakes(s: Spot, rock: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.31), vec2(0.0))
+    let mut u = courses(s.at + vec2(0.0, (slow.x - 0.5) * 0.012), vec2(0.128, 0.2), vec2(0.78, 0.05), 0.41)
+    let h = hash3(u.id)
+    // Each one hangs a little lower or higher than the next.
+    let drop = (h.y - 0.5) * 0.022
+    u.lo.y = max(0.0, u.lo.y - 0.011 + drop)
+    let ridge = carved(rock, linear, s, vec2(3.1, 0.37), h.xy)
+    let hair = grain(rock, linear, s, vec2(15.0, 0.8), h.yz)
+    let silver = blend(vec3(0.290, 0.262, 0.235), vec3(0.205, 0.180, 0.155), h.x)
+    let warm = blend(vec3(0.330, 0.155, 0.083), vec3(0.245, 0.115, 0.066), h.z)
+    let weather = if has(s, DRY) {
+        0.1
+    } else {
+        sat(0.5 + 0.55 * slow.x + 0.45 * (h.y - 0.6) - 0.7 * ramp(0.05, 0.0, u.hi.y))
+    }
+    let mut k = matte(blend(warm, silver, weather) * (0.62 + 0.35 * h.x + 0.36 * hair.y) * (0.86 + 0.3 * (ridge.z - 0.3)), 0.82)
+    let green = growth(s, slow, hair)
+    k.rgb = blend(k.rgb, vec3(0.105, 0.125, 0.038) * (0.6 + 0.8 * hair.y), green * 0.65)
+    k.slope = vec2(clamp(ridge.x * 0.0075, -0.7, 0.7) * seen(s, 0.02) + (hair.y - 0.5) * 0.3 + (h.z - 0.5) * 0.14, (h.x - 0.5) * 0.06)
+    let sides = Unit { id: u.id, lo: vec2(u.lo.x, 1.0), hi: vec2(u.hi.x, 1.0) }
+    let gap = 0.0022 + 0.003 * h.z
+    lapped(s, laid(s, k, vec3(0.034, 0.024, 0.018), rim(sides, gap, 0.004, s.wide), 0.014, gap), u, 0.2, 0.017)
+}
+
+/// Clay tiles shaped like a lying S, four to the metre.
+fn pantiles(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.37), vec2(0.0))
+    let mid = grain(rock, linear, s, vec2(1.5), vec2(0.4, 0.2))
+    let fine = grain(rock, linear, s, vec2(4.7), vec2(0.2, 0.7))
+    let dents = grain(relief, linear, s, vec2(0.9), vec2(0.0))
+    let x = s.at.x * 4.0
+    let y = s.at.y * 3.0
+    let i = floor(x)
+    let j = floor(y)
+    let h = hash3(vec2(i, j))
+    let lo = vec2(x - i, y - j) / vec2(4.0, 3.0)
+    let hi = vec2(0.25, 1.0 / 3.0) - lo
+    let fired = blend(blend(vec3(0.430, 0.128, 0.056), vec3(0.500, 0.205, 0.098), h.x), vec3(0.270, 0.080, 0.045), ramp(0.6, 1.0, h.y))
+    let mut k = matte(fired * (0.76 + 0.2 * mid.x + 0.2 * fine.y), 0.74)
+    let spot = ramp(0.64, 0.7, mid.z + 0.2 * (slow.z - 0.5)) * if has(s, DRY) {
+        0.0
+    } else {
+        0.75
+    }
+    k.rgb = blend(k.rgb, blend(vec3(0.330, 0.330, 0.250), vec3(0.420, 0.300, 0.060), ramp(0.55, 0.75, h.z)), spot * ramp(0.35, 0.6, fine.y))
+    let green = growth(s, slow, fine) * ramp(0.6, 0.1, s_profile(lo.x * 4.0))
+    k.rgb = blend(k.rgb, vec3(0.080, 0.095, 0.026), green * 0.7)
+    k.slope = vec2(s_slope(lo.x * 4.0), 0.0) * seen(s, 0.2) + (h.yz - vec2(0.5)) * vec2(0.05, 0.09) + bumps(dents) * 0.07 + bumps(fine).yx * 0.04
+    let deep = 1.0 - s_profile(lo.x * 4.0)
+    k.open = 1.0 - 0.42 * deep * deep * seen(s, 0.15)
+    // Beside each roll the next tile begins.
+    let seam = ramp(0.0035 + s.wide, 0.0, lo.x) * seen(s, 0.04)
+    k.rgb = k.rgb * (1.0 - 0.65 * seam)
+    k.lit = 1.0 - 0.7 * seam
+    lapped(s, k, Unit {
+        id: vec2(i, j),
+        lo: vec2(1.0, lo.y + (h.x - 0.5) * 0.006),
+        hi: vec2(1.0, hi.y),
+    }, 0.333, 0.016)
+}
+
+/// The height across a pantile from 0 to 1, as `masonry` bends it.
+fn s_profile(t: f32) -> f32 {
+    0.5 + 0.5 * cos(6.2831853 * (t - 0.24 + 0.055 * sin(6.2831853 * t)))
+}
+
+fn s_slope(t: f32) -> f32 {
+    let a = 6.2831853 * t
+    let b = a - 1.508 + 0.3456 * sin(a)
+    // The roll stands five centimetres high over a quarter of a metre.
+    -0.5 * sin(b) * (1.0 + 0.3456 * cos(a)) * 6.2831853 * 4.0 * 0.05
+}
+
+/// Split stone, thick and never square.
+fn slates(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.33), vec2(0.0))
+    let mid = grain(rock, linear, s, vec2(1.3), vec2(0.4, 0.2))
+    let fine = grain(rock, linear, s, vec2(4.1), vec2(0.2, 0.7))
+    let dents = grain(relief, linear, s, vec2(0.7), vec2(0.0))
+    let bent = vec2((mid.x - 0.5) * 0.02, (mid.z - 0.5) * 0.045 + (slow.x - 0.5) * 0.03)
+    let mut u = courses(s.at + bent, vec2(0.29, 0.25), vec2(0.7, 0.3), 0.41)
+    let h = hash3(u.id)
+    u.lo.y = max(0.0, u.lo.y - 0.018 + (h.y - 0.5) * 0.034 - 0.02 * ramp(0.05, 0.0, min(u.lo.x, u.hi.x)))
+    let blue = blend(vec3(0.112, 0.124, 0.138), vec3(0.190, 0.187, 0.175), h.x)
+    let rust = blend(blue, vec3(0.210, 0.135, 0.080), ramp(0.7, 1.0, h.y) * 0.6)
+    let mut k = matte(rust * (0.68 + 0.38 * h.z) * (0.8 + 0.3 * mid.x + 0.2 * fine.y), 0.6)
+    let spot = ramp(0.6, 0.68, mid.z + 0.2 * (h.x - 0.5)) * ramp(0.4, 0.62, fine.y)
+    k.rgb = blend(k.rgb, blend(vec3(0.330, 0.345, 0.300), vec3(0.360, 0.270, 0.070), ramp(0.6, 0.8, h.z)), spot * 0.6)
+    k.rgb = blend(k.rgb, vec3(0.070, 0.092, 0.024), growth(s, slow, fine) * 0.7)
+    // Splitting leaves shallow steps along the bed.
+    k.slope = (h.yz - vec2(0.5)) * vec2(0.09, 0.12) + bumps(dents) * 0.17 * seen(s, 0.05) + bumps(fine).yx * 0.05
+    let sides = Unit { id: u.id, lo: vec2(u.lo.x, 1.0), hi: vec2(u.hi.x, 1.0) }
+    lapped(s, laid(s, k, vec3(0.020, 0.021, 0.023), rim(sides, 0.0035, 0.008, s.wide), 0.018, 0.0035), u, 0.25, 0.027)
+}
+
+/// Copper in trays with standing seams every half metre. A wall of it stays
+/// brown with green runs from its seams, a roof turns green all over.
+fn copper(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.27), vec2(0.0))
+    let mid = grain(rock, linear, s, vec2(1.3), vec2(0.4, 0.2))
+    let run = grain(rock, linear, s, vec2(2.3, 0.19), vec2(0.2, 0.7))
+    let wave = grain(relief, linear, s, vec2(0.15, 0.09), vec2(0.0))
+    let x = s.at.x * 2.0
+    let i = floor(x + 0.5)
+    let from = (x - i) * 0.5
+    let tray = floor(x)
+    let h = hash3(vec2(tray, 5.0))
+    let y = s.at.y / 1.4 + h.x
+    let j = floor(y)
+    let sheet = hash3(vec2(tray, j))
+    let fold = (y - j) * 1.4
+    let wet = if has(s, DRY) {
+        0.0
+    } else {
+        1.0
+    }
+    // Water runs down beside the seams and below the folds.
+    let drip = ramp(0.13, 0.0, abs(from)) * 0.22 + ramp(0.55, 0.0, 1.4 - fold) * 0.14
+    let up = ramp(0.12, 0.45, s.normal.y)
+    let runs = ramp(0.5, 0.74, run.x + drip + 0.4 * (slow.x - 0.5))
+    let old = ramp(0.18, 0.5, run.x * 0.5 + slow.x * 0.5 + 0.12 * (sheet.x - 0.3))
+    let green = wet * mix(0.5 * runs, 0.25 + 0.7 * old, up)
+    let brown = blend(vec3(0.215, 0.098, 0.058), vec3(0.330, 0.165, 0.098), sat(vivid(mid.x) * 0.5 + 0.55 * sheet.y))
+    let patina = blend(vec3(0.120, 0.205, 0.165), vec3(0.240, 0.340, 0.280), sat(vivid(mid.x) * 0.5 + 0.6 * vivid(run.x) - 0.05))
+    let mut k = matte(blend(brown, patina, green), mix(0.42, 0.8, green))
+    k.metal = 1.0 - ramp(0.1, 0.6, green)
+    // Thin sheet never lies quite flat.
+    k.slope = bumps(wave) * 0.07 + (sheet.yz - vec2(0.5)) * 0.035
+    // The seam stands up two centimetres and is folded over.
+    let side = ramp(0.011, 0.005, abs(from)) * ramp(0.002, 0.006, abs(from)) * seen(s, 0.02)
+    k.slope.x = k.slope.x - sign(from) * side * 1.3
+    let foot = ramp(0.03, 0.008, abs(from)) * ramp(0.004, 0.009, abs(from)) * seen(s, 0.05)
+    k.open = 1.0 - 0.45 * foot
+    if s.sun.x * sign(from) < 0.0 {
+        let reach = 0.024 * abs(s.sun.x) / max(0.08, s.sun.z)
+        k.lit = 1.0 - ramp(reach + 0.004 + s.wide, reach, abs(from) - 0.007) * ramp(0.004, 0.008, abs(from)) * seen(s, 0.06)
+    }
+    let lip = ramp(0.005 + s.wide, 0.0, fold) * seen(s, 0.02)
+    k.open = k.open * (1.0 - 0.5 * lip)
+    k.rgb = k.rgb * (1.0 - 0.45 * lip)
+    k
+}
+
+/// Materials 20 to 24.
+pub fn covering(s: Spot, m: i32, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    if m == 20 {
+        return thatch(s, rock, linear)
+    }
+    if m == 21 {
+        return shakes(s, rock, linear)
+    }
+    if m == 22 {
+        return pantiles(s, rock, relief, linear)
+    }
+    if m == 23 {
+        return slates(s, rock, relief, linear)
+    }
+    copper(s, rock, relief, linear)
+}

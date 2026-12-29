@@ -1,0 +1,780 @@
+//! The only door for changing pieces, and everything that asks where they
+//! are: what holds them, what a look meets and what a body stands on.
+
+use crate.game.{ground, radius, roof, BODY, EYE, Game, Tree, WIDTH}
+
+use crate.volume.{intersect, opening}
+
+use crate.piece.{
+    around,
+    at,
+    beside,
+    corner,
+    far,
+    item,
+    key,
+    lit,
+    mount,
+    put,
+    quarter,
+    remove,
+    soil as renew,
+    spot,
+    tone,
+    step,
+    FAR,
+    LIMIT,
+    NOWHERE,
+    Spot,
+}
+
+use crate.catalogue.{
+    flags,
+    is,
+    material_of,
+    placeable,
+    plausible,
+    shape_of,
+    ARCH,
+    BLOCK,
+    BRACE,
+    BURNS,
+    CARRIES,
+    CRATE,
+    EAVE,
+    FENCE,
+    FIELD_GATE,
+    FLOOR,
+    HANGS,
+    KEEPS,
+    LONG,
+    MURAL,
+    PANE,
+    PANEL,
+    PAVING,
+    PIER_DECK,
+    PIER_POST,
+    PILLAR,
+    POST,
+    RAILING,
+    ROOF,
+    RUG,
+    SLAB,
+    SMALL,
+    STACKS,
+    STAIR,
+    TALL,
+    WALL,
+    WEDGE,
+}
+
+use crate.shapes.{bulk, column, joins, solid, trace, BEYOND}
+
+use crate.holds.{full, open as furnish, shut}
+
+use crate.lamps.{flame, light}
+
+use crate.belt.{held, joined}
+
+use crate.jetty.{native}
+
+use crate.journal.{record}
+
+use crate.recipes.{pay}
+
+/// The other half of a door, a bed or a loom, or NOWHERE.
+// ---- What holds a piece ----
+pub fn partner(cell: u32, look: u32) -> u32 {
+    let flag = flags(item(look))
+    if flag & TALL != 0u32 {
+        return beside(cell, 0, if far(look) {
+            -1
+        } else {
+            1
+        }, 0)
+    }
+    if flag & LONG != 0u32 {
+        let s = step(if far(look) {
+            quarter(look) + 2
+        } else {
+            quarter(look)
+        })
+        return beside(cell, s.x, 0, s.z)
+    }
+    NOWHERE
+}
+
+// Whether the top of a piece holds a thing.
+fn carries(under: u32, id: i32) -> bool {
+    let kind = item(under)
+    let small = is(id, SMALL)
+    match shape_of(kind) {
+        BLOCK | SLAB | PILLAR | ARCH => true,
+        PAVING => mount(under) == 0,
+        STAIR | WEDGE => under >> 14u32 & 1u32 != 0u32,
+        PANEL | POST | RAILING | WALL | PANE => small,
+        ROOF | EAVE | BRACE => false,
+        _ => kind == CRATE || kind == PIER_POST || kind == PIER_DECK || kind == RUG || small && (kind == FENCE || kind == FIELD_GATE || is(kind, CARRIES)) || kind == id && is(id, STACKS),
+    }
+}
+
+fn base(cell: u32) -> f32 {
+    spot(cell).y.to_f32()
+}
+
+/// The ground below a cell's middle, seen from its top.
+pub fn soil(g: Game, h: [f32], cell: u32) -> vec2 {
+    opening(g.cuts, h, corner(cell) + vec3(0.5, 1.01, 0.5))
+}
+
+const DOWN: vec3 = vec3(0.0, -1.0, 0.0)
+
+// How far a thing on the floor stands above or below the bottom of its cell.
+// It walks down a stack of things to the one that bears it all.
+fn floor(g: Game, h: [f32], cell: u32, look: u32) -> f32 {
+    let mut low = cell
+    let mut thing = look
+    let mut depth = 0
+    loop {
+        let next = beside(low, 0, -1, 0)
+        let under = at(g.pieces, next)
+        if under == 0u32 || !carries(under, item(thing)) {
+            break
+        }
+        low = next
+        thing = under
+        depth += 1
+        if flags(item(thing)) & FLOOR == 0u32 || mount(thing) != 0 {
+            break
+        }
+    }
+    let mut lift = if flags(item(thing)) & FLOOR != 0u32 && mount(thing) == 0 {
+        max(0.0, soil(g, h, low).x - base(low))
+    } else {
+        0.0
+    }
+    for i in 0..depth {
+        let crown = 1.0 - trace(solid(thing, joins(g.pieces, low, thing)), vec3(0.5, 2.0, 0.5), DOWN).distance
+        low = beside(low, 0, 1, 0)
+        thing = if i == depth - 1 {
+            look
+        } else {
+            at(g.pieces, low)
+        }
+        lift = max(max(-1.0, lift + crown), soil(g, h, low).x - base(low))
+    }
+    lift
+}
+
+// How far away the surface is that a thing on a wall or ceiling hangs from,
+// measured beyond the side of its own cell. Above one there is none.
+fn wall(g: Game, h: [f32], cell: u32, way: Spot) -> f32 {
+    let ray = vec3(way.x.to_f32(), way.y.to_f32(), way.z.to_f32())
+    let next = beside(cell, way.x, way.y, way.z)
+    let look = at(g.pieces, next)
+    let middle = vec3(0.5)
+    if look == 0u32 {
+        return intersect(g.cuts, h, corner(cell) + middle, ray, 1.51) - 0.5
+    }
+    if material_of(item(look)) < 0 {
+        return BEYOND
+    }
+    trace(solid(look, joins(g.pieces, next, look)), middle - ray, ray).distance - 0.5
+}
+
+fn behind(look: u32) -> Spot {
+    if mount(look) == 2 {
+        Spot { x: 0, y: 1, z: 0 }
+    } else {
+        step(quarter(look))
+    }
+}
+
+/// Things rest on what carries them. This is how far a piece is moved from
+/// its cell to do so, always less than one metre. Shapes never move.
+pub fn seat(g: Game, h: [f32], cell: u32, look: u32) -> vec3 {
+    let flag = flags(item(look))
+    if flag == 0u32 {
+        return vec3(0.0)
+    }
+    if far(look) {
+        let near = partner(cell, look)
+        let other = at(g.pieces, near)
+        if item(other) == item(look) && !far(other) {
+            return seat(g, h, near, other)
+        }
+    }
+    if mount(look) == 0 {
+        return if flag & FLOOR == 0u32 {
+            vec3(0.0)
+        } else {
+            vec3(0.0, floor(g, h, cell, look), 0.0)
+        }
+    }
+    let way = behind(look)
+    let gap = wall(g, h, cell, way)
+    if gap > 0.999 {
+        return vec3(0.0)
+    }
+    vec3(way.x.to_f32(), way.y.to_f32(), way.z.to_f32()) * gap
+}
+
+/// Whether a thing has what it needs to stand or hang there.
+pub fn stands(g: Game, h: [f32], cell: u32, look: u32) -> bool {
+    let id = item(look)
+    let flag = flags(id)
+    if flag & (FLOOR | MURAL | HANGS) == 0u32 {
+        return true
+    }
+    if mount(look) != 0 {
+        return wall(g, h, cell, behind(look)) <= 0.999
+    }
+    let under = at(g.pieces, beside(cell, 0, -1, 0))
+    under != 0u32 && carries(under, id) || base(cell) <= soil(g, h, cell).x + 0.001
+}
+
+/// The highest point of a piece above its lower corner.
+pub fn stature(look: u32) -> f32 {
+    let s = bulk(look, 0u32)
+    let mut top = 0.0
+    for i in 0usize..s.count {
+        top = max(top, if s.turn & 4 != 0 {
+            1.0 - s.parts[i].lo.y
+        } else {
+            s.parts[i].hi.y
+        })
+    }
+    top
+}
+
+/// Whether a crate, chest or station with something in it stands in a cell.
+pub fn laden(g: Game, cell: u32) -> bool {
+    let look = at(g.pieces, cell)
+    is(item(look), KEEPS) && full(g.vaults, cell)
+}
+
+/// Put a look into a cell, or empty it with zero, and keep vaults, lights and
+/// the journal true to it. False when the region or its vaults are full.
+// ---- Changing ----
+pub fn change(mut g: Game, cell: u32, wanted: u32, note: bool) -> bool {
+    let look = native(g, cell, wanted)
+    let before = at(g.pieces, cell)
+    if before == look {
+        return true
+    }
+    if look != 0u32 && !plausible(look) {
+        return false
+    }
+    let same = item(before) == item(look)
+    let keeps = is(item(look), KEEPS) && !far(look)
+    if keeps && !same && !furnish(mut g.vaults, cell) {
+        return false
+    }
+    if look == 0u32 {
+        remove(mut g.pieces, cell);
+    } else if !put(mut g.pieces, cell, look) {
+        if keeps {
+            shut(mut g.vaults, cell)
+        }
+        return false
+    }
+    if !same && is(item(before), KEEPS) && !far(before) {
+        shut(mut g.vaults, cell)
+    }
+    if (before | look) >> 18u32 & 1u32 != 0u32 {
+        light(mut g.lamps, cell, lit(look) && is(item(look), BURNS) && !far(look))
+    }
+    if note {
+        record(mut g.journal, cell, before, look)
+    }
+    reseat(mut g, cell)
+    g.revision += 1
+    true
+}
+
+// Whatever a cell carries moves with it, however high the stack.
+fn reseat(mut g: Game, cell: u32) {
+    let mut next = beside(cell, 0, 1, 0)
+    loop {
+        let look = at(g.pieces, next)
+        if look == 0u32 || !is(item(look), FLOOR) || mount(look) != 0 {
+            return
+        }
+        renew(mut g.pieces, next)
+        next = beside(next, 0, 1, 0)
+    }
+}
+
+/// Set a new piece down with its other half. Ask `refusal` first.
+pub fn place(mut g: Game, cell: u32, look: u32) -> bool {
+    if !change(mut g, cell, look, true) {
+        return false
+    }
+    let other = partner(cell, look)
+    if other != NOWHERE && !change(mut g, other, look | FAR, true) {
+        change(mut g, cell, 0u32, true)
+        return false
+    }
+    true
+}
+
+// Out of its cell and into the pack, with its other half. Not a step for undo.
+fn fall(mut g: Game, cell: u32, look: u32) {
+    let other = partner(cell, look)
+    change(mut g, cell, 0u32, false)
+    if other != NOWHERE && item(at(g.pieces, other)) == item(look) {
+        change(mut g, other, 0u32, false)
+    }
+    if !g.creative {
+        pay(mut g, look, 0u32)
+    }
+}
+
+/// The ground around a point was dug away. Things that stand or hang on
+/// nothing now go into the pack, full crates stay where they are, and the rest
+/// comes to rest on the new ground.
+pub fn undermine(mut g: Game, h: [f32], p: vec3) {
+    let middle = around(p)
+    if g.pieces.count == 0usize || middle == NOWHERE {
+        return
+    }
+    let mut fallen = true
+    while fallen {
+        fallen = false
+        for i in 0..25 {
+            let mut y = -2
+            loop {
+                let cell = beside(middle, i % 5 - 2, y, i / 5 - 2)
+                let look = at(g.pieces, cell)
+                if y > 2 && look == 0u32 {
+                    break
+                }
+                y += 1
+                if look == 0u32 || far(look) || flags(item(look)) == 0u32 {
+                    continue
+                }
+                if stands(g, h, cell, look) || laden(g, cell) {
+                    renew(mut g.pieces, cell)
+                } else {
+                    fall(mut g, cell, look)
+                    fallen = true
+                }
+            }
+        }
+    }
+}
+
+// The thing on one side of a cell that stands on it or hangs from it.
+fn leaning(g: Game, cell: u32, side: i32) -> u32 {
+    let way = match side {
+        4 => Spot { x: 0, y: 1, z: 0 },
+        5 => Spot { x: 0, y: -1, z: 0 },
+        _ => step(side),
+    }
+    let next = beside(cell, way.x, way.y, way.z)
+    let look = at(g.pieces, next)
+    if look == 0u32 || flags(item(look)) == 0u32 || far(look) {
+        return NOWHERE
+    }
+    let hold = mount(look)
+    let leans = if side == 4 {
+        hold == 0 && is(item(look), FLOOR)
+    } else if side == 5 {
+        hold == 2
+    } else {
+        hold == 1 && quarter(look) == (side + 2) % 4
+    }
+    if leans {
+        next
+    } else {
+        NOWHERE
+    }
+}
+
+/// Set a look over whatever stands in a cell, or nothing for zero. The other
+/// half of the old piece goes with it, and so does what then leans on nothing.
+pub fn swap(mut g: Game, h: [f32], cell: u32, look: u32) -> bool {
+    let old = at(g.pieces, cell)
+    let mut hold = [NOWHERE; 6]
+    for side in 0..6 {
+        hold[side.to_usize()] = leaning(g, cell, side)
+    }
+    if !change(mut g, cell, look, true) {
+        return false
+    }
+    let other = partner(cell, old)
+    let half = at(g.pieces, other)
+    if other != NOWHERE && item(half) == item(old) && far(half) != far(old) && partner(cell, look) != other {
+        change(mut g, other, 0u32, true)
+    }
+    for side in 0usize..6usize {
+        let next = hold[side]
+        let thing = at(g.pieces, next)
+        if thing != 0u32 && !stands(g, h, next, thing) && !laden(g, next) {
+            strip(mut g, h, next)
+            if !g.creative {
+                pay(mut g, thing, 0u32)
+            }
+        }
+    }
+    true
+}
+
+/// Take a piece away, with its other half and what leaned on it. Returns
+/// what stood there.
+pub fn strip(mut g: Game, h: [f32], cell: u32) -> u32 {
+    let look = at(g.pieces, cell)
+    if look != 0u32 {
+        swap(mut g, h, cell, 0u32)
+    }
+    look
+}
+
+/// Open or shut, light or put out: the same piece in another state. Not a
+/// step for undo.
+pub fn alter(mut g: Game, cell: u32, look: u32) {
+    if item(at(g.pieces, cell)) == item(look) {
+        change(mut g, cell, look, false)
+    }
+}
+
+// ---- May it stand here ----
+pub const FINE: i32 = 0
+
+/// Notices for the player, in the numbering of `Game.notice`.
+pub const UNHELD: i32 = 3500
+
+pub const FILLED: i32 = 3516
+
+pub const IN_THE_WAY: i32 = 3502
+
+pub const NO_PLACE: i32 = 4
+
+pub const CROWDED: i32 = 5
+
+pub const OUT: i32 = 1
+
+/// Whether a tree stands in a cell between two heights.
+pub fn trunk(h: [f32], trees: [Tree], cell: u32, low: f32, high: f32) -> bool {
+    let s = spot(cell)
+    let x = s.x.to_f32() + 0.5
+    let z = s.z.to_f32() + 0.5
+    for i in 0usize..trees.len() {
+        let t = trees[i]
+        if t.cut || abs(t.x - x) >= 0.5 + radius(t) || abs(t.z - z) >= 0.5 + radius(t) {
+            continue
+        }
+        let root = ground(h, t.x, t.z)
+        if high > root && low < root + t.height {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether any part of a piece would stand inside the player.
+pub fn meets_body(g: Game, h: [f32], cell: u32, look: u32) -> bool {
+    // A piece moves by less than a metre when it comes to rest.
+    if (corner(cell) + vec3(0.5) - g.eye).len_sq() > 16.0 {
+        return false
+    }
+    let s = bulk(look, joins(g.pieces, cell, look))
+    let foot = corner(cell) + seat(g, h, cell, look)
+    let feet = g.eye.y - EYE
+    for i in 0usize..s.count {
+        let c = column(s, i, g.eye.x - foot.x, g.eye.z - foot.z, WIDTH)
+        if c.z > 0.0 && feet + BODY > foot.y + c.x && feet < foot.y + c.y - 0.001 {
+            return true
+        }
+    }
+    false
+}
+
+// A second slab or one more candle for what stands there already.
+fn completes(own: u32, look: u32) -> bool {
+    joined(own, held(item(own), tone(own), 0, 0)) == look
+}
+
+/// Why a piece may not be set here, or FINE. `trees` may be empty.
+pub fn refusal(g: Game, h: [f32], trees: [Tree], cell: u32, look: u32) -> i32 {
+    let id = item(look)
+    if cell == NOWHERE || !placeable(id) {
+        return NO_PLACE
+    }
+    let own = at(g.pieces, cell)
+    if own != 0u32 && !completes(own, look) {
+        return FILLED
+    }
+    if own == 0u32 && g.pieces.count == LIMIT {
+        return CROWDED
+    }
+    let y = base(cell)
+    let gap = soil(g, h, cell)
+    let foot = y + seat(g, h, cell, look).y
+    let mut top = foot + stature(look)
+    let other = partner(cell, look)
+    if is(id, TALL) {
+        top += stature(look | FAR)
+    }
+    let s = spot(cell)
+    if top > gap.y || top + BODY > roof(g, vec2(s.x.to_f32() + 0.5, s.z.to_f32() + 0.5)) || y + 1.0 <= gap.x + 0.001 {
+        return NO_PLACE
+    }
+    if flame(id) && foot < 0.0 && ground(h, s.x.to_f32() + 0.5, s.z.to_f32() + 0.5) < 0.0 {
+        return NO_PLACE
+    }
+    if other != NOWHERE && at(g.pieces, other) != 0u32 || (is(id, TALL) || is(id, LONG)) && other == NOWHERE {
+        return FILLED
+    }
+    // Things raised by the ground reach into the next cell.
+    for i in 0..2 {
+        let near = beside(cell, 0, i * 2 - 1, 0)
+        let beyond = at(g.pieces, near)
+        if beyond == 0u32 || near == other {
+            continue
+        }
+        let low = base(near) + seat(g, h, near, beyond).y
+        if low < top - 0.001 && low + stature(beyond) > foot + 0.001 {
+            return FILLED
+        }
+    }
+    if meets_body(g, h, cell, look) || other != NOWHERE && meets_body(g, h, other, look | FAR) {
+        return IN_THE_WAY
+    }
+    if !stands(g, h, cell, look) {
+        return UNHELD
+    }
+    if is(id, LONG) {
+        let far_foot = soil(g, h, other)
+        if base(other) + 1.0 <= far_foot.x + 0.001 || !stands(g, h, other, look & ~FAR) {
+            return UNHELD
+        }
+    }
+    if trunk(h, trees, cell, foot, top) || is(id, LONG) && trunk(h, trees, other, foot, top) {
+        return FILLED
+    }
+    FINE
+}
+
+/// What a ray meets first among the pieces.
+// ---- Looking ----
+@copy
+pub struct Sight {
+    pub distance: f32,
+    pub normal: vec3,
+    pub cell: u32,
+    pub look: u32,
+    /// The lower corner of the piece as it stands.
+    pub foot: vec3,
+}
+
+fn inspect(g: Game, h: [f32], cell: u32, eye: vec3, ray: vec3, mut best: Sight) {
+    let look = at(g.pieces, cell)
+    if look == 0u32 {
+        return
+    }
+    let foot = corner(cell) + seat(g, h, cell, look)
+    let hit = trace(solid(look, joins(g.pieces, cell, look)), eye - foot, ray)
+    if hit.distance >= 0.0 && hit.distance < best.distance {
+        best = Sight { distance: hit.distance, normal: hit.normal, cell, look, foot }
+    }
+}
+
+// Cells a thing may lean out of into this one.
+fn intrudes(look: u32, side: i32) -> bool {
+    let flag = flags(item(look))
+    if flag == 0u32 {
+        return false
+    }
+    match side {
+        4 => mount(look) == 0,
+        5 => mount(look) != 1,
+        _ => mount(look) == 1,
+    }
+}
+
+/// The nearest piece along a ray, by its true form.
+pub fn sight(g: Game, h: [f32], eye: vec3, ray: vec3, range: f32) -> Sight {
+    let mut best = Sight {
+        distance: range,
+        normal: vec3(0.0),
+        cell: NOWHERE,
+        look: 0u32,
+        foot: vec3(0.0),
+    }
+    let mut x = eye.x.floor().trunc_i32()
+    let mut y = eye.y.floor().trunc_i32()
+    let mut z = eye.z.floor().trunc_i32()
+    let stride = vec3(1.0 / abs(ray.x), 1.0 / abs(ray.y), 1.0 / abs(ray.z))
+    let mut next = vec3(ahead(eye.x, ray.x), ahead(eye.y, ray.y), ahead(eye.z, ray.z))
+    let mut entry = 0.0
+    // A thing that leans out of its cell can be met up to a metre before it.
+    while entry <= best.distance {
+        inspect(g, h, key(x, y, z), eye, ray, mut best)
+        for side in 0..6 {
+            let way = match side {
+                4 => Spot { x: 0, y: 1, z: 0 },
+                5 => Spot { x: 0, y: -1, z: 0 },
+                _ => step(side),
+            }
+            let near = key(x + way.x, y + way.y, z + way.z)
+            let look = at(g.pieces, near)
+            if look != 0u32 && intrudes(look, side) {
+                inspect(g, h, near, eye, ray, mut best)
+            }
+        }
+        entry = min(next.x, min(next.y, next.z))
+        if entry == next.x {
+            x += if ray.x > 0.0 {
+                1
+            } else {
+                -1
+            }
+            next.x += stride.x
+        } else if entry == next.y {
+            y += if ray.y > 0.0 {
+                1
+            } else {
+                -1
+            }
+            next.y += stride.y
+        } else {
+            z += if ray.z > 0.0 {
+                1
+            } else {
+                -1
+            }
+            next.z += stride.z
+        }
+    }
+    best
+}
+
+// How far along the ray the next cell border of one axis lies.
+fn ahead(p: f32, d: f32) -> f32 {
+    if d > 0.0 {
+        (p.floor() + 1.0 - p) / d
+    } else if d < 0.0 {
+        (p.floor() - p) / d
+    } else {
+        BEYOND
+    }
+}
+
+/// The step a body takes up onto a piece without a jump.
+// ---- Standing ----
+fn ease_up(look: u32) -> f32 {
+    match shape_of(item(look)) {
+        SLAB | PAVING | STAIR | WEDGE | ROOF | EAVE => 0.55,
+        _ => 0.44,
+    }
+}
+
+@copy
+pub struct Room {
+    /// The highest surface the body can stand on.
+    pub floor: f32,
+    /// The lowest edge of everything it cannot climb.
+    pub ceiling: f32,
+    /// The lowest edge above its head.
+    pub lid: f32,
+    /// What it stands on.
+    pub look: u32,
+}
+
+/// The pieces around an upright body whose feet are at `feet`. On its feet a
+/// body steps up a little, in the air by `reach` alone.
+pub fn room(g: Game, h: [f32], x: f32, z: f32, feet: f32, walking: bool, reach: f32) -> Room {
+    let mut r = Room { floor: -1000.0, ceiling: 1000.0, lid: 1000.0, look: 0u32 }
+    if g.pieces.count == 0usize {
+        return r
+    }
+    let x0 = (x - WIDTH).floor().trunc_i32()
+    let x1 = (x + WIDTH).floor().trunc_i32()
+    let z0 = (z - WIDTH).floor().trunc_i32()
+    let z1 = (z + WIDTH).floor().trunc_i32()
+    let y0 = feet.floor().trunc_i32() - 3
+    let y1 = (feet + BODY + 0.6).floor().trunc_i32() + 1
+    for u in x0 - 1..x1 + 2 {
+        for v in z0 - 1..z1 + 2 {
+            let edge = u < x0 || u > x1 || v < z0 || v > z1
+            // Of two level pieces the one under the middle of the body counts.
+            let own = u == x.floor().trunc_i32() && v == z.floor().trunc_i32()
+            for y in y0..y1 + 1 {
+                let cell = key(u, y, v)
+                let look = at(g.pieces, cell)
+                // Only things on walls lean sideways out of their cells.
+                if look == 0u32 || edge && (mount(look) != 1 || flags(item(look)) == 0u32) {
+                    continue
+                }
+                let foot = corner(cell) + seat(g, h, cell, look)
+                let form = bulk(look, joins(g.pieces, cell, look))
+                let climb = if walking {
+                    ease_up(look)
+                } else {
+                    reach
+                }
+                for i in 0usize..form.count {
+                    let c = column(form, i, x - foot.x, z - foot.z, WIDTH)
+                    if c.z == 0.0 {
+                        continue
+                    }
+                    let top = foot.y + c.y
+                    if top <= feet + climb {
+                        if top > r.floor || own && top == r.floor {
+                            r.floor = top
+                            r.look = look
+                        }
+                    } else {
+                        let low = foot.y + c.x
+                        r.ceiling = min(r.ceiling, low)
+                        if low >= feet + BODY - 0.001 {
+                            r.lid = min(r.lid, low)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    r
+}
+
+/// The top of whatever stands highest where a body would stand, or a very low
+/// number for open ground.
+pub fn summit(g: Game, h: [f32], x: f32, z: f32) -> f32 {
+    let mut top = -1000.0
+    if g.pieces.count == 0usize {
+        return top
+    }
+    for u in (x - WIDTH).floor().trunc_i32()..(x + WIDTH).floor().trunc_i32() + 1 {
+        for v in (z - WIDTH).floor().trunc_i32()..(z + WIDTH).floor().trunc_i32() + 1 {
+            for y in -384..380 {
+                let cell = key(u, y, v)
+                let look = at(g.pieces, cell)
+                if look == 0u32 {
+                    continue
+                }
+                let foot = corner(cell) + seat(g, h, cell, look)
+                let form = bulk(look, joins(g.pieces, cell, look))
+                for i in 0usize..form.count {
+                    let c = column(form, i, x - foot.x, z - foot.z, WIDTH)
+                    if c.z > 0.0 {
+                        top = max(top, foot.y + c.y)
+                    }
+                }
+            }
+        }
+    }
+    top
+}
+
+/// The top of whatever stands highest at a place, or a very low number.
+pub fn crown(g: Game, h: [f32], x: f32, z: f32, from: f32, down: f32) -> f32 {
+    let eye = vec3(x, from, z)
+    let hit = sight(g, h, eye, DOWN, down)
+    if hit.look == 0u32 {
+        -1000.0
+    } else {
+        from - hit.distance
+    }
+}

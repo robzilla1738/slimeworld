@@ -1,0 +1,808 @@
+//! Red deer. Deep chest, tucked belly, a neck that thickens into the mane
+//! and legs that are only bone and tendon below the knee and hock. All of it
+//! is modelled on the stag and carried over to hinds and calves at the end.
+
+use anatomy.{
+    Plan,
+    STAG,
+    HIND,
+    CALF,
+    PELVIS,
+    LOIN,
+    CHEST,
+    NECK,
+    NAPE,
+    POLL,
+    HEAD,
+    JAW,
+    EAR_L,
+    TAIL,
+    LIMBS,
+    GIRDLE,
+    UPPER,
+    LOWER,
+    CANNON,
+    FOOT,
+    EYE_L,
+    LID_L,
+    BELLY,
+    THROAT,
+}
+
+use anatomy.deer.{Build, build as proportions, skull, profile, carry, trace, thickness}
+
+use crate.{Model, Paint, STRIDE, COAT, SKIN, HORN, MOUTH, IVORY}
+
+use crate.flesh.{Flesh, Lobe, lobe, add, pair, focus, reach}
+
+use crate.growth.{sweep, eyeball, lid, rigid}
+
+use crate.loft.{loft, Dress}
+
+use crate.antler.{antlers}
+
+use crate.mottle.{mottle}
+
+const FORE: usize = 19
+
+const REAR: usize = 29
+
+// Parts the coat must tell apart.
+const HIDE: i32 = 0
+
+const SKULL: i32 = 1
+
+const MANDIBLE: i32 = 2
+
+const NECKLINE: i32 = 3
+
+const LEG: i32 = 4
+
+const TAILS: i32 = 5
+
+const TONGUE: i32 = 6
+
+const EYE: vec3 = vec3(0.158, 0.02, 0.06)
+
+/// Where the eye sits in the skull: a larger one lies deeper.
+fn orbit(eye: f32, side: f32) -> vec3 {
+    skull(EYE.x, EYE.y, (EYE.z - 0.018 * (eye - 1.0)) * side)
+}
+
+/// How far the mouth hangs open while it is sculpted.
+const GAPE: f32 = 0.15
+
+const HINGE: vec2 = vec2(0.095, -0.02)
+
+fn ramp(a: f32, b: f32, x: f32) -> f32 {
+    let t = clamp((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn blend(a: vec3, b: vec3, t: f32) -> vec3 {
+    a + (b - a) * t
+}
+
+/// Turn a point of the head, given as `s` and `h`, about the hinge of the jaw.
+fn swing(q: vec2, angle: f32) -> vec2 {
+    let v = q - HINGE
+    HINGE + vec2(v.x * angle.cos() - v.y * angle.sin(), v.x * angle.sin() + v.y * angle.cos())
+}
+
+fn jaw(s: f32, h: f32, z: f32) -> vec3 {
+    let q = swing(vec2(s, h), -GAPE)
+    skull(q.x, q.y, z)
+}
+
+/// A lobe flattened across the body.
+fn slab(a: vec3, b: vec3, ra: f32, rb: f32, bone_a: usize, bone_b: usize, squash: f32, blend: f32, tag: i32) -> Lobe {
+    Lobe { squash, blend, tag, ..lobe(a, b, ra, rb, bone_a, bone_b) }
+}
+
+fn trunk(mut f: Flesh) {
+    // Ribs, loin and quarters.
+    add(mut f, slab(vec3(0.27, 0.945, 0.0), vec3(-0.06, 0.935, 0.0), 0.218, 0.226, CHEST, LOIN, 0.8, 0.08, HIDE))
+    add(mut f, slab(vec3(-0.08, 0.94, 0.0), vec3(-0.34, 0.99, 0.0), 0.218, 0.162, LOIN, PELVIS, 0.84, 0.08, HIDE))
+    add(mut f, slab(vec3(-0.36, 1.005, 0.0), vec3(-0.58, 0.985, 0.0), 0.148, 0.108, PELVIS, PELVIS, 0.9, 0.07, HIDE))
+    // The line of the back: withers, loin and croup.
+    add(mut f, slab(vec3(0.33, 1.14, 0.0), vec3(0.12, 1.135, 0.0), 0.052, 0.042, CHEST, CHEST, 0.55, 0.07, HIDE))
+    add(mut f, slab(vec3(0.12, 1.115, 0.0), vec3(-0.32, 1.115, 0.0), 0.044, 0.044, CHEST, PELVIS, 0.8, 0.06, HIDE))
+    add(mut f, slab(vec3(-0.34, 1.1, 0.0), vec3(-0.61, 1.045, 0.0), 0.046, 0.034, PELVIS, PELVIS, 0.9, 0.06, HIDE))
+    pair(mut f, slab(vec3(0.1, 1.085, 0.048), vec3(-0.42, 1.075, 0.05), 0.05, 0.046, CHEST, PELVIS, 1.0, 0.06, HIDE))
+    // Breastbone, the pectorals that hang beside it, and the belly behind.
+    add(mut f, slab(vec3(0.45, 0.85, 0.0), vec3(0.12, 0.775, 0.0), 0.082, 0.085, CHEST, CHEST, 0.8, 0.07, HIDE))
+    pair(mut f, slab(vec3(0.42, 0.86, 0.085), vec3(0.28, 0.745, 0.095), 0.062, 0.046, CHEST, CHEST, 0.8, 0.05, HIDE))
+    add(mut f, slab(vec3(0.08, 0.785, 0.0), vec3(-0.28, 0.865, 0.0), 0.1, 0.075, BELLY, BELLY, 1.1, 0.12, HIDE))
+}
+
+fn forelimb(mut f: Flesh) {
+    // Blade, with its spine and the muscle in front of it.
+    pair(mut f, Lobe {
+        axis: vec3(0.1, 0.35, 1.0),
+        ..slab(vec3(0.25, 1.07, 0.09), vec3(0.42, 0.92, 0.128), 0.085, 0.075, FORE + GIRDLE, FORE + GIRDLE, 0.36, 0.07, HIDE),
+    })
+    pair(mut f, slab(vec3(0.35, 1.05, 0.1), vec3(0.47, 0.91, 0.124), 0.03, 0.042, FORE + GIRDLE, FORE + UPPER, 0.6, 0.06, HIDE))
+    // Point of the shoulder, humerus and triceps.
+    pair(mut f, slab(vec3(0.468, 0.885, 0.112), vec3(0.335, 0.74, 0.115), 0.056, 0.054, FORE + UPPER, FORE + LOWER, 0.75, 0.06, HIDE))
+    pair(mut f, slab(vec3(0.25, 0.955, 0.122), vec3(0.29, 0.755, 0.12), 0.09, 0.05, FORE + GIRDLE, FORE + UPPER, 0.46, 0.06, HIDE))
+    pair(mut f, slab(vec3(0.262, 0.75, 0.113), vec3(0.29, 0.69, 0.112), 0.024, 0.03, FORE + LOWER, FORE + LOWER, 0.8, 0.025, HIDE))
+    pair(mut f, slab(vec3(0.41, 0.93, 0.122), vec3(0.34, 0.8, 0.122), 0.07, 0.06, FORE + UPPER, FORE + UPPER, 0.5, 0.06, HIDE))
+    // Forearm: extensors in front, flexors behind, both spent by the knee.
+    pair(mut f, slab(vec3(0.312, 0.7, 0.113), vec3(0.334, 0.43, 0.104), 0.048, 0.0235, FORE + LOWER, FORE + LOWER, 0.78, 0.03, LEG))
+    pair(mut f, slab(vec3(0.345, 0.665, 0.118), vec3(0.35, 0.5, 0.108), 0.024, 0.012, FORE + LOWER, FORE + LOWER, 1.0, 0.022, LEG))
+    // Knee and the small bone behind it.
+    pair(mut f, slab(vec3(0.34, 0.425, 0.103), vec3(0.34, 0.378, 0.102), 0.0265, 0.0245, FORE + LOWER, FORE + CANNON, 0.92, 0.014, LEG))
+    pair(mut f, slab(vec3(0.315, 0.418, 0.102), vec3(0.32, 0.385, 0.101), 0.0125, 0.01, FORE + LOWER, FORE + CANNON, 1.0, 0.014, LEG))
+    shank(mut f, FORE, vec3(0.338, 0.378, 0.102), vec3(0.336, 0.118, 0.098), 0.0165)
+}
+
+fn hindlimb(mut f: Flesh) {
+    // Point of the hip, gluteals, thigh and hamstrings.
+    pair(mut f, slab(vec3(-0.335, 1.075, 0.122), vec3(-0.38, 1.075, 0.112), 0.02, 0.026, PELVIS, PELVIS, 1.0, 0.045, HIDE))
+    pair(mut f, Lobe {
+        axis: vec3(0.0, 0.3, 1.0),
+        ..slab(vec3(-0.38, 1.03, 0.092), vec3(-0.5, 0.945, 0.118), 0.085, 0.098, PELVIS, REAR + UPPER, 0.55, 0.055, HIDE),
+    })
+    pair(mut f, slab(vec3(-0.42, 0.95, 0.12), vec3(-0.315, 0.735, 0.138), 0.098, 0.052, REAR + UPPER, REAR + UPPER, 0.5, 0.05, HIDE))
+    pair(mut f, slab(vec3(-0.6, 0.985, 0.08), vec3(-0.49, 0.72, 0.118), 0.07, 0.05, REAR + UPPER, REAR + LOWER, 0.62, 0.045, HIDE))
+    pair(mut f, slab(vec3(-0.5, 0.92, 0.112), vec3(-0.41, 0.74, 0.13), 0.12, 0.066, REAR + UPPER, REAR + UPPER, 0.4, 0.06, HIDE))
+    // Kneecap and the fold of skin that ties it to the flank.
+    pair(mut f, slab(vec3(-0.288, 0.728, 0.132), vec3(-0.294, 0.69, 0.131), 0.034, 0.032, REAR + UPPER, REAR + LOWER, 1.0, 0.045, HIDE))
+    pair(mut f, slab(vec3(-0.22, 0.83, 0.125), vec3(-0.285, 0.75, 0.132), 0.04, 0.03, LOIN, REAR + UPPER, 0.35, 0.05, HIDE))
+    // Gaskin, and the string that runs down to the point of the hock.
+    pair(mut f, slab(vec3(-0.33, 0.695, 0.132), vec3(-0.555, 0.49, 0.112), 0.056, 0.022, REAR + LOWER, REAR + LOWER, 0.62, 0.035, LEG))
+    pair(mut f, slab(vec3(-0.45, 0.71, 0.122), vec3(-0.57, 0.59, 0.112), 0.045, 0.013, REAR + LOWER, REAR + LOWER, 0.7, 0.035, LEG))
+    pair(mut f, slab(vec3(-0.5, 0.62, 0.117), vec3(-0.6, 0.518, 0.109), 0.042, 0.025, REAR + LOWER, REAR + CANNON, 0.3, 0.025, LEG))
+    pair(mut f, slab(vec3(-0.555, 0.607, 0.113), vec3(-0.63, 0.55, 0.108), 0.0115, 0.0125, REAR + LOWER, REAR + CANNON, 1.0, 0.014, LEG))
+    pair(mut f, slab(vec3(-0.632, 0.546, 0.108), vec3(-0.605, 0.45, 0.107), 0.0145, 0.02, REAR + CANNON, REAR + CANNON, 0.8, 0.018, LEG))
+    pair(mut f, slab(vec3(-0.572, 0.482, 0.108), vec3(-0.585, 0.42, 0.107), 0.0275, 0.023, REAR + LOWER, REAR + CANNON, 0.88, 0.018, LEG))
+    shank(mut f, REAR, vec3(-0.589, 0.43, 0.107), vec3(-0.563, 0.12, 0.1), 0.0185)
+}
+
+/// Cannon, fetlock and pastern: the same in front and behind.
+fn shank(mut f: Flesh, limb: usize, top: vec3, fetlock: vec3, r: f32) {
+    let back = vec3(-0.0195, 0.0, 0.0)
+    pair(mut f, slab(top, fetlock + vec3(0.003, 0.03, 0.0), r, r * 0.95, limb + CANNON, limb + CANNON, 0.9, 0.012, LEG))
+    pair(mut f, slab(top + back, fetlock + back + vec3(0.002, 0.03, 0.0), 0.0085, 0.0095, limb + CANNON, limb + CANNON, 1.0, 0.009, LEG))
+    pair(mut f, slab(fetlock + vec3(0.002, 0.008, 0.0), fetlock + vec3(0.006, -0.012, 0.0), 0.0225, 0.021, limb + CANNON, limb + FOOT, 1.0, 0.014, LEG))
+    pair(mut f, slab(fetlock + vec3(-0.017, 0.0, 0.0), fetlock + vec3(-0.012, -0.022, 0.0), 0.015, 0.0135, limb + FOOT, limb + FOOT, 1.0, 0.012, LEG))
+    for i in 0usize..2usize {
+        let z = i.to_f32() * 2.0 - 1.0
+        pair(mut f, slab(fetlock + vec3(-0.018, -0.02, 0.011 * z), fetlock + vec3(-0.022, -0.034, 0.012 * z), 0.0105, 0.009, limb + FOOT, limb + FOOT, 1.0, 0.008, LEG))
+        pair(mut f, slab(fetlock + vec3(0.008, -0.016, 0.009 * z), fetlock + vec3(0.043, -0.077, 0.0155 * z), 0.0165, 0.0155, limb + FOOT, limb + FOOT, 1.0, 0.007, LEG))
+    }
+}
+
+fn neck(mut f: Flesh, form: i32) {
+    add(mut f, slab(vec3(0.36, 1.01, 0.0), vec3(0.53, 1.085, 0.0), 0.185, 0.155, CHEST, NECK, 0.66, 0.08, NECKLINE))
+    add(mut f, slab(vec3(0.53, 1.085, 0.0), vec3(0.7, 1.275, 0.0), 0.15, 0.108, NECK, NAPE, 0.72, 0.05, NECKLINE))
+    add(mut f, slab(vec3(0.7, 1.275, 0.0), vec3(0.825, 1.455, 0.0), 0.106, 0.082, NAPE, POLL, 0.76, 0.04, NECKLINE))
+    add(mut f, slab(vec3(0.825, 1.455, 0.0), skull(0.02, 0.005, 0.0), 0.08, 0.06, POLL, HEAD, 0.8, 0.03, NECKLINE))
+    if form == STAG {
+        // Rutting muscle along the crest and the weight of the mane below.
+        add(mut f, Lobe {
+            belly: 0.01,
+            ..slab(vec3(0.56, 0.95, 0.0), vec3(0.845, 1.37, 0.0), 0.1, 0.05, THROAT, POLL, 0.6, 0.08, NECKLINE),
+        })
+        add(mut f, slab(vec3(0.44, 1.14, 0.0), vec3(0.79, 1.49, 0.0), 0.075, 0.048, NECK, POLL, 0.6, 0.07, NECKLINE))
+        // Locks of the mane, hung in a ragged row from throat to breast.
+        for i in 0usize..18usize {
+            let t = i.to_f32() / 17.0
+            let odd = (i % 2usize).to_f32()
+            // Every other lock hangs higher and further round the side.
+            let root = vec3(0.865 - 0.34 * t - 0.03 * odd, 1.33 - 0.5 * t + 0.03 * odd, 0.016 + 0.05 * odd * (0.6 + 0.6 * t) + 0.01 * sin(i.to_f32() * 1.9))
+            let hang = (0.55 + 0.5 * sin(0.3 + t * 2.5)) * (1.0 + 0.3 * sin(i.to_f32() * 2.4)) * (1.0 - 0.25 * odd)
+            // Each is rooted in the part it lies on; only the tips swing.
+            let (hold, tip) = if t < 0.5 {
+                (NAPE, THROAT)
+            } else if t < 0.78 {
+                (NECK, THROAT)
+            } else {
+                (CHEST, NECK)
+            }
+            pair(mut f, slab(root, root + vec3(0.02 - 0.03 * odd, -0.1, 0.012) * hang, 0.036, 0.007, hold, tip, 0.62, 0.03, NECKLINE))
+        }
+        // The stalks his antlers grow from.
+        pair(mut f, slab(skull(0.056, 0.03, 0.034), skull(0.049, 0.06, 0.0435), 0.028, 0.0225, HEAD, HEAD, 1.0, 0.015, SKULL))
+    } else {
+        // A finer neck runs down into the breast, with the windpipe along its
+        // lower edge and a strap of muscle beside it.
+        add(mut f, slab(vec3(0.44, 0.955, 0.0), vec3(0.735, 1.3, 0.0), 0.168, 0.088, CHEST, NAPE, 0.68, 0.11, NECKLINE))
+        add(mut f, slab(vec3(0.5, 0.92, 0.0), vec3(0.862, 1.41, 0.0), 0.11, 0.045, NECK, POLL, 0.85, 0.1, NECKLINE))
+        pair(mut f, slab(vec3(0.5, 0.96, 0.075), skull(0.045, -0.055, 0.046), 0.06, 0.03, NECK, POLL, 0.8, 0.06, NECKLINE))
+    }
+}
+
+/// The direction from jaw to brow.
+fn rise() -> vec3 {
+    skull(0.0, 1.0, 0.0) - skull(0.0, 0.0, 0.0)
+}
+
+// The mouth is hollowed out of both jaws.
+fn palate() -> Lobe {
+    Lobe {
+        axis: rise(),
+        carve: true,
+        ..slab(skull(0.24, -0.042, 0.0), skull(0.375, -0.03, 0.0), 0.02, 0.018, HEAD, HEAD, 0.55, 0.006, HIDE),
+    }
+}
+
+fn trough() -> Lobe {
+    Lobe {
+        axis: rise(),
+        carve: true,
+        ..slab(jaw(0.24, -0.04, 0.0), jaw(0.37, -0.032, 0.0), 0.02, 0.015, JAW, JAW, 0.5, 0.006, HIDE),
+    }
+}
+
+fn head(mut f: Flesh, eye: f32) {
+    // Braincase, forehead and brow.
+    add(mut f, slab(skull(0.03, 0.01, 0.0), skull(0.13, 0.008, 0.0), 0.052, 0.05, HEAD, HEAD, 0.98, 0.03, SKULL))
+    add(mut f, Lobe {
+        axis: rise(),
+        ..slab(skull(0.08, 0.038, 0.0), skull(0.175, 0.026, 0.0), 0.055, 0.044, HEAD, HEAD, 0.5, 0.025, SKULL),
+    })
+    pair(mut f, slab(skull(0.128, 0.046, 0.048), skull(0.17, 0.042, 0.053), 0.0145, 0.009, HEAD, HEAD, 1.0, 0.02, SKULL))
+    pair(mut f, slab(skull(0.158, 0.018, 0.036), skull(0.16, 0.018, 0.047), 0.031, 0.0265 * eye, HEAD, HEAD, 1.0, 0.02, SKULL))
+    // Face: bridge of the nose, cheek and the bone beneath the eye.
+    add(mut f, slab(skull(0.17, 0.008, 0.0), skull(0.37, -0.002, 0.0), 0.042, 0.026, HEAD, HEAD, 0.8, 0.025, SKULL))
+    add(mut f, slab(skull(0.17, -0.02, 0.0), skull(0.35, -0.006, 0.0), 0.05, 0.028, HEAD, HEAD, 0.88, 0.025, SKULL))
+    pair(mut f, slab(skull(0.09, -0.008, 0.054), skull(0.225, -0.012, 0.04), 0.0145, 0.012, HEAD, HEAD, 1.0, 0.022, SKULL))
+    // Muzzle: nose pad, the swell around each nostril and the upper lip.
+    pair(mut f, slab(skull(0.366, 0.0, 0.019), skull(0.397, -0.004, 0.0165), 0.0195, 0.0185, HEAD, HEAD, 1.0, 0.014, SKULL))
+    pair(mut f, slab(skull(0.295, -0.026, 0.028), skull(0.39, -0.022, 0.0205), 0.0115, 0.0135, HEAD, HEAD, 1.0, 0.014, SKULL))
+    add(mut f, slab(skull(0.394, -0.019, -0.012), skull(0.394, -0.019, 0.012), 0.0145, 0.0145, HEAD, HEAD, 1.0, 0.012, SKULL))
+    // Masseter and the lower jaw.
+    pair(mut f, slab(skull(0.09, -0.05, 0.042), skull(0.155, -0.056, 0.039), 0.045, 0.036, HEAD, JAW, 0.5, 0.03, SKULL))
+    pair(mut f, slab(jaw(0.09, -0.084, 0.034), jaw(0.24, -0.068, 0.022), 0.023, 0.018, JAW, JAW, 0.75, 0.025, MANDIBLE))
+    add(mut f, slab(jaw(0.2, -0.06, 0.0), jaw(0.363, -0.05, 0.0), 0.028, 0.0175, JAW, JAW, 0.95, 0.02, MANDIBLE))
+    pair(mut f, slab(jaw(0.285, -0.05, 0.024), jaw(0.378, -0.043, 0.012), 0.009, 0.0105, JAW, JAW, 1.0, 0.012, MANDIBLE))
+    add(mut f, slab(jaw(0.379, -0.046, -0.007), jaw(0.379, -0.046, 0.007), 0.013, 0.013, JAW, JAW, 1.0, 0.012, MANDIBLE))
+    // The cheeks close the corner of the mouth.
+    pair(mut f, slab(skull(0.19, -0.047, 0.036), skull(0.276, -0.047, 0.0295), 0.042, 0.026, HEAD, JAW, 0.3, 0.022, SKULL))
+    // Hollow the mouth, then lay the tongue in it.
+    add(mut f, palate())
+    add(mut f, trough())
+    add(mut f, Lobe {
+        axis: rise(),
+        ..slab(jaw(0.24, -0.042, 0.0), jaw(0.35, -0.034, 0.0), 0.016, 0.0125, JAW, JAW, 0.5, 0.006, TONGUE),
+    })
+    // Nostrils, the glands before the eyes and the sockets.
+    pair(mut f, Lobe {
+        carve: true,
+        ..slab(skull(0.4, -0.005, 0.017), skull(0.389, 0.004, 0.038), 0.0055, 0.0092, HEAD, HEAD, 1.0, 0.007, HIDE),
+    })
+    pair(mut f, Lobe {
+        carve: true,
+        ..slab(skull(0.188, 0.005, 0.06), skull(0.22, -0.004, 0.049), 0.0075, 0.005, HEAD, HEAD, 1.0, 0.008, HIDE),
+    })
+    pair(mut f, Lobe {
+        carve: true,
+        ..slab(orbit(eye, 1.0), orbit(eye, 1.0) + skull(0.004, 0.0, 0.025) - skull(0.0, 0.0, 0.0), 0.017 * eye, 0.018 * eye, HEAD, HEAD, 1.0, 0.005, HIDE),
+    })
+}
+
+pub fn build(mut f: Flesh, form: i32) {
+    trunk(mut f)
+    forelimb(mut f)
+    hindlimb(mut f)
+    neck(mut f, form)
+    let b = proportions(form)
+    head(mut f, b.eye)
+    add(mut f, slab(vec3(-0.65, 1.06, 0.0), vec3(-0.7, 0.955, 0.0), 0.022, 0.012, TAIL, TAIL + 3usize, 0.8, 0.02, TAILS))
+    for i in 0usize..f.count {
+        let l = f.lobes[i]
+        let ka = thickness(b, l.bone_a)
+        let kb = thickness(b, l.bone_b)
+        let slim = if l.bone_a < NECK {
+            b.width / b.trunk
+        } else {
+            1.0
+        }
+        f.lobes[i] = Lobe {
+            a: carry(b, l.bone_a, l.a),
+            b: carry(b, l.bone_b, l.b),
+            ra: l.ra * ka,
+            rb: l.rb * kb,
+            belly: l.belly * ka,
+            blend: l.blend * min(ka, kb),
+            squash: l.squash * slim,
+            ..l,
+        }
+    }
+    f.lo = carry(b, PELVIS, vec3(-0.84, -0.015, -0.3))
+    f.hi = carry(b, HEAD, vec3(1.32, 1.72, 0.3))
+    f.step = 0.0165 * b.trunk
+    f.yield_ = 0.022 * b.trunk
+    focus(mut f, carry(b, CHEST, vec3(0.28, 0.0, -0.14)), carry(b, CHEST, vec3(0.42, 0.7, 0.14)), 0.012 * b.bone)
+    focus(mut f, carry(b, CHEST, vec3(-0.64, 0.0, -0.14)), carry(b, CHEST, vec3(-0.5, 0.7, 0.14)), 0.012 * b.bone)
+    focus(mut f, carry(b, HEAD, vec3(0.93, 1.23, -0.1)), carry(b, HEAD, vec3(1.28, 1.6, 0.1)), 0.0049 * b.head)
+    for near in [skull(0.17, 0.01, 0.0), skull(0.395, -0.01, 0.0)] {
+        let at = carry(b, HEAD, near)
+        focus(mut f, at - vec3(0.045, 0.035, 0.09) * b.head, at + vec3(0.045, 0.035, 0.09) * b.head, 0.0037 * b.head * mix(0.55, 1.0, b.muzzle))
+    }
+}
+
+/// The colours of one deer, in linear light.
+@copy
+struct Palette {
+    spine: vec3,
+    flank: vec3,
+    belly: vec3,
+    neck: vec3,
+    throat: vec3,
+    shin: vec3,
+    brow: vec3,
+    cheek: vec3,
+}
+
+fn palette(form: i32) -> Palette {
+    match form {
+        STAG => Palette {
+            spine: vec3(0.042, 0.028, 0.019),
+            flank: vec3(0.112, 0.07, 0.041),
+            belly: vec3(0.04, 0.03, 0.023),
+            neck: vec3(0.066, 0.045, 0.03),
+            throat: vec3(0.028, 0.021, 0.016),
+            shin: vec3(0.052, 0.036, 0.026),
+            brow: vec3(0.052, 0.034, 0.022),
+            cheek: vec3(0.094, 0.068, 0.047),
+        },
+        HIND => Palette {
+            spine: vec3(0.057, 0.037, 0.025),
+            flank: vec3(0.114, 0.073, 0.046),
+            belly: vec3(0.22, 0.178, 0.13),
+            neck: vec3(0.1, 0.067, 0.044),
+            throat: vec3(0.145, 0.108, 0.075),
+            shin: vec3(0.071, 0.049, 0.035),
+            brow: vec3(0.07, 0.046, 0.031),
+            cheek: vec3(0.12, 0.087, 0.06),
+        },
+        _ => Palette {
+            spine: vec3(0.066, 0.041, 0.026),
+            flank: vec3(0.125, 0.078, 0.047),
+            belly: vec3(0.25, 0.2, 0.145),
+            neck: vec3(0.115, 0.074, 0.046),
+            throat: vec3(0.17, 0.127, 0.088),
+            shin: vec3(0.09, 0.06, 0.041),
+            brow: vec3(0.084, 0.053, 0.034),
+            cheek: vec3(0.135, 0.096, 0.065),
+        },
+    }
+}
+
+const CREAM: vec3 = vec3(0.33, 0.245, 0.148)
+
+/// Noise drawn out along the hair, the way locks lie together.
+fn lock(p: vec3, way: vec3, size: f32) -> f32 {
+    mottle(p - way * (dot(p, way) * 0.75), size)
+}
+
+// The colour, length and lie of the hair over the trunk, neck and legs.
+fn hide(form: i32, b: Build, p: vec3, q: vec3, n: vec3, tag: i32) -> Paint {
+    let c = palette(form)
+    let down = if tag == NECKLINE {
+        vec3(-0.57, -0.82, 0.0)
+    } else if tag == LEG {
+        vec3(0.0, -1.0, 0.0)
+    } else {
+        vec3(-0.93, -0.37, 0.0)
+    }
+    let blotch = mottle(p, 0.075)
+    let tuft = lock(p, down, 0.024)
+    let sway = vec3(mottle(p + vec3(3.1), 0.034), mottle(p + vec3(5.7), 0.034), mottle(p + vec3(8.3), 0.034)) - vec3(0.5)
+    // Countershaded: a dark line down the back, warm sides, paler low on the
+    // ribs, and the belly in its own colour.
+    let above = ramp(0.35, 1.0, n.y + 0.2 * (blotch - 0.5)) * ramp(1.0, 1.12, q.y)
+    let below = ramp(-0.15, -0.8, n.y + 0.3 * (blotch - 0.5)) * ramp(0.62, 0.68, q.y)
+    let mut color = blend(c.flank, c.spine, above * 0.75 + 0.25 * ramp(0.03, 0.01, abs(q.z)) * above)
+    color = blend(color, c.flank * 1.4, ramp(1.0, 0.8, q.y) * ramp(-0.42, -0.1, q.x) * ramp(0.3, 0.05, q.x) * 0.55)
+    color = blend(color, c.spine * 1.3, ramp(0.2, 0.34, q.x) * ramp(0.95, 1.1, q.y) * 0.5)
+    color = blend(color, c.belly, below)
+    let mut length = 0.018 + 0.008 * below
+    let mut lay = vec3(-1.0, -0.45, 0.0) + sway * 0.5
+    // A stag's breast is as dark and shaggy as the mane above it.
+    let brisket = if form == STAG {
+        ramp(0.36, 0.46, q.x) * ramp(1.0, 0.84, q.y)
+    } else {
+        0.0
+    }
+    if tag == NECKLINE {
+        // The rut darkens a stag's neck and hangs a shaggy mane from it.
+        let along = clamp((q.x - 0.4) * 0.63 + (q.y - 1.0) * 0.77, 0.0, 0.7) / 0.7
+        let under = ramp(0.45, -0.6, n.y - n.x * 0.6 + 0.4 * (tuft - 0.5))
+        let ruff = max(ramp(0.02, 0.2, along) * ramp(1.0, 0.76, along), brisket)
+        color = blend(color, blend(c.neck, c.throat, under), ruff)
+        lay = vec3(-0.62, -0.9, 0.0) + sway * 0.7
+        length = if form == STAG {
+            mix(length, 0.03 + 0.036 * under, ruff) * (0.62 + 0.76 * tuft)
+        } else {
+            0.013
+        }
+        if form == STAG {
+            lay = lay + sway * 0.9
+            color = color * (0.72 + 0.56 * tuft)
+        }
+    } else if tag == HIDE {
+        length = mix(length, 0.055 * (0.6 + 0.8 * tuft), brisket)
+        color = blend(color, c.throat, brisket * 0.8)
+    }
+    // Legs: short and sleek, dark in front and pale inside.
+    let limb = if tag == LEG {
+        1.0
+    } else {
+        ramp(0.8, 0.66, q.y - 0.05 * ramp(-0.2, -0.35, q.x))
+    }
+    let inner = ramp(0.15, 0.85, -n.z * q.z / max(0.001, abs(q.z))) * ramp(0.25, 0.6, q.y)
+    let front = ramp(-0.2, 0.8, n.x)
+    let shin = blend(blend(c.flank * 0.72, c.shin, ramp(0.72, 0.4, q.y)), c.shin * 0.7, front * 0.7)
+    color = blend(color, blend(shin, blend(c.flank * 1.5, CREAM, 0.35), inner * 0.8), limb)
+    length = mix(length, 0.005 + 0.008 * ramp(0.5, 0.72, q.y), limb)
+    lay = blend(lay, vec3(-0.25, -1.0, 0.0) + sway * 0.2, limb)
+    // Cream rump under a dark edge, and the tail that lies over it.
+    let rear = q.x + 0.03 * (tuft - 0.5) + 1.3 * (q.y - 0.97) * (q.y - 0.97)
+    let seat = ramp(-0.585, -0.635, rear) * ramp(0.74, 0.8, q.y) * ramp(0.15, 0.12, abs(q.z))
+    let edge = ramp(-0.52, -0.59, rear) * ramp(0.74, 0.84, q.y)
+    color = blend(color, c.spine, edge * (1.0 - limb) * 0.6)
+    color = blend(color, CREAM, seat)
+    length = mix(length, 0.024, seat)
+    lay = blend(lay, vec3(-0.35, -1.0, 0.0), edge)
+    if tag == TAILS {
+        color = blend(vec3(0.13, 0.082, 0.047), CREAM, ramp(0.2, -0.8, n.y))
+        length = 0.032
+        lay = vec3(-0.25, -1.0, 0.0)
+    }
+    if form == CALF {
+        // The last of the summer's spots, in rows along the back.
+        let row = vec2(q.x * 10.0, (q.y + abs(q.z) * 0.5) * 10.0) + sway.xy * 0.5
+        let cell = vec2(floor(row.x + 0.5 * floor(row.y)), floor(row.y))
+        let spot = vec2(row.x + 0.5 * cell.y - cell.x - 0.5, row.y - cell.y - 0.5)
+        let dappled = ramp(0.84, 0.9, q.y) * ramp(0.42, 0.34, q.x) * (1.0 - edge)
+        color = blend(color, CREAM, ramp(0.3, 0.14, spot.len()) * dappled * 0.36)
+    }
+    color = color * (0.74 + 0.3 * blotch + 0.22 * tuft)
+    Paint { color, length: length * (0.8 + 0.4 * tuft) * (0.35 + 0.65 * b.trunk), lay, kind: COAT }
+}
+
+// The head, where every marking is placed by the frame of the skull.
+fn mask(form: i32, b: Build, q: vec3, p: vec3) -> Paint {
+    let s = q.x
+    let h = q.y
+    let z = abs(q.z)
+    let tuft = mottle(p, 0.02)
+    let bare = Paint {
+        color: vec3(0.011, 0.0095, 0.009),
+        length: 0.0,
+        lay: vec3(-1.0, 0.0, 0.0),
+        kind: SKIN,
+    }
+    let nose = ramp(0.374, 0.386, s + 0.35 * (h + 0.004)) * ramp(-0.034, -0.026, h)
+    if nose > 0.5 {
+        return bare
+    }
+    let c = palette(form)
+    let white = vec3(0.36, 0.3, 0.225)
+    let mut color = blend(c.cheek, c.brow, ramp(-0.01, 0.03, h - 0.25 * z))
+    // Paler round the eye and along the muzzle, dark across the nose.
+    let ring = vec2(s - 0.158, h - 0.02).len()
+    color = blend(color, white * 0.62, ramp(0.05, 0.03, ring) * ramp(0.03, 0.05, z) * 0.6)
+    color = blend(color, white * 0.5, ramp(0.27, 0.34, s) * ramp(0.004, -0.014, h) * 0.55)
+    color = blend(color, vec3(0.036, 0.027, 0.021), ramp(0.325, 0.365, s) * ramp(-0.02, 0.0, h))
+    color = blend(color, white, ramp(0.3, 0.35, s) * ramp(-0.03, -0.044, h))
+    color = blend(color, white * 0.55, ramp(-0.06, -0.085, h) * 0.7)
+    // Lips and the slit of the tear gland are bare and black.
+    let slit = vec2(s - clamp(s, 0.186, 0.216), h - 0.004 + (clamp(s, 0.186, 0.216) - 0.186) * 0.3).len()
+    let lip = ramp(0.27, 0.3, s) * ramp(0.011, 0.002, abs(h + 0.0335))
+    let dark = max(ramp(0.012, 0.002, slit) * ramp(0.035, 0.042, z), lip)
+    color = blend(color * (0.85 + 0.3 * tuft), bare.color, dark)
+    // Sleek on the face, tousled on the crown.
+    let crown = ramp(0.14, 0.05, s) * ramp(0.02, 0.05, h)
+    let length = (mix(0.0035, 0.0085, ramp(0.2, 0.02, s)) + 0.007 * crown * tuft) * b.head * (1.0 - dark)
+    Paint {
+        color,
+        length: if length < 0.0016 {
+            0.0
+        } else {
+            length
+        },
+        lay: skull(-1.0, -0.12, 0.0) - skull(0.0, 0.0, 0.0),
+        kind: COAT,
+    }
+}
+
+pub fn coat(form: i32, p: vec3, n: vec3, tag: i32) -> Paint {
+    let b = proportions(form)
+    if tag == TONGUE {
+        return Paint {
+            color: vec3(0.2, 0.075, 0.065),
+            length: 0.0,
+            lay: vec3(1.0, 0.0, 0.0),
+            kind: MOUTH,
+        }
+    }
+    if tag != SKULL && tag != MANDIBLE {
+        let bone = if tag == NECKLINE {
+            NAPE
+        } else {
+            CHEST
+        }
+        return hide(form, b, p, trace(b, bone, p), n, tag)
+    }
+    let q = profile(trace(b, HEAD, p))
+    if min(reach(palate(), skull(q.x, q.y, q.z)).x, reach(trough(), skull(q.x, q.y, q.z)).x) < 0.0015 {
+        return Paint {
+            color: vec3(0.05, 0.018, 0.016),
+            length: 0.0,
+            lay: vec3(1.0, 0.0, 0.0),
+            kind: MOUTH,
+        }
+    }
+    if tag == MANDIBLE {
+        let closed = swing(q.xy, GAPE)
+        return mask(form, b, vec3(closed.x, closed.y, q.z), p)
+    }
+    mask(form, b, q, p)
+}
+
+/// The mouth is sculpted open so that its lips are truly apart, then closed
+/// by turning the jaw back. The same turn becomes the weight of the jaw, so
+/// opening the mouth again is exact.
+fn shut(mut m: Model, b: Build) {
+    for i in 0usize..m.vertices {
+        let at = i * STRIDE
+        let mut share = 0.0
+        // Up to three bones of the neck, then the head and the jaw.
+        let mut bone = [0.0; 5]
+        let mut weight = [0.0; 5]
+        let mut n = 0usize
+        let mut left = 1.0
+        for k in 0usize..4usize {
+            let id = m.vertex[at + 6usize + k]
+            let w = if k < 3usize {
+                m.vertex[at + 10usize + k]
+            } else {
+                left
+            }
+            left -= w
+            if id == HEAD.to_f32() || id == JAW.to_f32() {
+                share += w
+            } else if n < 3usize {
+                bone[n] = id
+                weight[n] = w
+                n += 1usize
+            }
+        }
+        if share < 0.01 {
+            continue
+        }
+        let p = vec3(m.vertex[at], m.vertex[at + 1usize], m.vertex[at + 2usize])
+        let q = profile(trace(b, HEAD, p))
+        let v = q.xy - HINGE
+        let angle = atan2(v.y, v.x)
+        // Sharp between the lips, gradual through the cheek behind them.
+        let width = GAPE * mix(2.8, 0.7, ramp(0.165, 0.205, v.len()))
+        let turn = ramp(0.5, -0.5, (angle + 0.055 + GAPE * 0.5) / width) * ramp(-2.7, -1.7, angle)
+        let to = swing(q.xy, GAPE * turn)
+        let moved = p + (carry(b, HEAD, skull(to.x, to.y, q.z)) - p) * share
+        m.vertex[at] = moved.x
+        m.vertex[at + 1usize] = moved.y
+        let c = (GAPE * turn * share).cos()
+        let d = (GAPE * turn * share).sin()
+        for k in [3usize, 18usize] {
+            let x = m.vertex[at + k]
+            let y = m.vertex[at + k + 1usize]
+            m.vertex[at + k] = x * c - y * d
+            m.vertex[at + k + 1usize] = x * d + y * c
+        }
+        bone[3] = HEAD.to_f32()
+        weight[3] = share * (1.0 - turn)
+        bone[4] = JAW.to_f32()
+        weight[4] = share * turn
+        // A vertex holds four. The lightest gives up its place.
+        let mut least = 0usize
+        for k in 1usize..5usize {
+            if weight[k] < weight[least] {
+                least = k
+            }
+        }
+        let whole = 1.0 - weight[least]
+        for k in least..4usize {
+            bone[k] = bone[k + 1usize]
+            weight[k] = weight[k + 1usize]
+        }
+        for k in 0usize..4usize {
+            m.vertex[at + 6usize + k] = bone[k]
+            if k < 3usize {
+                m.vertex[at + 10usize + k] = weight[k] / whole
+            }
+        }
+    }
+}
+
+const WHOLE: vec4 = vec4(1.0, 0.0, 0.0, 0.0)
+
+/// Eye, blinking lid and the rim of wet dark skin that holds them.
+fn eye(mut m: Model, form: i32, b: Build, side: usize) {
+    let s = side.to_f32() * 2.0 - 1.0
+    let center = carry(b, HEAD, orbit(b.eye, s))
+    let radius = 0.0195 * b.eye * b.head
+    let origin = skull(0.0, 0.0, 0.0)
+    let look = (skull(0.4, 0.12, s) - origin).normalize()
+    let ahead = skull(1.0, -0.2, 0.0) - origin
+    let x = (ahead - look * dot(ahead, look)).normalize()
+    let y = cross(look, x) * s
+    let skin = Paint { color: vec3(0.014, 0.0105, 0.009), length: 0.0, lay: x, kind: SKIN }
+    eyeball(mut m, EYE_L + side, center, radius, look, vec3(0.03, 0.0135, 0.006))
+    lid(mut m, LID_L + side, center, radius, look, skin)
+    // An almond on the ball, rounded into a circle where it meets the hide.
+    // The upper lid is the heavier.
+    let shape = |u: f32, v: f32| {
+        let a = -6.2831853 * u * s
+        let upper = ramp(-0.4, 0.4, a.sin())
+        // The eye looks forward, so its rim must sink deeper behind it.
+        let behind = max(0.0, -a.cos())
+        let slit = vec2(a.cos() * 0.81, a.sin() * mix(0.54, 0.6, upper))
+        let ring = slit + (vec2(a.cos(), a.sin()) * (1.3 - 0.08 * behind) - slit) * v
+        let ball = sqrt(1.0 - dot(slit, slit)) * 1.01
+        let sunk = -0.4 - 0.65 * behind
+        let height = mix(ball, sunk, v * v) + mix(0.12, 0.2, upper) * sin(3.1415927 * sqrt(v))
+        center + (x * ring.x + y * ring.y + look * height) * radius
+    }
+    // Bare and black at the edge, then the same coat as the face around it.
+    let dress = |u: f32, v: f32| {
+        let p = shape(u, v)
+        let fur = mask(form, b, profile(trace(b, HEAD, p)), p)
+        let grown = ramp(0.35, 0.65, v)
+        Dress {
+            bone: rigid(HEAD),
+            weight: WHOLE,
+            open: 0.55 + 0.45 * v,
+            coat: Paint {
+                color: blend(skin.color, fur.color, grown),
+                length: 0.0035 * b.head * grown,
+                kind: COAT,
+                ..fur,
+            },
+        }
+    }
+    loft(mut m, 28usize, 9usize, shape, dress)
+}
+
+/// A long leaf of gristle, rolled into a tube at its root and opening
+/// forward, with pale hair along its edges.
+fn ear(mut m: Model, form: i32, b: Build, side: usize) {
+    let s = side.to_f32() * 2.0 - 1.0
+    let root = carry(b, HEAD, skull(0.03, 0.028, 0.05 * s))
+    let k = b.head * b.ear
+    let axis = vec3(-0.2, 0.62, 0.76 * s).normalize()
+    let front = vec3(0.9, 0.0, 0.42 * s)
+    let mouth = (front - axis * dot(front, axis)).normalize()
+    let across = cross(axis, mouth) * s
+    let shape = |u: f32, v: f32| {
+        let a = 6.2831853 * u * s
+        let half = (0.046 + 0.013 * ramp(0.0, 0.4, v)) * (1.02 - pow(max(0.0, v - 0.3) / 0.7, 2.3))
+        let roll = mix(2.5, 0.8, ramp(-0.1, 0.75, v))
+        let bow = half / roll
+        let turn = a.cos() * roll
+        let wall = 0.0022 * a.sin() * (1.0 - 0.6 * v)
+        let r = bow + wall
+        root + (axis * (0.2 * v) + across * (turn.sin() * r) + mouth * (bow * 0.75 - turn.cos() * r - 0.035 * v * v)) * k
+    }
+    let back = palette(form).cheek * 0.85
+    let dress = |u: f32, v: f32| {
+        let a = 6.2831853 * u * s
+        let inside = ramp(0.1, -0.1, a.sin())
+        let rim = ramp(0.72, 0.98, abs(a.cos()))
+        let color = blend(blend(back, vec3(0.3, 0.24, 0.175), inside), vec3(0.045, 0.032, 0.024), rim * ramp(0.55, 0.95, v))
+        let hold = ramp(0.02, 0.2, v)
+        Dress {
+            bone: vec4((EAR_L + side).to_f32(), HEAD.to_f32(), 0.0, 0.0),
+            weight: vec4(hold, 1.0 - hold, 0.0, 0.0),
+            open: mix(1.0, 0.35 + 0.6 * v, inside),
+            coat: Paint {
+                color,
+                length: mix(0.006, 0.006 + 0.012 * rim * ramp(1.0, 0.5, v), inside) * k,
+                lay: axis + mouth * (0.6 * inside),
+                kind: COAT,
+            },
+        }
+    }
+    loft(mut m, 28usize, 14usize, shape, dress)
+}
+
+/// One claw of a cloven hoof: straight along the cleft, bowed outside and
+/// pointed at the toe. `s` is 1 for the claw on the right of its foot.
+fn claw(mut m: Model, bone: usize, ground: vec3, k: f32, s: f32) {
+    let shape = |u: f32, v: f32| {
+        let a = -6.2831853 * u * s
+        let x = a.cos()
+        let z = a.sin()
+        // From the middle of the sole out to its rim, then up the wall.
+        let sole = min(1.0, v * 4.0)
+        let t = clamp(v * 1.3334 - 0.3334, 0.0, 1.0)
+        let bulge = sin(3.1415927 * t) * 0.002
+        let length = if x > 0.0 {
+            mix(0.047, 0.022, t) + bulge
+        } else {
+            mix(0.037, 0.026, t) + bulge
+        }
+        let width = if z > 0.0 {
+            0.027 - 0.009 * max(0.0, x) - 0.004 * t + bulge
+        } else {
+            0.0015
+        }
+        ground + vec3(x * length * sole - 0.012 * t, t * (0.043 + 0.011 * x), (0.003 + z * width * sole) * s) * k
+    }
+    let dress = |u: f32, v: f32| {
+        let grown = 0.85 + 0.25 * sin(v * 55.0) * ramp(0.3, 0.5, v)
+        Dress {
+            bone: rigid(bone),
+            weight: WHOLE,
+            open: 0.9,
+            coat: Paint {
+                color: blend(vec3(0.019, 0.0155, 0.013), vec3(0.045, 0.035, 0.026), ramp(0.7, 1.0, v)) * grown,
+                length: 0.0,
+                lay: vec3(0.0, 1.0, 0.0),
+                kind: HORN,
+            },
+        }
+    }
+    loft(mut m, 16usize, 8usize, shape, dress)
+}
+
+fn foot(mut m: Model, p: Plan, limb: usize, k: f32) {
+    let bone = LIMBS + limb * 5usize + FOOT
+    let fetlock = p.joint[bone]
+    let horn = Paint {
+        color: vec3(0.022, 0.017, 0.014),
+        length: 0.0,
+        lay: vec3(0.0, -1.0, 0.0),
+        kind: HORN,
+    }
+    for i in 0usize..2usize {
+        let s = i.to_f32() * 2.0 - 1.0
+        claw(mut m, bone, p.sole[limb] + vec3(0.004, 0.0, 0.0) * k, k, s)
+        let at = |x: f32, y: f32, z: f32, r: f32| vec4(fetlock.x + x * k, fetlock.y + y * k, fetlock.z + z * s * k, r * k)
+        sweep(mut m, bone, [at(-0.02, -0.03, 0.012, 0.0085), at(-0.028, -0.041, 0.013, 0.0075), at(-0.031, -0.056, 0.012, 0.002)], 8usize, 3usize, 0.02, horn)
+    }
+}
+
+/// Eight spoon-shaped teeth below, none above, and the grinders behind.
+fn teeth(mut m: Model, b: Build) {
+    let enamel = Paint {
+        color: vec3(0.42, 0.37, 0.27),
+        length: 0.0,
+        lay: vec3(1.0, 0.0, 0.0),
+        kind: IVORY,
+    }
+    let at = |s: f32, h: f32, z: f32, r: f32| {
+        let p = carry(b, HEAD, skull(s, h, z))
+        vec4(p.x, p.y, p.z, r * b.head)
+    }
+    for i in 0usize..8usize {
+        let z = (i.to_f32() - 3.5) * 0.0034
+        let s = 0.374 - z * z * 32.0
+        sweep(mut m, JAW, [at(s - 0.006, -0.042, z * 0.9, 0.0022), at(s, -0.0335, z, 0.0024), at(s + 0.002, -0.029, z, 0.0012)], 6usize, 2usize, 0.0, enamel)
+    }
+    for i in 0usize..2usize {
+        let z = 0.017 * (i.to_f32() * 2.0 - 1.0)
+        sweep(mut m, JAW, [at(0.2, -0.041, z * 1.2, 0.004), at(0.25, -0.04, z, 0.0045), at(0.29, -0.038, z * 0.8, 0.003)], 7usize, 9usize, 0.3, enamel)
+        sweep(mut m, HEAD, [at(0.2, -0.029, z * 1.35, 0.004), at(0.25, -0.028, z * 1.15, 0.0045), at(0.29, -0.027, z * 0.95, 0.003)], 7usize, 9usize, 0.3, enamel)
+    }
+}
+
+pub fn finish(mut m: Model, form: i32, p: Plan) {
+    let b = proportions(form)
+    shut(mut m, b)
+    teeth(mut m, b)
+    for side in 0usize..2usize {
+        eye(mut m, form, b, side)
+        ear(mut m, form, b, side)
+    }
+    for limb in 0usize..4usize {
+        foot(mut m, p, limb, b.bone)
+    }
+    if form == STAG {
+        antlers(mut m)
+    }
+}

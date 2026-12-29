@@ -1,0 +1,388 @@
+//! Logs, beams, fences, railings and stairs.
+
+use sandbox.catalogue.{IRON, CEDAR_LOG}
+
+use sandbox.shapes.{CROSS, Part, Solid}
+
+use crate.masonry.stuff.{
+    beam,
+    facet,
+    hull,
+    point,
+    pole,
+    polygon,
+    slab,
+    made_of,
+    unseen,
+    walls,
+    Place,
+    SINGLE,
+    END,
+    WAYS,
+}
+
+use crate.mesh.{Mesh, cell, face}
+
+const X: vec3 = vec3(1.0, 0.0, 0.0)
+
+const Y: vec3 = vec3(0.0, 1.0, 0.0)
+
+const Z: vec3 = vec3(0.0, 0.0, 1.0)
+
+/// A standing trunk as thick as its cell.
+pub fn trunk(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, sides: usize) {
+    pole(mut v, mut ids, mut m, p, vec3(0.5, 0.0, 0.5), vec3(0.5, 1.0, 0.5), 0.434, sides, 3u32)
+}
+
+// The outline of one log of a stack, from its lower to its upper groove.
+fn bulge(i: usize, steps: usize, least: f32, most: f32) -> vec2 {
+    let t = mix(least, most, i.to_f32() / steps.to_f32())
+    vec2(0.125 * t.sin(), 0.125 * (1.0 - t.cos()))
+}
+
+// The same with the clay that closes the groove to the next log.
+fn moulding(i: usize, steps: usize, least: f32, most: f32) -> vec2 {
+    let mut b = bulge(clamp(i, 1usize, steps + 1usize) - 1usize, steps, least, most)
+    if i == 0usize && least == -GROOVE {
+        b.x = -0.125
+    } else if i > steps + 1usize && most == GROOVE {
+        b.x = 0.125
+    }
+    b
+}
+
+const GROOVE: f32 = 1.2
+
+/// Logs on one side of a stack: `count` of them from `base` on, each one
+/// `along`, the next beside it toward `up`. At a free edge the outer log
+/// shows a quarter of its round to either side, elsewhere clay fills the
+/// groove.
+fn rounds(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, base: vec3, along: vec3, up: vec3, out: vec3, count: usize, first: bool, last: bool, steps: usize) {
+    let logs = Place { grain: along, ..p }
+    if steps == 0usize {
+        let top = up * (count.to_f32() * 0.25)
+        polygon(mut v, mut ids, mut m, logs, [base, base + along, base + along + top, base + top], out)
+        return
+    }
+    for k in 0usize..count {
+        let least = if first && k == 0usize {
+            -0.7854
+        } else {
+            -GROOVE
+        }
+        let most = if last && k + 1usize == count {
+            0.7854
+        } else {
+            GROOVE
+        }
+        let start = m.vertex
+        for i in 0usize..steps + 3usize {
+            let b = moulding(i, steps, least, most)
+            let q = base + up * (0.125 + 0.25 * k.to_f32() + b.x) - out * b.y
+            for j in 0usize..2usize {
+                let w = q + along * j.to_f32()
+                let at = p.at + w
+                point(mut v, mut m, logs, w, out, vec2(dot(at, along), dot(at, up)), 0)
+            }
+            if i > 0usize {
+                cell(mut ids, mut m, start + 2usize * (i - 1usize), 2usize)
+            }
+        }
+    }
+}
+
+/// Logs that lie on each other, four to the metre. `axis` is 0 along X and 2
+/// along Z, `high` how much of the cell they fill. Where the ends of a wall
+/// cross those of another they stick out.
+pub fn stack(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, axis: usize, high: f32, joins: u32, level: u32) {
+    let along = WAYS[axis + 1usize]
+    let side = if axis == 0usize {
+        Z
+    } else {
+        X
+    }
+    let rows = (high * 4.0 + 0.5).trunc_i32().to_usize()
+    let steps = match level {
+        1 => 6usize,
+        2 => 3usize,
+        _ => 0usize,
+    }
+    let open = !unseen(p, vec3(0.5, 1.0, 0.5), Y)
+    for i in 0usize..2usize {
+        let out = side * (i.to_f32() * 2.0 - 1.0)
+        if !unseen(p, side * i.to_f32() + along * 0.5, out) {
+            rounds(mut v, mut ids, mut m, p, side * i.to_f32(), along, Y, out, rows, false, open, steps)
+        }
+    }
+    if !unseen(p, Y * high + vec3(0.5, 0.0, 0.5), Y) {
+        rounds(mut v, mut ids, mut m, p, Y * high, along, side, Y, 4usize, !unseen(p, along * 0.5, -side), !unseen(p, side + along * 0.5, side), steps)
+    }
+    slab(mut v, mut ids, mut m, Place { grain: along, ease: 0.0, ..p }, vec3(0.0), vec3(1.0, high, 1.0), 0b101111u32)
+    let across = joins >> CROSS + (2usize - axis).to_u32() & 3u32
+    for j in 0usize..2usize {
+        let out = along * (j.to_f32() * 2.0 - 1.0)
+        let foot = along * j.to_f32()
+        if unseen(p, foot, out) {
+            continue
+        }
+        if across == 0u32 || level > 2u32 {
+            let ends = Place { grain: vec3(0.0), edges: END, ..p }
+            polygon(mut v, mut ids, mut m, ends, [foot, foot + side, foot + side + Y * high, foot + Y * high], out)
+            continue
+        }
+        // At a corner the logs of the other wall run on over this face, and
+        // the outer logs of both reach a hand's breadth past it.
+        rounds(mut v, mut ids, mut m, p, foot, side, Y, out, rows, false, open, steps)
+        for i in 0usize..2usize {
+            if across >> i.to_u32() & 1u32 == 0u32 {
+                continue
+            } // Those right under the eaves are cut off.
+            let long = if joins & 32u32 == 0u32 && rows > 2usize {
+                rows - 2usize
+            } else {
+                rows
+            }
+            for k in 0usize..long {
+                let y = Y * (0.125 + 0.25 * k.to_f32())
+                let a = foot + side * (0.875 - 0.75 * i.to_f32()) + y
+                stub(mut v, mut ids, mut m, p, a, out, level)
+                let b = side * (1.0 - i.to_f32()) + along * (0.125 + 0.75 * j.to_f32()) + y
+                stub(mut v, mut ids, mut m, p, b, side * (1.0 - 2.0 * i.to_f32()), level)
+            }
+        }
+    }
+}
+
+fn stub(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, a: vec3, out: vec3, level: u32) {
+    let sides = if level == 1u32 {
+        12usize
+    } else {
+        7usize
+    }
+    pole(mut v, mut ids, mut m, Place { hidden: 0u32, ..p }, a - out * 0.05, a + out * 0.17, 0.121, sides, 2u32)
+}
+
+/// A post or beam along one axis: hewn square, or a round pole of a log.
+pub fn post(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, part: Part, round: bool, sides: usize) {
+    let size = part.hi - part.lo
+    let way = if size.x > 0.9 {
+        X
+    } else if size.z > 0.9 {
+        Z
+    } else {
+        Y
+    }
+    if round {
+        let mid = (part.lo + part.hi) * 0.5
+        pole(mut v, mut ids, mut m, p, mid - way * 0.5, mid + way * 0.5, 0.15, sides, 3u32)
+        return
+    }
+    slab(mut v, mut ids, mut m, beam(p, way), part.lo, part.hi, 0u32)
+}
+
+/// A strut from corner to corner.
+pub fn brace(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, planes: [vec4], round: bool, sides: usize) {
+    let way = vec3(0.0, 0.70710678, -0.70710678)
+    if round {
+        pole(mut v, mut ids, mut m, p, vec3(0.5, 0.0, 1.0) - way * 0.02, vec3(0.5, 1.0, 0.0) + way * 0.02, 0.09, sides, 3u32)
+        return
+    }
+    hull(mut v, mut ids, mut m, beam(p, way), planes, 0u32)
+}
+
+// The two ways a fence can run, and how far it runs each way.
+fn run(axis: usize, mask: u32) -> vec2 {
+    let ends = mask >> axis.to_u32() & 3u32
+    vec2(if ends & 1u32 != 0u32 {
+        0.0
+    } else {
+        0.5
+    }, if ends & 2u32 != 0u32 {
+        1.0
+    } else {
+        0.5
+    })
+}
+
+/// A fence of round poles, of pales nailed to rails, or an iron railing.
+pub fn fence(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, material: i32, mask: u32, level: u32) {
+    let round = material <= CEDAR_LOG
+    let iron = material == IRON
+    // A straight run stands on a post in every cell, iron only at its ends.
+    let straight = mask == 3u32 || mask == 12u32
+    let half = if iron {
+        0.022
+    } else {
+        0.05
+    }
+    if round {
+        let sides = if level == 1u32 {
+            10usize
+        } else {
+            6usize
+        }
+        pole(mut v, mut ids, mut m, p, vec3(0.5, 0.0, 0.5), vec3(0.5, 0.98, 0.5), 0.07, sides, 2u32)
+    } else if !iron || !straight {
+        let top = if iron {
+            0.99
+        } else {
+            0.94
+        }
+        slab(mut v, mut ids, mut m, beam(p, Y), vec3(0.5 - half, 0.0, 0.5 - half), vec3(0.5 + half, top, 0.5 + half), 0u32)
+    }
+    for axis in [0usize, 2usize] {
+        let r = run(axis, mask)
+        if r.x == r.y {
+            continue
+        }
+        let along = WAYS[axis + 1usize]
+        let side = if axis == 0usize {
+            Z
+        } else {
+            X
+        }
+        let from = vec3(0.5) - Y * 0.5 + along * (r.x - 0.5)
+        let to = from + along * (r.y - r.x)
+        if round {
+            for y in [0.36, 0.76] {
+                pole(mut v, mut ids, mut m, p, from + Y * y, to + Y * y, 0.046, if level == 1u32 {
+                    8usize
+                } else {
+                    5usize
+                }, 0u32)
+            }
+        } else if iron {
+            railing(mut v, mut ids, mut m, p, from, to, along, side, level)
+        } else {
+            pales(mut v, mut ids, mut m, p, from, to, along, side, level)
+        }
+    }
+}
+
+fn pales(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, from: vec3, to: vec3, along: vec3, side: vec3, level: u32) {
+    let rail = beam(p, along)
+    for y in [0.24, 0.68] {
+        slab(mut v, mut ids, mut m, rail, from + Y * y - side * 0.022, to + Y * (y + 0.085) + side * 0.022, 0u32)
+    }
+    let count = ((to - from).len() * 6.0 + 0.5).trunc_i32().to_usize()
+    let pale = beam(p, Y)
+    for i in 0usize..count {
+        let mid = from + along * ((i.to_f32() + 0.5) / 6.0) + side * 0.022
+        let a = mid - along * 0.055 + Y * 0.045
+        let b = mid + along * 0.055 + Y * 0.045
+        let shoulder = Y * 0.845
+        let tip = mid + Y * 0.97
+        let thick = side * 0.021
+        let front = [a + thick, b + thick, b + thick + shoulder, tip + thick, a + thick + shoulder]
+        let back = [a, b, b + shoulder, tip, a + shoulder]
+        polygon(mut v, mut ids, mut m, pale, front, side)
+        polygon(mut v, mut ids, mut m, pale, back, -side)
+        if level > 1u32 {
+            continue
+        }
+        for k in 1usize..5usize {
+            let j = (k + 1usize) % 5usize
+            let edge = back[j] - back[k]
+            let mut n = cross(edge, side).normalize()
+            if dot(n, back[k] - mid - Y * 0.5) < 0.0 {
+                n = -n
+            }
+            polygon(mut v, mut ids, mut m, pale, [back[k], back[j], front[j], front[k]], n)
+        }
+    }
+}
+
+fn railing(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, from: vec3, to: vec3, along: vec3, side: vec3, level: u32) {
+    let bar = beam(p, along)
+    slab(mut v, mut ids, mut m, bar, from + Y * 0.085 - side * 0.016, to + Y * 0.105 + side * 0.016, 0u32)
+    slab(mut v, mut ids, mut m, bar, from + Y * 0.86 - side * 0.02, to + Y * 0.882 + side * 0.02, 0u32)
+    let count = ((to - from).len() * 8.0 + 0.5).trunc_i32().to_usize()
+    for i in 0usize..count {
+        let foot = from + along * ((i.to_f32() + 0.5) / 8.0)
+        spear(mut v, mut ids, mut m, p, foot, along, side, level)
+    }
+}
+
+// A square bar with a leaf-shaped point.
+fn spear(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, foot: vec3, along: vec3, side: vec3, level: u32) {
+    let rows = [vec2(0.0085, 0.03), vec2(0.0085, 0.905), vec2(0.021, 0.935), vec2(0.0, 1.0)]
+    let count = if level == 1u32 {
+        4usize
+    } else {
+        2usize
+    }
+    let single = beam(p, Y)
+    for f in 0usize..4usize {
+        let out = [along, side, -along, -side][f]
+        let wide = [side, along, side, along][f]
+        let first = m.vertex
+        for j in 0usize..count {
+            let row = if count == 2usize && j == 1usize {
+                vec2(0.0085, 0.96)
+            } else {
+                rows[j]
+            }
+            for k in 0usize..2usize {
+                let q = foot + Y * row.y + out * row.x + wide * (row.x * (k.to_f32() * 2.0 - 1.0))
+                point(mut v, mut m, single, q, out, vec2(row.y, k.to_f32() * 0.02) + vec2(0.0, foot.x + foot.z), SINGLE)
+            }
+            if j > 0usize {
+                cell(mut ids, mut m, first + 2usize * (j - 1usize), 2usize)
+            }
+        }
+    }
+}
+
+/// Steps of boards or iron: treads that stand out over the risers. `s` holds
+/// the steps from the lowest up, as they are walked on.
+pub fn steps(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, s: Solid, open: bool) {
+    let thick = if open {
+        0.022
+    } else {
+        0.042
+    }
+    for i in 0usize..s.count {
+        let lo = s.parts[i].lo
+        let hi = s.parts[i].hi
+        let along = if hi.x - lo.x >= hi.z - lo.z {
+            X
+        } else {
+            Z
+        }
+        // Where the step does not reach the border of the cell it ends in a
+        // riser, and the tread hangs over it.
+        let shy = vec3(if hi.x < 0.999 {
+            1.0
+        } else {
+            0.0
+        }, 0.0, if hi.z < 0.999 || hi.z > 0.999 && lo.y < 0.01 {
+            1.0
+        } else {
+            0.0
+        })
+        let near = vec3(if lo.x > 0.001 {
+            1.0
+        } else {
+            0.0
+        }, 0.0, 0.0)
+        let tread = beam(p, along)
+        slab(mut v, mut ids, mut m, tread, vec3(lo.x, hi.y - thick, lo.z) - near * 0.012, hi + shy * 0.012, 0u32)
+        if !open {
+            slab(mut v, mut ids, mut m, Place { ease: 0.0, ..tread }, lo + near * 0.018, vec3(hi.x, hi.y - thick, hi.z) - shy * 0.018, 48u32)
+        }
+    }
+    if open {
+        // Two flat strings carry the treads.
+        let way = vec3(0.0, 0.70710678, -0.70710678)
+        for x in [0.03, 0.93] {
+            let mut planes = [vec4(0.0); 8]
+            let box = walls(vec3(x, 0.0, 0.0), vec3(x + 0.04, 1.0, 1.0))
+            for k in 0usize..6usize {
+                planes[k] = box[k]
+            }
+            planes[6] = vec4(0.0, 0.70710678, 0.70710678, 0.70710678 * 1.02)
+            planes[7] = vec4(0.0, -0.70710678, -0.70710678, -0.70710678 * 0.78)
+            hull(mut v, mut ids, mut m, beam(p, way), planes, 0u32)
+        }
+    }
+}

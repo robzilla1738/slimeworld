@@ -1,0 +1,53 @@
+//! What only a builder in Creative has: the box tools, the sky and the state
+//! of the palette.
+
+use sandbox.{Game, Input, Tree}
+
+use crate.mesh.{Mesh}
+
+use crate.moment.{Moment}
+
+use crate.panels.{Hud}
+
+use crate.sound.{Sound}
+
+pub struct Studio {
+    /// The tab the palette shows, a group of `catalogue`.
+    pub group: i32,
+}
+
+/// Runs once a frame before the world moves. It may change the land and the
+/// pieces, and take buttons away from `input`. Returns a notice, or zero.
+pub fn step(mut s: Studio, mut g: Game, h: [f32], trees: [Tree], mut input: Input, keys: [f32], now: Moment, mut sound: Sound) -> i32 {
+    0
+}
+
+/// What its notices say. Its own numbers are 3600 to 3699.
+pub fn says(id: i32) -> str {
+    ""
+}
+
+/// Drawn over the world, below the hotbar.
+pub fn overlay(mut p: Hud, mut q: [f32], s: Studio, g: Game) {}
+
+/// Added to the meshes that are built anew each frame.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Studio, g: Game, h: [f32], time: f32) {}
+
+/// Whether it wants a key or the wheel for itself in this frame, by its code.
+/// The game then leaves it alone. Asked only while the world is shown.
+pub fn claims(s: Studio, g: Game, key: i32) -> bool {
+    false
+}
+
+/// The player has come to another region: let go of everything that belongs to
+/// a place.
+pub fn leave(mut s: Studio) {}
+
+/// Sixty-four words of the save. Whatever they hold, `restore` must cope.
+pub fn keep(s: Studio, mut words: [u32]) {
+    words[0] = s.group.to_u32()
+}
+
+pub fn restore(mut s: Studio, words: [u32]) {
+    s.group = clamp(words[0], 1u32, 13u32).to_i32()
+}

@@ -1,0 +1,528 @@
+//! What cutting a piece out of a material needs to know, and how a flat face
+//! of it becomes a mesh with eased edges.
+//! 
+//! A face is described in model space, turned into the world, and painted by
+//! its place there, so the pattern runs on from piece to piece.
+
+use sandbox.shapes.{leave}
+
+use crate.mesh.{Mesh, cell, face, vertex}
+
+/// Surfaces of the shader `craft` follow this number: first the materials by
+/// their own numbers, then these.
+pub const CRAFT: f32 = 100.0
+
+/// One even colour, given in place of the first texture coordinate.
+pub const PLAIN: f32 = 163.0
+
+/// The gold edges of a piece about to be set.
+pub const GHOST: f32 = 9.0
+
+/// What the shader is told about a face, see `shaders/surface/src/pattern`.
+/// Its left and right edge are corners of the building, or its lower and
+/// upper one ends the wall.
+pub const LEFT: i32 = 1
+
+pub const RIGHT: i32 = 2
+
+pub const FOOT: i32 = 4
+
+pub const HEAD: i32 = 8
+
+/// A cut across the grain.
+pub const END: i32 = 16
+
+/// Something above keeps rain and frost away.
+pub const DRY: i32 = 32
+
+/// One beam, trunk or ridge instead of a stack or a field of them.
+pub const SINGLE: i32 = 64
+
+/// Stones set around an arch.
+pub const RING: i32 = 128
+
+/// Edges are added to the tone, times this.
+const EDGES: f32 = 16.0
+
+@copy
+pub struct Paint {
+    pub kind: f32,
+    /// The colour from 0 to 15, plus half the brightness.
+    pub tint: f32,
+    /// Of a plain surface, 0xrrggbb.
+    pub rgb: f32,
+}
+
+pub fn made_of(m: i32, tone: i32) -> Paint {
+    Paint { kind: CRAFT + m.to_f32(), tint: tone.to_f32() + 0.5, rgb: 0.0 }
+}
+
+pub const WAYS: [vec3; 6] = [vec3(-1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, -1.0), vec3(0.0, 0.0, 1.0), vec3(0.0, -1.0, 0.0), vec3(0.0, 1.0, 0.0)]
+
+/// Where a part stands and which of the six faces of its cell nobody can see.
+/// The faces are numbered as in `shapes.covers`.
+@copy
+pub struct Place {
+    pub at: vec3,
+    pub turn: i32,
+    pub hidden: u32,
+    pub paint: Paint,
+    /// Metres that wear and tools took off its edges. None from far.
+    pub ease: f32,
+    /// The way the grain runs in model space. Zero for courses.
+    pub grain: vec3,
+    /// Edges that every face of it has.
+    pub edges: i32,
+    /// Where the same stuff goes on, by the lowest bits of `shapes.joins`.
+    pub joins: u32,
+    /// The sides that a gable of the same stuff covers in part. They are
+    /// drawn, but no edge is eased toward them.
+    pub flush: u32,
+}
+
+fn lost(p: Place, point: vec3, n: vec3) -> bool {
+    for i in 0usize..6usize {
+        if dot(WAYS[i], n) > 0.999 {
+            let reach = dot(point - vec3(0.5), WAYS[i])
+            return reach > 0.4995 && p.hidden >> i.to_u32() & 1u32 != 0u32
+        }
+    }
+    false
+}
+
+/// Nobody can see a face with this outward direction through this point.
+pub fn unseen(p: Place, point: vec3, n: vec3) -> bool {
+    lost(p, leave(p.turn, point, 1.0), leave(p.turn, n, 0.0))
+}
+
+/// The directions in which the two texture coordinates of a face grow, one
+/// for each metre. On a wall the first runs to the right and the second up.
+fn axes(p: Place, n: vec3) -> [vec3; 2] {
+    let grain = leave(p.turn, p.grain, 0.0)
+    if grain.len_sq() > 0.5 && abs(dot(grain, n)) < 0.9 {
+        let along = abs_way(grain)
+        return [along, cross(n, along)]
+    }
+    if abs(n.y) > 0.95 {
+        return [vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0)]
+    }
+    // Height counts along the slope, so courses meet at the hips of a roof.
+    let steep = sqrt(1.0 - n.y * n.y)
+    [cross(vec3(0.0, 1.0, 0.0), n) / steep, vec3(0.0, 1.0 / steep, 0.0)]
+}
+
+// The same way for a beam seen from any side.
+fn abs_way(v: vec3) -> vec3 {
+    if v.x + v.y * 1.1 + v.z * 1.2 < 0.0 {
+        -v
+    } else {
+        v
+    }
+}
+
+// Whether the same stuff goes on in this direction of the world.
+fn goes_on(p: Place, way: vec3) -> bool {
+    p.joins & side(way) != 0u32
+}
+
+// The bit of the side of a cell that faces this way.
+fn side(way: vec3) -> u32 {
+    for i in 0usize..6usize {
+        if dot(WAYS[i], way) > 0.99 {
+            return 1u32 << i.to_u32()
+        }
+    }
+    0u32
+}
+
+// The edges of an upright face in the world.
+fn edges(p: Place, n: vec3, right: vec3) -> i32 {
+    let mut found = p.edges
+    if n.y < -0.6 {
+        return found | DRY
+    }
+    if abs(n.y) > 0.05 || p.edges & (SINGLE | END | RING) != 0 {
+        return found
+    }
+    if !goes_on(p, -right) {
+        found |= LEFT
+    }
+    if !goes_on(p, right) {
+        found |= RIGHT
+    }
+    if !goes_on(p, WAYS[4]) {
+        found |= FOOT
+    }
+    if !goes_on(p, WAYS[5]) {
+        found |= HEAD
+    }
+    found
+}
+
+/// The cut across a beam or trunk: the grain meets this face head on.
+fn across(p: Place, n: vec3) -> bool {
+    p.edges & SINGLE != 0 && abs(dot(p.grain, n)) > 0.9
+}
+
+/// One vertex of a face, with a normal of its own in model space. `uv` names
+/// its place on the surface.
+pub fn point(mut v: [f32], mut m: Mesh, p: Place, q: vec3, n: vec3, uv: vec2, flags: i32) {
+    let at = p.at + leave(p.turn, q, 1.0)
+    let data = if p.paint.kind == PLAIN {
+        vec4(PLAIN, p.paint.tint, p.paint.rgb, 0.0)
+    } else {
+        vec4(p.paint.kind, p.paint.tint + flags.to_f32() * EDGES, uv)
+    }
+    vertex(mut v, mut m, at, leave(p.turn, n, 0.0), data)
+}
+
+const NO_BEVEL: [vec3; 1] = [vec3(0.0)]
+
+/// A flat convex face.
+pub fn polygon(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, ring: [vec3], n: vec3) {
+    facet(mut v, mut ids, mut m, p, ring, NO_BEVEL, n)
+}
+
+/// A flat convex face whose edges are eased where another face in sight meets
+/// it. `beside` has the normal of that face for each edge, from one corner to
+/// the next, or zero. Both faces round off half of the edge.
+pub fn facet(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, ring: [vec3], beside: [vec3], n: vec3) {
+    let count = ring.len()
+    if count < 3usize || unseen(p, ring[0], n) {
+        return
+    }
+    let out = leave(p.turn, n, 0.0)
+    if p.paint.kind == GHOST {
+        outline(mut v, mut ids, mut m, p, ring, out, n)
+        return
+    }
+    let way = axes(p, out)
+    let cut = across(p, n)
+    let flags = if cut {
+        p.edges | END
+    } else {
+        edges(p, out, way[0])
+    }
+    let mut middle = vec3(0.0)
+    for i in 0usize..count {
+        middle += leave(p.turn, ring[i], 1.0) / count.to_f32()
+    }
+    // A cut is measured from its middle, everything else in the world. A hair
+    // less than the face, or its border would belong to the next one too.
+    let from = if cut {
+        -middle
+    } else {
+        p.at + middle * 0.0004
+    }
+    let scale = if cut {
+        1.0
+    } else {
+        0.9996
+    }
+    let first = m.vertex
+    let eased = p.ease > 0.0 && beside.len() == count
+    for i in 0usize..count {
+        let q = if eased {
+            inset(p.ease, ring, beside, n, i)
+        } else {
+            ring[i]
+        }
+        let w = from + leave(p.turn, q, 1.0) * scale
+        point(mut v, mut m, p, q, n, vec2(dot(w, way[0]), dot(w, way[1])), flags)
+        if i > 1usize {
+            face(mut ids, mut m, first, first + i - 1usize, first + i)
+        }
+    }
+    if !eased {
+        return
+    }
+    for i in 0usize..count {
+        if beside[i].len_sq() < 0.5 {
+            continue
+        }
+        let j = (i + 1usize) % count
+        let base = m.vertex
+        for k in 0usize..2usize {
+            let at = if k == 0usize {
+                i
+            } else {
+                j
+            }
+            let mut sum = n
+            let mut planes = 1.0
+            for e in 0usize..2usize {
+                let other = beside[(at + count - e) % count]
+                if other.len_sq() > 0.5 {
+                    sum += other
+                    planes += 1.0
+                }
+            }
+            let size = sum.len()
+            // The middle of the arc that touches every face of this corner.
+            let q = ring[at] - sum * (p.ease * (planes / (size * size) - 1.0 / size))
+            let w = from + leave(p.turn, q, 1.0) * scale
+            point(mut v, mut m, p, q, sum / size, vec2(dot(w, way[0]), dot(w, way[1])), flags)
+        }
+        face(mut ids, mut m, first + i, first + j, base)
+        face(mut ids, mut m, first + j, base, base + 1usize)
+    }
+}
+
+// The corner `i` of a face, drawn back from each of its two edges that is
+// eased.
+fn inset(ease: f32, ring: [vec3], beside: [vec3], n: vec3, i: usize) -> vec3 {
+    let count = ring.len()
+    let before = (i + count - 1usize) % count
+    let after = (i + 1usize) % count
+    let a = inward(ring[before], ring[i], n, ring[after])
+    let b = inward(ring[i], ring[after], n, ring[before])
+    let ta = setback(ease, beside[before], n)
+    let tb = setback(ease, beside[i], n)
+    let c = dot(a, b)
+    let k = 1.0 / max(0.05, 1.0 - c * c)
+    ring[i] + a * ((ta - c * tb) * k) + b * ((tb - c * ta) * k)
+}
+
+fn inward(from: vec3, to: vec3, n: vec3, inside: vec3) -> vec3 {
+    let w = cross(n, to - from).normalize()
+    if dot(w, inside - from) < 0.0 {
+        -w
+    } else {
+        w
+    }
+}
+
+fn setback(ease: f32, other: vec3, n: vec3) -> f32 {
+    if other.len_sq() < 0.5 {
+        return 0.0
+    }
+    // The tangent of half the angle that both faces turn by.
+    let c = dot(other, n)
+    ease * sqrt(max(0.0, (1.0 - c) / max(0.05, 1.0 + c)))
+}
+
+// A ghost shows the edges of the smallest square around each face.
+fn outline(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, ring: [vec3], out: vec3, n: vec3) {
+    let way = axes(p, out)
+    let mut lo = vec2(9.0)
+    let mut hi = vec2(-9.0)
+    for i in 0usize..ring.len() {
+        let q = leave(p.turn, ring[i], 1.0)
+        let uv = vec2(dot(q, way[0]), dot(q, way[1]))
+        lo = min(lo, uv)
+        hi = max(hi, uv)
+    }
+    let first = m.vertex
+    for i in 0usize..ring.len() {
+        let q = leave(p.turn, ring[i], 1.0)
+        point(mut v, mut m, p, ring[i], n, (vec2(dot(q, way[0]), dot(q, way[1])) - lo) / max(hi - lo, vec2(0.001)), 0)
+        if i > 1usize {
+            face(mut ids, mut m, first, first + i - 1usize, first + i)
+        }
+    }
+}
+
+/// Cut a convex solid out of its planes: each face is a large square less
+/// what lies outside every other plane. A plane is an outward normal and its
+/// reach. The ninth plane only divides a corner between its two slopes.
+/// Faces that `skip` names lie on another part.
+pub fn hull(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, planes: [vec4], skip: u32) {
+    let mut seen = [false; 9]
+    let mut flush = [false; 9]
+    for i in 0usize..min(8usize, planes.len()) {
+        let n = planes[i].xyz
+        // Every point of a level or upright face lies on the border or none.
+        seen[i] = skip >> i.to_u32() & 1u32 == 0u32 && !unseen(p, vec3(0.5) + n * (planes[i].w - dot(n, vec3(0.5))), n)
+        flush[i] = p.flush & side(leave(p.turn, n, 0.0)) != 0u32
+    }
+    for i in 0usize..min(8usize, planes.len()) {
+        if !seen[i] {
+            continue
+        }
+        let n = planes[i].xyz
+        let helper = if abs(n.y) > 0.9 {
+            vec3(1.0, 0.0, 0.0)
+        } else {
+            vec3(0.0, 1.0, 0.0)
+        }
+        let u = cross(helper, n).normalize() * 2.0
+        let w = cross(n, u)
+        let mid = vec3(0.5) + n * (planes[i].w - dot(n, vec3(0.5)))
+        let mut ring = [vec3(0.0); 16]
+        ring[0] = mid - u - w
+        ring[1] = mid + u - w
+        ring[2] = mid + u + w
+        ring[3] = mid - u + w
+        let mut beside = [vec3(0.0); 16]
+        let mut count = 4usize
+        for j in 0usize..planes.len() {
+            if j == i || count == 0usize {
+                continue
+            }
+            let other = if j < 8usize && seen[j] && !flush[j] {
+                planes[j].xyz
+            } else {
+                vec3(0.0)
+            }
+            let mut kept = [vec3(0.0); 16]
+            let mut next = [vec3(0.0); 16]
+            let mut n_kept = 0usize
+            for k in 0usize..count {
+                let a = ring[k]
+                let b = ring[(k + 1usize) % count]
+                let da = dot(planes[j].xyz, a) - planes[j].w
+                let db = dot(planes[j].xyz, b) - planes[j].w
+                let leaves = da < -0.00001 && db > 0.00001
+                if da <= 0.00001 {
+                    kept[n_kept] = a
+                    next[n_kept] = if da >= -0.00001 && db > 0.00001 {
+                        other
+                    } else {
+                        beside[k]
+                    }
+                    n_kept += 1usize
+                }
+                if leaves || da > 0.00001 && db < -0.00001 {
+                    kept[n_kept] = a + (b - a) * (da / (da - db))
+                    next[n_kept] = if leaves {
+                        other
+                    } else {
+                        beside[k]
+                    }
+                    n_kept += 1usize
+                }
+            }
+            ring = kept
+            beside = next
+            count = n_kept
+        }
+        facet(mut v, mut ids, mut m, p, ring[0usize..count], beside[0usize..count], n)
+    }
+}
+
+pub fn walls(lo: vec3, hi: vec3) -> [vec4; 6] {
+    [vec4(-1.0, 0.0, 0.0, -lo.x), vec4(1.0, 0.0, 0.0, hi.x), vec4(0.0, 0.0, -1.0, -lo.z), vec4(0.0, 0.0, 1.0, hi.z), vec4(0.0, -1.0, 0.0, -lo.y), vec4(0.0, 1.0, 0.0, hi.y)]
+}
+
+/// A box. `skip` names the faces that lie on something: -X, +X, -Z, +Z, -Y
+/// and +Y of the model.
+pub fn slab(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, lo: vec3, hi: vec3, skip: u32) {
+    hull(mut v, mut ids, mut m, p, walls(lo, hi), skip)
+}
+
+/// A beam of a box, with its grain along `way`.
+pub fn beam(p: Place, way: vec3) -> Place {
+    Place { grain: way, edges: p.edges | SINGLE, ..p }
+}
+
+/// A round pole from `a` to `b`. `lids` has bit 0 for the end at `a` and bit 1
+/// for the one at `b`. The bark goes round the rim of a cut.
+pub fn pole(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, a: vec3, b: vec3, radius: f32, sides: usize, lids: u32) {
+    let way = (b - a).normalize()
+    let helper = if abs(way.y) > 0.9 {
+        vec3(1.0, 0.0, 0.0)
+    } else {
+        vec3(0.0, 1.0, 0.0)
+    }
+    let east = cross(helper, way).normalize()
+    let up = cross(way, east)
+    let long = (b - a).len()
+    // The bark runs on through poles that follow each other.
+    let from = dot(p.at + leave(p.turn, a, 1.0), leave(p.turn, way, 0.0))
+    let rim = if p.ease > 0.0 && lids != 0u32 {
+        min(0.012, radius * 0.12)
+    } else {
+        0.0
+    }
+    let first = m.vertex
+    let step = 6.2831853 / sides.to_f32()
+    let own = p.edges | SINGLE
+    for i in 0usize..sides + 1usize {
+        let t = step * i.to_f32()
+        let arm = east * t.cos() + up * t.sin()
+        for j in 0usize..2usize {
+            let s = j.to_f32()
+            point(mut v, mut m, p, a + (b - a) * s + arm * radius, arm, vec2(from + long * s, t * radius), own)
+        }
+        if i > 0usize {
+            cell(mut ids, mut m, first + 2usize * (i - 1usize), 2usize)
+        }
+    }
+    for j in 0usize..2usize {
+        if lids >> j.to_u32() & 1u32 == 0u32 {
+            continue
+        }
+        let out = way * (j.to_f32() * 2.0 - 1.0)
+        let middle = if j == 0usize {
+            a
+        } else {
+            b
+        }
+        if unseen(p, middle, out) {
+            continue
+        }
+        let base = m.vertex
+        for i in 0usize..sides {
+            let t = step * i.to_f32()
+            let arm = east * t.cos() + up * t.sin()
+            point(mut v, mut m, p, middle + arm * (radius - rim), out, vec2(t.cos(), t.sin()) * (radius - rim), own | END)
+            if i > 1usize {
+                face(mut ids, mut m, base, base + i - 1usize, base + i)
+            }
+        }
+        if rim > 0.0 {
+            let ring = m.vertex
+            for i in 0usize..sides + 1usize {
+                let t = step * i.to_f32()
+                let arm = east * t.cos() + up * t.sin()
+                let n = (arm + out).normalize()
+                point(mut v, mut m, p, middle + arm * (radius - rim), n, vec2(from + long * j.to_f32() + rim, t * radius), own)
+                point(mut v, mut m, p, middle + arm * radius, n, vec2(from + long * j.to_f32(), t * radius), own)
+                if i > 0usize {
+                    cell(mut ids, mut m, ring + 2usize * (i - 1usize), 2usize)
+                }
+            }
+        }
+    }
+}
+
+/// A body turned about an upright line: each row of `profile` is a radius and
+/// a height. With `lids` it is closed below and above.
+pub fn lathe(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, x: f32, z: f32, profile: [vec2], sides: usize, lids: bool) {
+    let first = m.vertex
+    let step = 6.2831853 / sides.to_f32()
+    let rows = profile.len()
+    for i in 0usize..sides + 1usize {
+        let t = step * i.to_f32()
+        let arm = vec3(t.cos(), 0.0, t.sin())
+        for j in 0usize..rows {
+            let slope = profile[min(j + 1usize, rows - 1usize)] - profile[j.saturating_sub(1usize)]
+            let n = vec3(arm.x * slope.y, -slope.x, arm.z * slope.y).normalize()
+            let q = vec3(x, profile[j].y, z) + arm * profile[j].x
+            let uv = if p.paint.kind == GHOST {
+                vec2((i % 2usize).to_f32(), j.to_f32())
+            } else {
+                vec2(t * 0.3, p.at.y + q.y)
+            }
+            point(mut v, mut m, p, q, n, uv, p.edges)
+            if i > 0usize && j > 0usize {
+                cell(mut ids, mut m, first + (i - 1usize) * rows + j - 1usize, rows)
+            }
+        }
+    }
+    if !lids || p.paint.kind == GHOST {
+        return
+    }
+    for j in [0usize, rows - 1usize] {
+        let mut ring = [vec3(0.0); 24]
+        for i in 0usize..min(sides, 24usize) {
+            let t = step * i.to_f32()
+            ring[i] = vec3(x + profile[j].x * t.cos(), profile[j].y, z + profile[j].x * t.sin())
+        }
+        polygon(mut v, mut ids, mut m, p, ring[0usize..min(sides, 24usize)], if j == 0usize {
+            WAYS[4]
+        } else {
+            WAYS[5]
+        })
+    }
+}

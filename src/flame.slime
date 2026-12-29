@@ -1,0 +1,39 @@
+//! Everything that burns: lanterns, fires, torches and candles.
+
+use sandbox.catalogue.{FIRE, LANTERN}
+
+use sandbox.piece.{item, lit, mount}
+
+use crate.masonry.{plain}
+
+use crate.mesh.{Mesh, campfire, lamp, simple_lamp}
+
+use crate.turning.{Stand, snuff, spin}
+
+/// One light. `level` is 1 near the eye and 3 far away.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, level: u32) {
+    let fine = level < 3u32
+    let first = m.vertex
+    let start = m.index
+    match item(s.look) {
+        LANTERN => {
+            // On a wall it hangs near the bracket, below a ceiling at the top.
+            let at = s.foot + match mount(s.look) {
+                0 => vec3(0.0),
+                1 => vec3(0.0, 0.25, -0.32),
+                _ => vec3(0.0, 0.35, 0.0),
+            }
+            if fine {
+                lamp(mut v, mut ids, mut m, at)
+            } else {
+                simple_lamp(mut v, mut ids, mut m, at)
+            }
+            spin(mut v, first, m.vertex, s)
+        },
+        FIRE => campfire(mut v, mut ids, mut m, s.foot + vec3(0.5, 0.0, 0.5), s.seed, fine),
+        _ => plain(mut v, mut ids, mut m, s.look, s.joins, s.foot, 0u32, s.shade, level),
+    }
+    if !lit(s.look) {
+        snuff(mut v, mut ids, mut m, first, start)
+    }
+}

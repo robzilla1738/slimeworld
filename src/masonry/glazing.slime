@@ -1,0 +1,144 @@
+//! Panes: glass in a painted frame, bars of iron and sheets of ice.
+
+use sandbox.catalogue.{GLASS, IRON, PINE_BOARDS}
+
+use sandbox.shapes.{ABOVE, BELOW, CROSS}
+
+use crate.masonry.stuff.{beam, slab, made_of, Place, SINGLE, WAYS}
+
+use crate.mesh.{Mesh}
+
+const Y: vec3 = vec3(0.0, 1.0, 0.0)
+
+/// White paint in the row of colours.
+const CHALK: i32 = 1
+
+/// A pane to the sides named in `mask`.
+pub fn pane(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, material: i32, mask: u32, joins: u32, tinted: bool, level: u32) {
+    let straight = mask == 3u32 || mask == 12u32
+    let wood = Place {
+        paint: made_of(if tinted || material == IRON {
+            IRON
+        } else {
+            PINE_BOARDS
+        }, if tinted || material == IRON {
+            0
+        } else {
+            CHALK
+        }),
+        hidden: 0u32,
+        ..p,
+    }
+    let framed = material == GLASS && level < 3u32
+    for axis in [0usize, 2usize] {
+        let ends = mask >> axis.to_u32() & 3u32
+        if ends == 0u32 {
+            continue
+        }
+        let along = WAYS[axis + 1usize]
+        let side = vec3(1.0, 0.0, 1.0) - along
+        let from = if ends & 1u32 != 0u32 {
+            0.0
+        } else {
+            0.5
+        }
+        let to = if ends & 2u32 != 0u32 {
+            1.0
+        } else {
+            0.5
+        }
+        let base = side * 0.5
+        if material == IRON {
+            grille(mut v, mut ids, mut m, wood, base + along * from, base + along * to, along, side, joins, level)
+            continue
+        }
+        let half = if material == GLASS {
+            0.007
+        } else {
+            0.03
+        }
+        // Faces that lie in the next pane are not there.
+        let mut skip = 0u32
+        for i in 0u32..2u32 {
+            if joins >> CROSS + axis.to_u32() + i & 1u32 != 0u32 && ends >> i & 1u32 != 0u32 {
+                skip |= 1u32 << axis.to_u32() + i
+            }
+        }
+        if joins & BELOW != 0u32 {
+            skip |= 16u32
+        }
+        if joins & ABOVE != 0u32 {
+            skip |= 32u32
+        }
+        slab(mut v, mut ids, mut m, Place {
+            ease: if material == GLASS {
+                0.0
+            } else {
+                p.ease
+            },
+            edges: p.edges | SINGLE,
+            ..p,
+        }, base + along * from - side * half, base + along * to + side * half + Y, skip)
+        if !framed {
+            continue
+        }
+        // A stout frame where the window ends, a slim bar where it goes on.
+        for i in 0u32..2u32 {
+            if ends >> i & 1u32 == 0u32 {
+                continue
+            }
+            let wide = if joins >> CROSS + axis.to_u32() + i & 1u32 != 0u32 {
+                0.013
+            } else {
+                0.05
+            }
+            let x = i.to_f32() * (1.0 - wide)
+            let deep = thickness(wide)
+            slab(mut v, mut ids, mut m, beam(wood, Y), base + along * x - side * deep, base + along * (x + wide) + side * deep + Y, 0u32)
+        }
+        for i in 0u32..2u32 {
+            let wide = if joins & BELOW << i != 0u32 {
+                0.013
+            } else {
+                0.05
+            }
+            let y = i.to_f32() * (1.0 - wide)
+            let deep = thickness(wide) - 0.002
+            slab(mut v, mut ids, mut m, beam(wood, along), base + along * from + Y * y - side * deep, base + along * to + Y * (y + wide) + side * deep, 0u32)
+        }
+        if !tinted && level == 1u32 {
+            slab(mut v, mut ids, mut m, beam(wood, along), base + along * from + Y * 0.489 - side * 0.015, base + along * to + Y * 0.511 + side * 0.015, 0u32)
+            if straight {
+                slab(mut v, mut ids, mut m, beam(wood, Y), base + along * 0.489 - side * 0.016, base + along * 0.511 + side * 0.016 + Y, 0u32)
+            }
+        }
+    }
+    if framed && !straight {
+        slab(mut v, mut ids, mut m, beam(wood, Y), vec3(0.465, 0.0, 0.465), vec3(0.535, 1.0, 0.535), 0u32)
+    }
+}
+
+fn thickness(wide: f32) -> f32 {
+    if wide > 0.03 {
+        0.038
+    } else {
+        0.02
+    }
+}
+
+// Square bars, held by two flat rails.
+fn grille(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, from: vec3, to: vec3, along: vec3, side: vec3, joins: u32, level: u32) {
+    let count = ((to - from).len() * 8.0 + 0.5).trunc_i32().to_usize()
+    let half = (along + side) * 0.009
+    for i in 0usize..count {
+        let foot = from + along * ((i.to_f32() + 0.5) / 8.0)
+        slab(mut v, mut ids, mut m, beam(p, Y), foot - half, foot + half + Y, if level == 1u32 {
+            0u32
+        } else {
+            48u32
+        })
+    }
+    for y in [0.12, 0.86] {
+        slab(mut v, mut ids, mut m, beam(p, along), from + Y * y - side * 0.016, to + Y * (y + 0.024) + side * 0.016, 0u32)
+    }
+}

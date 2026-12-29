@@ -1,0 +1,89 @@
+//! Flying in Creative: pace, easing and the ceiling of the sky.
+
+use crate.game.{ground, EYE, Game, Input}
+
+/// Highest the feet can rise, in metres above the lake.
+pub const SKY: f32 = 420.0
+
+// Two presses of Space within this time start or end a flight.
+const TWICE: f32 = 0.3
+
+/// Notes a press of the jump key. True when it is the second of two.
+pub fn tapped(mut g: Game, jump: bool, dt: f32) -> bool {
+    let pressed = jump && !g.jump_down
+    g.jump_down = jump
+    g.tap = max(0.0, g.tap - dt)
+    if !pressed {
+        return false
+    }
+    let second = g.tap > 0.0
+    g.tap = if second {
+        0.0
+    } else {
+        TWICE
+    }
+    second
+}
+
+/// The level pace. High above the ground a held sprint grows to forty metres
+/// a second.
+fn pace(mut g: Game, h: [f32], k: Input, dt: f32) -> f32 {
+    let feet = g.eye.y - EYE
+    let high = feet - max(0.0, ground(h, g.eye.x, g.eye.z)) > 60.0
+    g.rush = if k.sprint && high {
+        min(1.0, g.rush + dt * 0.5)
+    } else {
+        max(0.0, g.rush - dt * 2.0)
+    }
+    if k.sprint {
+        23.0 + 17.0 * g.rush
+    } else {
+        11.0
+    }
+}
+
+/// Set the speed of this tick. The keys follow the heading, never the pitch,
+/// so building stays level.
+pub fn fly(mut g: Game, h: [f32], k: Input, dt: f32) {
+    g.gliding = false
+    g.sneaking = false
+    let s = g.yaw.sin()
+    let c = g.yaw.cos()
+    let push = max(1.0, sqrt(k.forward * k.forward + k.strafe * k.strafe))
+    let level = pace(mut g, h, k, dt) / push
+    let rise = if k.sprint {
+        18.0
+    } else {
+        8.0
+    }
+    let climb = if k.jump {
+        1.0
+    } else if k.down {
+        -1.0
+    } else {
+        0.0
+    }
+    let wish = vec3((k.forward * s + k.strafe * c) * level, climb * rise, (k.strafe * s - k.forward * c) * level)
+    // Nine tenths of the pace in .3 s, and a dead stop within .25 s.
+    let flat = if k.forward == 0.0 && k.strafe == 0.0 {
+        1.0 - exp(-16.0 * dt)
+    } else {
+        1.0 - exp(-7.7 * dt)
+    }
+    let steep = if climb == 0.0 {
+        1.0 - exp(-16.0 * dt)
+    } else {
+        1.0 - exp(-7.7 * dt)
+    }
+    let mut v = g.velocity + (wish - g.velocity) * vec3(flat, steep, flat)
+    if wish.xz == vec2(0.0) && v.xz.len_sq() < 0.16 {
+        v.x = 0.0
+        v.z = 0.0
+    }
+    if climb == 0.0 && abs(v.y) < 0.4 {
+        v.y = 0.0
+    }
+    // The last twenty metres slow the climb to nothing.
+    v.y = min(v.y, max(0.0, SKY - (g.eye.y - EYE)) * 1.2)
+    g.velocity = v
+}

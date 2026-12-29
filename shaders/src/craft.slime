@@ -1,0 +1,290 @@
+//! The surfaces of everything built. A vertex names a surface with 100 and
+//! more, see `src/masonry.slime`. The package `surface` says what each looks
+//! like, and this file lights it.
+
+use surface.pattern.{grain, has, matte, DRY, END, FOOT, HEAD, Skin, Spot, WHOLE}
+
+use surface.wood.{timber}
+
+use surface.stone.{masonry}
+
+use surface.roof.{covering}
+
+use surface.ground.{soft}
+
+use light.{
+    Frame,
+    atmosphere,
+    blend,
+    bounce,
+    develop,
+    lightning,
+    mist,
+    positive,
+    ramp,
+    sat,
+    storm,
+    sunlight,
+    torchlight,
+}
+
+use light.lamps.{received}
+
+@copy
+pub struct Clad {
+    @builtin(position)
+    pub clip: vec4,
+    @location(0)
+    pub point: vec3,
+    @location(1)
+    pub normal: vec3,
+    /// Surface with 256 for each edge added, brightness, then the place on
+    /// the face in metres.
+    @location(2)
+    pub mat: vec4,
+    /// Its colour, and whether that is a pigment.
+    @location(3)
+    pub rgb: vec4,
+}
+
+const FIRST: f32 = 100.0
+
+const PLAIN: f32 = 163.0
+
+/// The picture is developed for forest and ground, which are dark. In that
+/// light stone and lime would burn out with all that they really throw back.
+const THROWN: f32 = 0.68
+
+/// In a vertex the edges of `pattern` are added to the tone, times this.
+const EDGES: f32 = 16.0
+
+/// The colour of what takes pigment while it has none, and of what has but
+/// one colour.
+fn bare(m: i32) -> vec3 {
+    match m {
+        17 => vec3(0.690, 0.655, 0.565), // glazed tile
+        18 => vec3(0.600, 0.540, 0.425), // lime plaster
+        19 => vec3(0.610, 0.525, 0.385), // half timber
+        30 => vec3(0.332, 0.584, 0.672), // glacier ice
+        31 => vec3(0.624, 0.745, 0.716), // glass
+        32 => vec3(0.205, 0.105, 0.462), // fluorite
+        34 => vec3(0.610, 0.545, 0.425), // felted wool
+        _ => vec3(0.4),
+    }
+}
+
+fn dye(tone: i32) -> vec3 {
+    match tone {
+        1 => vec3(0.690, 0.655, 0.565), // chalk
+        2 => vec3(0.202, 0.227, 0.254), // slate
+        3 => vec3(0.031, 0.032, 0.035), // charcoal
+        4 => vec3(0.560, 0.301, 0.052), // ochre
+        5 => vec3(0.340, 0.082, 0.030), // rust
+        6 => vec3(0.430, 0.036, 0.026), // poppy
+        7 => vec3(0.052, 0.104, 0.300), // lupine
+        8 => vec3(0.114, 0.175, 0.056), // moss
+        9 => vec3(0.195, 0.102, 0.238), // heather
+        _ => vec3(0.147, 0.068, 0.032), // bark
+    }
+}
+
+// Leaves and fluorite have tones of their own.
+fn coat(m: i32, tone: i32) -> vec4 {
+    if tone == 0 {
+        return vec4(bare(m), 0.0)
+    }
+    if m == 36 {
+        return vec4(0.332 + 0.4 * (tone - 1).to_f32(), 0.107, 0.051, 1.0)
+    }
+    if m == 32 {
+        return vec4(0.112, 0.527, 0.558, 0.0)
+    }
+    vec4(dye(tone), 1.0)
+}
+
+fn linear_light(rgb: f32) -> vec3 {
+    let n = rgb.trunc_i32()
+    let v = vec3((n / 65536).to_f32(), (n / 256 % 256).to_f32(), (n % 256).to_f32()) * (1.0 / 255.0)
+    v * (v * (v * 0.305306 + vec3(0.682171)) + vec3(0.012523))
+}
+
+/// A vertex of a built surface, at its place in the world.
+pub fn dressed(p: vec3, n: vec3, m: vec4, f: Frame) -> Clad {
+    let v = vec3(p.x, p.y * f.front.w, p.z) - f.eye.xyz
+    let z = dot(v, f.front.xyz)
+    let clip = vec4(dot(v, f.east.xyz) * f.east.w, dot(v, f.up.xyz) * f.up.w, z - 0.14, z)
+    let whole = floor(m.y)
+    let edges = floor(whole / EDGES)
+    let rgb = if m.x == PLAIN {
+        vec4(linear_light(m.z), 0.0)
+    } else {
+        coat((m.x - FIRST).trunc_i32(), (whole - edges * EDGES).trunc_i32())
+    }
+    Clad {
+        clip: clip,
+        point: p,
+        normal: n,
+        mat: vec4(m.x + edges * 256.0, (m.y - whole) * 2.0, m.zw),
+        rgb: rgb,
+    }
+}
+
+@gpu(vertex)
+pub fn fitted(@location(0) p: vec3, @location(1) n: vec3, @location(2) m: vec4, @binding(0, 0) @uniform f: Frame) -> Clad {
+    dressed(p, n, m, f)
+}
+
+/// What reaches a surface: sky, sun, lamps and lightning. `local` is what
+/// `lamps.received` tells about the place.
+pub fn daylight(f: Frame, n: vec3, sh: f32, local: vec4) -> vec3 {
+    let skylight = mix(0.79, 1.0, sat(sh + 0.68 * storm(f))) * local.w
+    let bolt = vec3(sin(f.bolt.z) * 0.86, 0.51, cos(f.bolt.z) * -0.86)
+    bounce(f, n.y) * skylight + lightning(f) * (1.32 * positive(dot(n, bolt))) + f.source.xyz * (positive(dot(n, f.sun.xyz)) * sh * (1.0 - 0.31 * ramp(0.61, 0.94, f.sun.y))) + local.xyz
+}
+
+fn surface(s: Spot, m: i32, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    if m < 7 {
+        return timber(s, m, rock, relief, linear)
+    }
+    if m < 20 || m == 28 {
+        return masonry(s, m, rock, relief, linear)
+    }
+    if m < 25 {
+        return covering(s, m, rock, relief, linear)
+    }
+    soft(s, m, rock, relief, linear)
+}
+
+/// What years outside do to a wall: a damp foot, dark runs below its head,
+/// and rain that soaks in and stands on top.
+fn weathered(s: Spot, k: Skin, wet: f32, rock: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.27), vec2(0.6, 0.3))
+    let up = ramp(0.35, 0.95, s.normal.y)
+    let mut skin = k
+    if has(s, FOOT) && abs(s.normal.y) < 0.7 {
+        let rise = ramp(0.16 + 0.36 * slow.x, 0.0, fract(s.at.y))
+        skin.rgb = skin.rgb * (vec3(1.0) - vec3(0.34, 0.31, 0.38) * rise)
+    }
+    if has(s, DRY) {
+        return skin
+    }
+    if has(s, HEAD) && !has(s, END) && abs(s.normal.y) < 0.7 {
+        let run = grain(rock, linear, s, vec2(2.3, 0.07), vec2(0.1, 0.9))
+        let long = 0.15 + 0.75 * run.x
+        let streak = ramp(0.46, 0.74, run.y) * ramp(long, 0.0, 1.0 - fract(s.at.y)) * (1.0 - k.metal)
+        skin.rgb = skin.rgb * (1.0 - 0.24 * streak)
+    }
+    let soak = wet * mix(0.35 + 0.65 * ramp(0.35, 0.6, slow.x), 1.0, up)
+    let porous = ramp(0.2, 0.8, k.rough)
+    skin.rgb = skin.rgb * (1.0 - 0.36 * soak * porous)
+    skin.rough = mix(k.rough, 0.24, soak * mix(0.55, 0.92, up))
+    // Water fills the hollows of what lies level.
+    let pool = wet * ramp(0.96, 0.995, s.normal.y) * ramp(0.55, 0.38, slow.x + 0.3 * (k.open - 0.7)) * ramp(0.95, 0.75, k.sheer + 0.6)
+    skin.slope = skin.slope * (1.0 - 0.9 * pool)
+    skin.rough = mix(skin.rough, 0.05, pool)
+    skin
+}
+
+@gpu(fragment)
+pub fn clad(v: Clad, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: texture2d<f32>, @binding(0, 2) linear: sampler, @binding(0, 4) depth: depth_texture2d, @binding(0, 5) tap: comparison_sampler, @binding(0, 9) valley: depth_texture2d, @binding(0, 10) relief: texture2d<f32>, @binding(0, 14) index: texture2d<f32>, @binding(0, 15) bricks: texture2d<f32>) -> @location(0) vec4 {
+    let p = v.point
+    let n = v.normal.normalize()
+    let d = p - f.eye.xyz * vec3(1.0, f.front.w, 1.0)
+    let view = -d.normalize()
+    // How the place on the surface moves over the screen gives its two axes.
+    let dx = dpdx(v.mat.zw)
+    let dy = dpdy(v.mat.zw)
+    let px = dpdx(p)
+    let py = dpdy(p)
+    let a = cross(py, n)
+    let b = cross(n, px)
+    let area = dot(px, a)
+    let scale = sign(area) / max(0.000000001, abs(area))
+    let along = (a * dx.x + b * dy.x) * scale
+    let across = (a * dx.y + b * dy.y) * scale
+    let long = max(px.len(), py.len())
+    let short = min(px.len(), py.len())
+    let packed = floor(v.mat.x + 0.5)
+    let edges = floor(packed / 256.0)
+    let kind = packed - edges * 256.0
+    let gone = fract(v.mat.z)
+    let edges = edges.trunc_i32()
+    let single = edges / WHOLE % 2 == 1
+    let own = floor(p * vec3(step(abs(along.x)), step(abs(along.y)), step(abs(along.z))))
+    let left = if single {
+        vec2(own.x + own.y * 7.0, own.z + own.y * 13.0)
+    } else {
+        floor(p.xz - along.xz * gone + vec2(0.5))
+    }
+    let s = Spot {
+        at: v.mat.zw,
+        dx: dx,
+        dy: dy,
+        wide: 0.55 * long + 0.25 * short,
+        point: p,
+        normal: n,
+        left: left,
+        right: floor(p.xz + along.xz * (1.0 - gone) + vec2(0.5)),
+        sun: vec3(dot(f.sun.xyz, along), dot(f.sun.xyz, across), dot(f.sun.xyz, n)),
+        eye: vec3(dot(view, along), dot(view, across), dot(view, n)),
+        edges: edges,
+        rgb: v.rgb.xyz,
+        dyed: v.rgb.w,
+    }
+    let mut k = matte(v.rgb.xyz, 0.7)
+    if kind != PLAIN {
+        k = weathered(s, surface(s, (kind - FIRST).trunc_i32(), rock, relief, linear), f.climate.y, rock, linear)
+    }
+    let tilted = (n - along * k.slope.x - across * k.slope.y).normalize()
+    // A slope that leans away from the eye shows its near side instead.
+    let norm = (tilted + view * max(0.0, 0.03 - dot(tilted, view))).normalize()
+    let turn = dpdx(norm).len() + dpdy(norm).len()
+    let cloud_uv = (p.xz + f.sun.xz * (151.0 - p.y) / max(0.13, f.sun.y)) * 0.00143
+    let patch = rock.sample_level(linear, cloud_uv + vec2(0.00051, 0.000134) * f.eye.w + vec2(0.0, 0.138), 2.0)
+    let shade = ramp(0.482, 0.742, patch.x + 0.15 * (patch.z - 0.5)) * ramp(8.0, 126.0, d.len())
+    let gloom = storm(f)
+    let sh = sunlight(f, p + n * 0.059, depth, valley, tap) * (1.0 - 0.71 * shade) * (1.0 - 0.94 * gloom)
+    if f.front.w < 0.0 && p.y < 0.0 {
+        discard()
+    }
+    let local = received(f, p, n, index, bricks, linear)
+    let open = k.open * v.mat.y
+    let facing = dot(norm, f.sun.xyz)
+    let direct = mix(positive(facing), sat(facing * 0.6 + 0.4), k.sheer) * ramp(-0.12, 0.06, dot(n, f.sun.xyz) + k.sheer) * sh * k.lit * mix(1.0, v.mat.y, 0.35) * (1.0 - 0.31 * ramp(0.61, 0.94, f.sun.y))
+    let bolt = vec3(sin(f.bolt.z) * 0.86, 0.51, cos(f.bolt.z) * -0.86)
+    let skylight = mix(0.79, 1.0, sat(sh + 0.68 * gloom)) * local.w * open
+    let mut light = bounce(f, norm.y) * skylight + lightning(f) * (1.32 * positive(dot(norm, bolt)) * open) + f.source.xyz * direct + local.xyz * mix(open, 1.0, 0.4)
+    if f.world.x == 1.0 || f.world.y > 0.0 {
+        light += torchlight(f, d, positive(dot(norm, view))) * open
+    }
+    // Leaves, snow and ice pass on the sun that falls on their far side.
+    let against = positive(dot(view, -f.sun.xyz))
+    light += f.source.xyz * (k.sheer * against * against * 0.55 * sh * k.open)
+    let rough = sqrt(sat(k.rough * k.rough + turn * turn * 0.18))
+    let toward = positive(dot(norm, view))
+    let base = blend(vec3(0.04), k.rgb, k.metal)
+    let glance = pow(1.0 - toward, 5.0)
+    let mirror = base + (max(vec3(1.0 - rough), base) - base) * glance
+    let back = norm * (2.0 * dot(norm, view)) - view
+    let clear = blend(atmosphere(f, back), vec3(0.149, 0.191, 0.216) * (0.12 + 0.88 * f.sun.w), gloom) + lightning(f)
+    let ground = bounce(f, -0.4) * vec3(0.32, 0.33, 0.24)
+    let sky = blend(ground, clear, ramp(-0.12 - 0.5 * rough, 0.1 + 0.5 * rough, back.y)) * (1.0 - f.world.y)
+    let around = blend(sky, bounce(f, back.y) * 0.8, rough * 0.7) * (local.w * open * open) + local.xyz * (0.25 * open)
+    let half = (f.sun.xyz + view).normalize()
+    let nh = positive(dot(norm, half))
+    let lh = positive(dot(view, half))
+    let r4 = max(0.00002, rough * rough * rough * rough)
+    let peak = nh * nh * (r4 - 1.0) + 1.0
+    let lobe = min(24.0, r4 / (4.0 * peak * peak * max(0.1, lh * lh) * (rough * rough + 0.5)))
+    let lit = k.rgb * (THROWN * (1.0 - k.metal)) * light * (1.0 - glance * (1.0 - rough)) + mirror * around * (1.0 - 0.55 * rough) + mirror * f.source.xyz * (lobe * positive(facing) * sh * k.lit) + k.rgb * k.glow
+    vec4(develop(mist(f, lit, p, d)), 1.0)
+}
+
+// Drops the axis that a trunk runs along, so that all of it has one number.
+fn step(along: f32) -> f32 {
+    if along > 0.5 {
+        0.0
+    } else {
+        1.0
+    }
+}

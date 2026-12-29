@@ -1,127 +1,161 @@
 //! Slimeworld simulation. Distances are metres and positive yaw turns right from north (-Z).
 
-@copy
-pub struct Tree {
-    pub x: f32,
-    pub z: f32,
-    pub height: f32,
-    pub cut: bool,
-}
-
-/// The lower corner of a one-metre building cell.
-@copy
-pub struct Block {
-    pub x: i32,
-    pub y: i32,
-    pub z: i32,
-    pub kind: i32,
-}
-
-/// Eight sides with four vertices each, then a shared crown point.
-@copy
-pub struct Boulder {
-    pub id: i32,
-    pub center: vec3,
-    pub size: f32,
-    pub points: [vec3; 33],
-}
-
-@copy
-pub struct Input {
-    pub strafe: f32,
-    pub forward: f32,
-    pub look_x: f32,
-    pub look_y: f32,
-    pub jump: bool,
-    pub sprint: bool,
-    pub down: bool,
-    pub mine: bool,
-    pub place: bool,
-    pub fly: bool,
-    pub creative: bool,
-    pub home: bool,
-    pub select: i32,
-    pub craft: i32,
-}
-
 pub mod volume
 
-use volume.{Volume}
+pub mod game
 
-pub struct Game {
-    pub region_x: i32,
-    pub region_z: i32,
-    pub cuts: Volume,
-    pub realm: i32,
-    pub depth: f32,
-    pub offset: vec2,
-    pub eye: vec3,
-    pub yaw: f32,
-    pub pitch: f32,
-    pub flying: bool,
-    pub gliding: bool,
-    pub swimming: bool,
-    pub grounded: bool,
-    pub creative: bool,
-    pub selected: i32,
-    pub stock: [i32; 22],
-    pub blocks: [Block; 4096],
-    pub count: i32,
-    cargo: [i32; 4096],
-    mill_clock: f32,
-    pub rocks: [Boulder; 128],
-    pub rock_count: usize,
-    pub rock_marks: [u32; 12288],
-    pub rock_id: i32,
-    pub rock_size: f32,
-    pub target: vec3,
-    pub normal: vec3,
-    pub origin: vec3,
-    pub hit: i32,
-    pub progress: f32,
-    pub ghost: Block,
-    pub sound: i32,
-    pub revision: i32,
-    pub notice: i32,
-    pub gained: i32,
-    pub quantity: i32,
-    pub extra: i32,
-    pub extra_quantity: i32,
-    pub strike: bool,
-    pub impact: vec3,
-    pub impact_normal: vec3,
-    pub impact_origin: vec3,
-    pub impact_size: f32,
-    pub mined: i32,
-    pub felled: i32,
-    velocity: vec3,
-    stride: f32,
-    object: i32,
-    cooldown: f32,
-    action: i32,
-    brush: vec3,
-    protect_ground: bool,
+pub mod piece
+
+pub mod catalogue
+
+pub mod shapes
+
+pub mod holds
+
+pub mod lamps
+
+pub mod jetty
+
+pub mod recipes
+
+pub mod station
+
+pub mod nature
+
+pub mod yields
+
+pub mod build
+
+pub mod edit
+
+pub mod journal
+
+pub mod belt
+
+pub mod place
+
+pub mod flight
+
+pub mod furnish
+
+pub mod ledger
+
+pub mod legacy
+
+pub use game.{
+    region_center,
+    Tree,
+    Block,
+    Boulder,
+    Input,
+    Game,
+    Event,
+    PLACED,
+    TAKEN,
+    OPENED,
+    SHUT,
+    LIT_UP,
+    PUT_OUT,
+    EYE,
+    BODY,
+    WIDTH,
+    EDGE,
+    SOIL,
+    TREE,
+    ROCK,
+    MAX_STOCK,
+    empty,
+    block,
+    mined,
+    climate,
+    biome,
+    ground,
+    radius,
+    vault,
+    roof,
+    interrupt,
+    distance_squared,
+    in_hand,
+    equip,
+    take_up,
+    fresh,
+    idle,
 }
 
-const EYE: f32 = 1.68
+pub use ledger.{save}
 
-const BODY: f32 = 1.8
+use game.{
+    IDLE,
+    WAIT_RELEASE,
+    along,
+    announce,
+    bonus,
+    vertex,
+    settle,
+    clear_events,
+    gather,
+    grasp,
+    key_slot,
+}
 
-const WIDTH: f32 = 0.29
+use piece.{item, key}
 
-const REACH: f32 = 10.0
+use catalogue.{
+    placeable,
+    slot,
+    ROUGH,
+    CRYSTAL,
+    METAL,
+    ICE,
+    DRESSED,
+    RENDER,
+    TILE,
+    LOAM,
+    GRIT,
+    POWDER,
+    FELT,
+    LEAF,
+    STRAW,
+}
 
-const EDGE: f32 = 191.65
+use shapes.{BEYOND, Contact, cylinder}
 
-const LIMIT: i32 = 4096
+use holds.{full}
 
-const SOIL: i32 = -1
+use build.{refusal, room, sight, strip, summit, undermine}
 
-const TREE: i32 = -2
+use recipes.{lacks, make, pay}
 
-pub const ROCK: i32 = -3
+use journal.{begin}
 
-const TOOL: i32 = 1
+pub use station.{
+    Mill,
+    configure,
+    mill,
+    nearby_crate,
+    nearby_station,
+    output_ready,
+    produce,
+    products,
+    seconds,
+    stored_count,
+    stored_item,
+    transfer,
+}
+
+use furnish.{HAND, touch}
+
+use belt.{held_item}
+
+use place.{on_ground, on_piece}
+
+use cues.{GRASS, DIRT, ROCK as STONE, SAND, SNOW, WOOD, SHALLOWS, LITTER, MASONRY}
+
+/// The longest reach of any hand.
+const REACH: f32 = 12.0
+
+/// The pick.
+pub const TOOL: i32 = 1
 
 const LOG: i32 = 2
 
@@ -163,83 +197,9 @@ const KIT: i32 = 20
 
 const GLIDER: i32 = 21
 
-const MAX_STOCK: i32 = 999999
-
-const IDLE: i32 = 0
-
 const MINING: i32 = 1
 
 const PLACING: i32 = 2
-
-const WAIT_RELEASE: i32 = 3
-
-fn empty() -> Block {
-    Block { x: 0, y: 0, z: 0, kind: 0 }
-}
-
-fn vertex(x: i32, z: i32) -> usize {
-    ((z + 192) * 385 + x + 192).to_usize()
-}
-
-// Each word fits exactly in one binary32 save slot, including the high bit.
-pub fn mined(g: Game, id: i32) -> bool {
-    if id < 0 || id >= 294912 {
-        return false
-    }
-    let i = id.to_usize()
-    g.rock_marks[i / 24usize] & 1u32 << (i % 24usize).to_u32() != 0u32
-}
-
-// Two continuous axes let the ground and tree line blend across the passes.
-// The central band stays open around the lake and its two islands.
-pub fn climate(p: vec2) -> vec2 {
-    let reach = max(abs(p.x), abs(p.y))
-    if reach > 192.0 {
-        let x = p.x + 64.0 * sin(p.y * 0.0091)
-        let z = p.y + 81.0 * sin(p.x * 0.0072)
-        let u = 1.45 * sin(x * 0.0041 + z * 0.0026) + 0.46 * sin(z * 0.011)
-        let v = 1.32 * sin(z * 0.0059 - x * 0.0021) + 0.61 * cos(x * 0.015)
-        let far = vec2(clamp(u, -1.0, 1.0), clamp(v, -1.0, 1.0))
-        if reach > 302.0 {
-            return far
-        }
-        let t = (reach - 192.0) / 110.0
-        return basin_climate(p) + (far - basin_climate(p)) * (t * t * (3.0 - 2.0 * t))
-    }
-    basin_climate(p)
-}
-
-fn basin_climate(p: vec2) -> vec2 {
-    let x = p.x + 7.0 * sin(p.y * 0.051) + 3.0 * sin((p.x + p.y) * 0.079)
-    let z = p.y + 9.0 * sin(p.x * 0.04) + 3.0 * sin((p.y - p.x) * 0.085)
-    let side = clamp((abs(x) - 55.0) / 47.0, 0.0, 1.0)
-    let north = clamp((-z - 4.0) / 36.0, 0.0, 1.0)
-    let south = clamp((z - 45.0) / 51.0, 0.0, 1.0)
-    vec2(sign(x) * side * side * (3.0 - 2.0 * side), south * south * (3.0 - 2.0 * south) - north * north * (3.0 - 2.0 * north))
-}
-
-pub fn biome(p: vec2) -> i32 {
-    let c = climate(p)
-    if c.x < -0.5 {
-        return if c.y < -0.5 {
-            2
-        } else {
-            1
-        }
-    }
-    if c.x > 0.5 {
-        return if c.y < -0.5 {
-            3
-        } else {
-            5
-        }
-    }
-    if c.y > 0.5 {
-        4
-    } else {
-        0
-    }
-}
 
 pub fn biome_name(id: i32) -> str {
     match id {
@@ -252,127 +212,105 @@ pub fn biome_name(id: i32) -> str {
     }
 }
 
-// Clearings in the original seeded forest, overlooking the valleys to the north.
-pub fn region_center(id: i32) -> vec2 {
-    match id {
-        1 => vec2(-118.0, 29.0),
-        2 => vec2(-157.0, -107.0),
-        3 => vec2(119.0, -49.0),
-        4 => vec2(-19.0, 132.0),
-        5 => vec2(143.0, 65.0),
-        _ => vec2(0.0),
+// A critically damped approach. A changing posture eases out of rest and
+// into its target without overshoot, at any tick rate.
+pub fn ease(mut state: vec2, target: f32, rate: f32, dt: f32) {
+    let offset = state.x - target
+    let drive = (state.y + offset * rate) * dt
+    let fade = exp(-rate * dt)
+    state = vec2(target + (offset + drive) * fade, (state.y - drive * rate) * fade)
+}
+
+const CROUCH: f32 = 0.61
+
+/// Where the head is held. `eye` marks the standing height above the boots,
+/// so a crouch or a stride onto a ledge never disturbs the footing.
+pub fn view(g: Game) -> vec3 {
+    g.eye + vec3(0.0, g.ledge.x - CROUCH * g.crouch.x, 0.0)
+}
+
+fn piece_tread(id: i32) -> i32 {
+    match catalogue.sound(id) {
+        ROUGH | CRYSTAL | METAL | ICE => STONE,
+        DRESSED | RENDER | TILE => MASONRY,
+        LOAM => DIRT,
+        GRIT => SAND,
+        POWDER => SNOW,
+        FELT => GRASS,
+        LEAF | STRAW => LITTER,
+        _ => WOOD,
     }
 }
 
-/// Interpolate on the exact triangle underfoot, including along the outer seam.
-pub fn ground(h: [f32], x: f32, z: f32) -> f32 {
-    volume.ground(h, x, z)
-}
-
-fn overlaps(x: f32, z: f32, r: f32, b: Block) -> bool {
-    abs(x - (b.x.to_f32() + 0.5)) < 0.5 + r && abs(z - (b.z.to_f32() + 0.5)) < 0.5 + r
-}
-
-/// Small pieces sit flush with the terrain where it rises inside a grid cell.
-pub fn foot(g: Game, h: [f32], b: Block) -> f32 {
-    let base = b.y.to_f32()
-    if b.kind < LANTERN {
-        return base
+/// What the boots rest on. The habitat weights, shoreline, snow line and
+/// exposed stone follow the terrain shader, so a step sounds like it looks.
+pub fn tread(g: Game, h: [f32], feet: vec3) -> i32 {
+    let step = room(g, h, feet.x, feet.z, feet.y, false, 0.05)
+    if step.floor > feet.y - 0.05 {
+        return piece_tread(item(step.look))
     }
-    let span = volume.opening(g.cuts, h, vec3(b.x.to_f32() + 0.5, base + 1.01, b.z.to_f32() + 0.5))
-    max(base, span.x)
-}
-
-/// Rail connections in -X, +X, -Z, +Z order. An isolated section spans X.
-pub fn fence(g: Game, b: Block) -> i32 {
-    let mut mask = 0
-    for i in 0usize..g.count.to_usize() {
-        let n = g.blocks[i]
-        if n.kind != FENCE || n.y != b.y {
-            continue
-        }
-        if b.z == n.z {
-            if n.x + 1 == b.x {
-                mask |= 1
-            }
-            if n.x - 1 == b.x {
-                mask |= 2
-            }
-        }
-        if b.x == n.x {
-            if n.z + 1 == b.z {
-                mask |= 4
-            }
-            if n.z - 1 == b.z {
-                mask |= 8
-            }
+    let bank = ground(h, feet.x, feet.z)
+    if bank < 0.0 && feet.y < -0.04 {
+        return SHALLOWS
+    }
+    let depth = bank - feet.y
+    if g.realm == 1 || depth > 1.25 {
+        return STONE
+    }
+    let dx = ground(h, feet.x + 0.5, feet.z) - ground(h, feet.x - 0.5, feet.z)
+    let dz = ground(h, feet.x, feet.z + 0.5) - ground(h, feet.x, feet.z - 0.5)
+    let steep = 1.0 - 1.0 / sqrt(1.0 + dx * dx + dz * dz)
+    if depth > 0.05 {
+        return if feet.y > 20.0 || steep > 0.44 {
+            STONE
+        } else {
+            DIRT
         }
     }
-    if mask == 0 {
-        3
+    let region = biome(feet.xz + g.offset)
+    let snow = if region == 2 {
+        15.0
     } else {
-        mask
+        139.0
     }
-}
-
-pub fn height(b: Block) -> f32 {
-    match b.kind {
-        7 => 0.55,
-        8 => 0.306,
-        11 => 0.446,
-        12 => 0.92,
-        _ => 1.0,
-    }
-}
-
-// Player footprint against the narrow pieces, including corners in rail runs.
-fn touches(g: Game, x: f32, z: f32, b: Block) -> bool {
-    if !overlaps(x, z, WIDTH, b) {
-        return false
-    }
-    let dx = x - b.x.to_f32() - 0.5
-    let dz = z - b.z.to_f32() - 0.5
-    if b.kind == LANTERN || b.kind == FIRE {
-        let r = WIDTH + if b.kind == FIRE {
-            0.486
+    if feet.y > snow {
+        return if steep < 0.4 {
+            SNOW
         } else {
-            0.15
+            STONE
         }
-        return dx * dx + dz * dz < r * r
     }
-    if b.kind == FENCE {
-        let mask = fence(g, b)
-        let along_x = if dx < 0.0 {
-            mask & 1
-        } else {
-            mask & 2
-        }
-        let along_z = if dz < 0.0 {
-            mask & 4
-        } else {
-            mask & 8
-        }
-        if abs(dx) < WIDTH + 0.08 && abs(dz) < WIDTH + 0.08 {
-            return true
-        }
-        return abs(dx) < WIDTH + 0.037 && along_z != 0 || abs(dz) < WIDTH + 0.037 && along_x != 0
+    let alpine = clamp((feet.y - 46.0) / 81.0, 0.0, 1.0)
+    let bare = if region == 3 {
+        0.17
+    } else {
+        0.26 - 0.51 * alpine * alpine * (3.0 - 2.0 * alpine)
     }
-    match b.kind {
-        10 => abs(dx) < WIDTH + 0.48 && abs(dz) < WIDTH + 0.48,
-        11 => abs(dx) < WIDTH + 0.484 && abs(dz) < WIDTH + 0.263,
-        12 => abs(dz) < WIDTH + 0.36,
-        _ => true,
+    if steep > bare {
+        return STONE
+    }
+    match region {
+        1 => if feet.y < 0.3 {
+            SAND
+        } else {
+            LITTER
+        },
+        3 => SAND,
+        5 => if feet.y < 0.36 {
+            DIRT
+        } else {
+            GRASS
+        },
+        _ => if feet.y < 0.72 {
+            SAND
+        } else {
+            GRASS
+        },
     }
 }
 
 pub fn arrive(mut g: Game, h: [f32], p: vec2) {
-    let mut floor = ground(h, p.x, p.y)
-    for i in 0usize..g.count.to_usize() {
-        let b = g.blocks[i]
-        if touches(g, p.x, p.y, b) {
-            floor = max(floor, foot(g, h, b) + height(b))
-        }
-    }
+    let floor = max(ground(h, p.x, p.y), summit(g, h, p.x, p.y))
     g.eye = vec3(p.x, max(floor, -1.18) + EYE, p.y)
     g.depth = 0.0
     g.yaw = 0.0
@@ -382,7 +320,8 @@ pub fn arrive(mut g: Game, h: [f32], p: vec2) {
     g.swimming = false
     g.grounded = true
     g.velocity = vec3(0.0)
-    g.stride = 0.0
+    settle(mut g)
+    g.surface = tread(g, h, g.eye - vec3(0.0, EYE, 0.0))
     g.cooldown = 0.0
     g.action = IDLE
     g.progress = 0.0
@@ -396,29 +335,35 @@ pub fn arrive(mut g: Game, h: [f32], p: vec2) {
     g.protect_ground = false
     g.object = -1
     g.ghost = empty()
+    g.refusal = 0
+    g.tap = 0.0
+    g.jump_down = false
+    g.rush = 0.0
 }
 
 pub fn start(mut g: Game, heights: [f32]) {
     volume.clear(mut g.cuts)
-    g.count = 0
+    piece.clear(mut g.pieces)
+    holds.clear(mut g.vaults)
+    g.lamps.count = 0usize
+    journal.clear(mut g.journal)
     g.mill_clock = 0.0
-    for i in 0usize..g.cargo.len() {
-        g.cargo[i] = 0
-    }
     g.rock_count = 0usize
     for i in 0usize..g.rock_marks.len() {
         g.rock_marks[i] = 0u32
     }
     g.revision = 0
     g.creative = false
+    recipes.outfit(mut g)
+    g.belt = belt.belt(false)
+    g.slot = 0
     g.selected = TOOL
-    g.stock = [0, 1, 8, 24, 12, 12, 8, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     g.sound = 0
     g.notice = 0
     g.gained = 0
     g.quantity = 0
-    g.extra = 0
-    g.extra_quantity = 0
+    g.extras = [0; 8]
+    g.event_count = 0usize
     g.strike = false
     g.felled = -1
     g.impact = vec3(0.0)
@@ -427,27 +372,6 @@ pub fn start(mut g: Game, heights: [f32]) {
     g.impact_size = 0.0
     g.mined = -1
     arrive(mut g, heights, vec2(0.0))
-}
-
-fn radius(t: Tree) -> f32 {
-    max(0.12, t.height * 0.018)
-}
-
-// A candidate horizontal step must leave a gap at least as tall as the player.
-pub fn vault(p: vec2) -> f32 {
-    let x = 0.08726646 * p.x + 0.24 * sin(0.047 * p.y)
-    let z = 0.08726646 * (p.y + 24.0) + 0.32 * sin(0.073 * p.x)
-    let dome = (0.5 + 0.5 * x.cos()) * (0.5 + 0.5 * z.cos())
-    let rib = 0.52 * sin(p.x * 0.37 + p.y * 0.13) + 0.44 * sin(p.y * 0.61 - p.x * 0.34)
-    8.7 + rib + dome * (19.0 + 4.8 * sin(p.x * 0.027 - p.y * 0.042))
-}
-
-fn roof(g: Game, p: vec2) -> f32 {
-    if g.realm == 1 {
-        vault(p) - 0.29
-    } else {
-        384.0 + BODY
-    }
 }
 
 fn sidestep(g: Game, h: [f32], trees: [Tree], feet: vec3, dx: f32, dz: f32) -> vec3 {
@@ -467,19 +391,9 @@ fn sidestep(g: Game, h: [f32], trees: [Tree], feet: vec3, dx: f32, dz: f32) -> v
     if floor > feet.y + step {
         return feet
     }
-    for i in 0usize..g.count.to_usize() {
-        let b = g.blocks[i]
-        if !touches(g, x, z, b) {
-            continue
-        }
-        let bottom = foot(g, h, b)
-        let top = bottom + height(b)
-        if top <= feet.y + step {
-            floor = max(floor, top)
-        } else {
-            ceiling = min(ceiling, bottom)
-        }
-    }
+    let built = room(g, h, x, z, feet.y, g.grounded || g.swimming, step)
+    floor = max(floor, built.floor)
+    ceiling = min(ceiling, built.ceiling)
     if ceiling < floor + BODY - 0.001 {
         return feet
     }
@@ -521,12 +435,7 @@ fn safe_landing(g: Game, h: [f32], trees: [Tree], p: vec2) -> bool {
             return false
         }
     }
-    for i in 0usize..g.count.to_usize() {
-        if overlaps(p.x, p.y, WIDTH, g.blocks[i]) {
-            return false
-        }
-    }
-    true
+    summit(g, h, p.x, p.y) < -500.0
 }
 
 pub fn travel(mut g: Game, h: [f32], trees: [Tree], id: i32) {
@@ -567,85 +476,309 @@ pub fn travel(mut g: Game, h: [f32], trees: [Tree], id: i32) {
     interrupt(mut g)
 }
 
-fn move_player(mut g: Game, h: [f32], trees: [Tree], k: Input, dt: f32) {
-    g.gliding = g.stock[GLIDER.to_usize()] > 0 && !g.flying && !g.swimming && !g.grounded && k.jump && !k.down && g.velocity.y < 0.0
-    let running = if k.sprint {
-        7.7
+// How firmly each surface holds a boot, then how freely it lets it go.
+fn footing(surface: i32) -> vec2 {
+    match surface {
+        DIRT => vec2(0.93, 0.99),
+        STONE | WOOD | MASONRY => vec2(1.0, 1.0),
+        SAND => vec2(0.76, 0.92),
+        SNOW => vec2(0.66, 0.87),
+        SHALLOWS => vec2(0.74, 0.95),
+        LITTER => vec2(0.85, 0.98),
+        _ => vec2(0.94, 1.0),
+    }
+}
+
+fn loudness(surface: i32) -> f32 {
+    match surface {
+        DIRT => 0.8,
+        STONE => 0.92,
+        SAND => 0.62,
+        SNOW => 0.7,
+        WOOD => 1.1,
+        SHALLOWS => 1.27,
+        LITTER => 1.22,
+        MASONRY => 0.96,
+        _ => 0.74,
+    }
+}
+
+fn hear(mut g: Game, level: f32) {
+    g.noise = max(g.noise, clamp(level, 0.0, 1.0))
+}
+
+fn tramp(mut g: Game, level: f32) {
+    let carried = level * loudness(g.surface)
+    hear(mut g, carried)
+}
+
+/// Effort outside of walking, from a sword stroke to a bite.
+pub fn exert(mut g: Game, amount: f32) {
+    g.exertion = clamp(g.exertion + amount, 0.0, 1.0)
+}
+
+fn labour(mut g: Game, mining: bool) {
+    hear(mut g, if mining {
+        1.0
+    } else {
+        0.44
+    })
+    if mining {
+        exert(mut g, 0.013)
+    }
+}
+
+// Heavy legs take a little off the top of a sprint, never off a walk.
+fn cruise(g: Game, k: Input, depth: f32) -> f32 {
+    if g.gliding {
+        return 11.0
+    }
+    if g.swimming {
+        // A frog kick surges, then the body glides on what is left of it.
+        let pace = if k.sprint {
+            3.3
+        } else {
+            2.75
+        }
+        return pace * (1.0 + 0.42 * sin(g.gait))
+    }
+    let tired = clamp(g.exertion * 2.0 - 1.0, 0.0, 1.0)
+    let gait = if g.sneaking {
+        1.95
+    } else if k.sprint {
+        7.7 * (1.0 - 0.12 * tired)
     } else {
         4.6
     }
-    let mut speed = if g.swimming {
-        2.9
-    } else if g.gliding {
-        11.0
-    } else if g.stock[BOOTS.to_usize()] > 0 {
-        running * 1.25
+    let boots = if g.stock[BOOTS.to_usize()] > 0 {
+        1.25
     } else {
-        running
+        1.0
     }
-    if g.flying {
-        speed = if k.sprint {
-            23.0
+    let climb = max(0.0, g.grade)
+    let descent = max(0.0, -g.grade)
+    let hill = (1.0 + min(0.06, 0.2 * descent) - 0.3 * clamp(descent - 0.7, 0.0, 1.0)) / (1.0 + 0.5 * climb + 0.24 * climb * climb)
+    let wade = clamp(depth * 0.9, 0.0, 1.0)
+    gait * boots * hill * footing(g.surface).y * (1.0 - 0.47 * wade * (2.0 - wade))
+}
+
+// Seconds fall away as 1/rate. A walk answers at once, a sprint has to be
+// built and then spent, and nothing in the air can push against the ground.
+fn traction(g: Game, wish: vec2) -> f32 {
+    let v = g.velocity.xz
+    let speed = v.len()
+    if g.gliding {
+        return 2.1
+    }
+    if g.swimming {
+        return 2.6
+    }
+    if !g.grounded {
+        return if wish.len_sq() > 0.0 {
+            3.7
         } else {
-            10.0
+            0.4
         }
+    }
+    let rush = clamp((speed - 3.5) * 0.45, 0.0, 1.0)
+    let hold = if wish.len_sq() == 0.0 {
+        11.5 - 6.3 * rush
+    } else if dot(wish, v) < 0.7 * wish.len() * speed {
+        12.0 - 4.9 * rush
+    } else {
+        13.5 - 9.5 * rush
+    }
+    hold * footing(g.surface).x
+}
+
+fn drive(mut g: Game, h: [f32], k: Input, depth: f32, dt: f32) {
+    if g.flying {
+        flight.fly(mut g, h, k, dt)
+        return
+    }
+    let was_gliding = g.gliding
+    g.gliding = g.stock[GLIDER.to_usize()] > 0 && !g.swimming && !g.grounded && k.jump && !k.down && g.velocity.y < 0.0
+    g.sneaking = k.down && !g.swimming && !g.gliding && (g.grounded || g.sneaking)
+    let s = g.yaw.sin()
+    let c = g.yaw.cos()
+    if g.gliding && !was_gliding {
+        // The wing turns the speed of the fall into forward flight.
+        let pull = clamp(-g.velocity.y - 2.2, 0.0, 9.7)
+        g.velocity = g.velocity + vec3(s, 0.0, -c) * pull
     }
     let forward = if g.gliding {
         clamp(1.0 + k.forward, 0.0, 1.0)
     } else {
         k.forward
     }
+    let speed = cruise(g, k, depth)
     let scale = speed / max(1.0, sqrt(forward * forward + k.strafe * k.strafe))
-    let s = g.yaw.sin()
-    let c = g.yaw.cos()
-    let accel = min(1.0, dt * 16.0)
-    let vx = g.velocity.x + ((forward * s + k.strafe * c) * scale - g.velocity.x) * accel
-    let vz = g.velocity.z + ((k.strafe * s - forward * c) * scale - g.velocity.z) * accel
+    let wish = vec2(forward * s + k.strafe * c, k.strafe * s - forward * c) * scale
+    let gain = 1.0 - exp(-traction(g, wish) * dt)
+    let v = g.velocity.xz + (wish - g.velocity.xz) * gain
     let mut vy = g.velocity.y
-    if g.flying {
-        let climb = if k.jump {
-            1.0
-        } else if k.down {
-            -1.0
-        } else {
-            0.0
-        }
-        vy += (climb * speed * 0.8 - vy) * accel
+    // A press just before touching down still counts, and so does one just
+    // after running off an edge.
+    g.jump_wish = if k.jump && !g.jump_held {
+        0.12
     } else {
+        max(0.0, g.jump_wish - dt)
+    }
+    g.jump_held = k.jump
+    let ready = g.grounded || !g.leapt && g.airborne < 0.1
+    if k.jump && g.swimming {
         // A swimmer's feet start below the water. Leave enough lift to climb
         // onto a jetty one block above the surface.
-        if k.jump && g.swimming {
-            vy = 10.3
-        } else if k.jump && g.grounded {
-            vy = 7.7
-        }
-        let terminal = if g.gliding {
-            -2.2
-        } else {
-            -37.0
-        }
-        vy = max(terminal, vy - dt * 22.0)
+        vy = 10.3
+        exert(mut g, 0.02)
+    } else if ready && (k.jump && g.grounded || g.jump_wish > 0.0) {
+        vy = 7.7
+        g.leapt = true
+        g.jump_wish = 0.0
+        exert(mut g, 0.021)
+        tramp(mut g, 0.3)
     }
+    let terminal = if g.gliding {
+        -2.2
+    } else {
+        -37.0
+    }
+    g.velocity = vec3(v.x, max(terminal, vy - dt * 22.0), v.y)
+}
+
+// Advance the stride by distance, in steps that lengthen with speed. A foot
+// left in the air when the player stops is set down beside the other one.
+fn stride(mut g: Game, travelled: f32, dt: f32) {
+    let speed = travelled / max(dt, 0.0001)
+    let before = (g.gait / 3.1415927).floor()
+    let part = g.gait - before * 3.1415927
+    let mut phase = g.gait
+    if speed > 0.35 {
+        if g.idle > 0.3 {
+            // From a standing start the first step is a short one.
+            phase = before * 3.1415927 + max(part, 1.35)
+        }
+        g.idle = 0.0
+        phase += 3.1415927 * travelled / (0.71 + 0.235 * speed)
+    } else {
+        g.idle += dt
+        if part > 0.8 {
+            phase = min(phase + 7.0 * dt, (before + 1.0) * 3.1415927)
+        } else {
+            phase = max(phase - 7.0 * dt, before * 3.1415927)
+        }
+    }
+    let after = (phase / 3.1415927 + 0.00001).floor()
+    if after > before {
+        g.step = if after == 1.0 {
+            -1
+        } else {
+            1
+        }
+        let level = if g.sneaking {
+            0.045 * speed
+        } else {
+            0.09 * speed + 0.03
+        }
+        tramp(mut g, level)
+    }
+    g.gait = if after >= 2.0 {
+        max(0.0, phase - 6.2831853)
+    } else {
+        phase
+    }
+}
+
+fn stroke(mut g: Game, k: Input, dt: f32) {
+    let working = k.forward != 0.0 || k.strafe != 0.0
+    let rate = if !working {
+        1.5
+    } else if k.sprint {
+        5.9
+    } else {
+        4.7
+    }
+    let phase = g.gait + rate * dt
+    if phase < 6.2831853 {
+        g.gait = phase
+        return
+    }
+    g.gait = phase - 6.2831853
+    if working {
+        g.splash = if k.sprint {
+            0.42
+        } else {
+            0.31
+        }
+        hear(mut g, 0.46)
+    }
+}
+
+// Breath follows the work being done over about a quarter of a minute.
+fn breathe(mut g: Game, k: Input, dt: f32) {
+    let speed = g.velocity.xz.len()
+    let working = k.forward != 0.0 || k.strafe != 0.0
+    let effort = if g.flying || g.gliding {
+        0.0
+    } else if g.swimming {
+        if !working {
+            0.22
+        } else if k.sprint {
+            1.0
+        } else {
+            0.62
+        }
+    } else {
+        clamp((speed - 3.6) * 0.23, 0.0, 1.0) + min(speed * 0.02, 0.1) + 0.5 * max(0.0, g.grade) * min(speed * 0.3, 1.0)
+    }
+    let pace = if effort > g.exertion {
+        0.074
+    } else {
+        0.105
+    }
+    g.exertion = clamp(g.exertion + (min(effort, 1.0) - g.exertion) * (1.0 - exp(-pace * dt)), 0.0, 1.0)
+}
+
+// The floor and ceiling of earth around a body. Beside a dug wall one height
+// can graze a sliver of earth, so a closed answer asks at two more, and a body
+// with earth all through it stays where it is.
+fn clearance(g: Game, h: [f32], feet: vec3) -> vec2 {
+    for rise in [0.9, 1.3, 0.5] {
+        let gap = volume.opening(g.cuts, h, feet + vec3(0.0, rise, 0.0))
+        if gap.x <= gap.y {
+            return gap
+        }
+    }
+    vec2(feet.y, feet.y + BODY)
+}
+
+fn move_player(mut g: Game, h: [f32], trees: [Tree], k: Input, dt: f32) {
     let from = vec3(g.eye.x, g.eye.y - EYE, g.eye.z)
-    let p = sidestep(g, h, trees, from, vx * dt, 0.0)
-    let q = sidestep(g, h, trees, p, 0.0, vz * dt)
-    let gap = volume.opening(g.cuts, h, vec3(q.x, q.y + 0.9, q.z))
+    let standing = g.grounded
+    let depth = if ground(h, from.x, from.z) < 0.0 {
+        max(0.0, -from.y)
+    } else {
+        0.0
+    }
+    drive(mut g, h, k, depth, dt)
+    g.noise *= exp(-1.15 * dt)
+    let mut vy = g.velocity.y
+    let plunge = -vy
+    let p = sidestep(g, h, trees, from, g.velocity.x * dt, 0.0)
+    let q = sidestep(g, h, trees, p, 0.0, g.velocity.z * dt)
+    // A wall takes the speed that ran into it.
+    if g.velocity.x != 0.0 && p.x == from.x {
+        g.velocity.x = 0.0
+    }
+    if g.velocity.z != 0.0 && q.z == p.z {
+        g.velocity.z = 0.0
+    }
+    let gap = clearance(g, h, q)
     let mut floor = gap.x
     let mut ceiling = min(gap.y, roof(g, q.xz)) - BODY
-    for i in 0usize..g.count.to_usize() {
-        let b = g.blocks[i]
-        if !touches(g, q.x, q.z, b) {
-            continue
-        }
-        let bottom = foot(g, h, b)
-        if bottom >= q.y + BODY - 0.001 {
-            ceiling = min(ceiling, bottom - BODY)
-        }
-        let top = bottom + height(b)
-        if top <= q.y + 0.001 {
-            floor = max(floor, top)
-        }
-    }
+    let built = room(g, h, q.x, q.z, q.y, false, 0.001)
+    floor = max(floor, built.floor)
+    ceiling = min(ceiling, built.lid - BODY)
     for i in 0usize..trees.len() {
         let t = trees[i]
         if t.cut || abs(q.x - t.x) >= radius(t) + WIDTH {
@@ -664,7 +797,7 @@ fn move_player(mut g: Game, h: [f32], trees: [Tree], k: Input, dt: f32) {
     // Follow modest downhill changes without bouncing. At water level the
     // player floats with the head clear of the surface.
     let mut y = q.y + vy * dt
-    if g.grounded && vy <= 0.0 && y - floor <= 0.32 {
+    if standing && vy <= 0.0 && y - floor <= 0.32 {
         y = floor
     }
     if y >= ceiling {
@@ -683,30 +816,82 @@ fn move_player(mut g: Game, h: [f32], trees: [Tree], k: Input, dt: f32) {
     g.swimming = !g.flying && floor < waterline && y <= waterline
     g.grounded = !g.flying && !g.swimming && y <= floor
     if y <= max(waterline, floor) {
-        if vy < -5.0 && floor > 0.0 {
-            g.sound = 9
+        if g.grounded && !standing {
+            touch_down(mut g, h, vec3(q.x, floor, q.z), plunge)
         }
         y = max(waterline, floor)
         vy = max(0.0, vy)
     }
+    g.velocity.y = vy
+    // Sinking onto something firm ends a flight.
+    if g.flying && k.down && y <= floor && floor > waterline {
+        g.flying = false
+        g.grounded = true
+    }
     if lake && from.y > -0.05 && y <= -0.05 || spring && from.y > 23.9 && y <= 23.9 {
-        g.sound = 6
+        g.splash = clamp(0.17 + 0.07 * plunge + 0.028 * g.velocity.xz.len(), 0.2, 1.0)
+        hear(mut g, g.splash)
     }
-    if g.grounded || g.swimming {
-        g.gliding = false
-        g.stride += vec2(q.x - from.x, q.z - from.z).len()
-        if g.stride >= 1.85 {
-            g.stride = 0.0
-            g.sound = if g.swimming {
-                6
-            } else {
-                1
-            }
-        }
+    carry(mut g, h, from, vec3(q.x, y, q.z), standing, dt)
+    if g.swimming {
+        stroke(mut g, k, dt)
     }
+    breathe(mut g, k, dt)
     g.eye = vec3(q.x, y + EYE, q.z)
     g.depth = max(0.0, ground(h, q.x, q.z) - g.eye.y)
-    g.velocity = vec3(vx, vy, vz)
+}
+
+// Bent knees absorb a landing, and a hard one stops the run dead.
+fn touch_down(mut g: Game, h: [f32], feet: vec3, impact: f32) {
+    if impact < 1.6 {
+        return
+    }
+    g.surface = tread(g, h, feet)
+    g.landed = impact
+    g.velocity.xz = g.velocity.xz * (1.0 - clamp((impact - 5.0) * 0.045, 0.0, 0.66))
+    let care = if g.sneaking {
+        0.5
+    } else {
+        1.0
+    }
+    tramp(mut g, impact * 0.074 * care)
+    exert(mut g, clamp((impact - 8.0) * 0.012, 0.0, 0.14))
+}
+
+// Keep the head on a smooth path over broken ground. The boots follow the
+// slope they have been on, and any abrupt change from it is a ledge.
+fn carry(mut g: Game, h: [f32], from: vec3, to: vec3, standing: bool, dt: f32) {
+    let travelled = (to.xz - from.xz).len()
+    let walking = standing && g.grounded
+    if walking {
+        let rise = to.y - from.y
+        g.ledge.x -= rise - clamp(rise, (g.grade - 0.3) * travelled, (g.grade + 0.3) * travelled)
+        let grade = if travelled > 0.0004 {
+            clamp(rise / travelled, -2.0, 2.4)
+        } else {
+            0.0
+        }
+        g.grade += (grade - g.grade) * (1.0 - exp(-10.0 * dt))
+        stride(mut g, travelled, dt)
+        if g.step != 0 {
+            g.surface = tread(g, h, to)
+        }
+    }
+    if g.grounded {
+        g.airborne = 0.0
+        g.leapt = false
+    } else {
+        g.airborne += dt
+    }
+    if g.swimming {
+        g.leapt = true
+    }
+    ease(mut g.ledge, 0.0, 16.0, dt)
+    ease(mut g.crouch, if g.sneaking {
+        1.0
+    } else {
+        0.0
+    }, 13.0, dt)
 }
 
 // Along a ray, the plane underfoot changes only at integer X, Z or X+Z.
@@ -758,239 +943,6 @@ fn slope(h: [f32], p: vec3, x: i32, z: i32) -> vec3 {
     vec3(h[i + 385usize] - h[i + 386usize], 1.0, h[i + 1usize] - h[i + 386usize]).normalize()
 }
 
-@copy
-struct Contact {
-    distance: f32,
-    normal: vec3,
-}
-
-fn miss() -> Contact {
-    Contact { distance: REACH, normal: vec3(0.0) }
-}
-
-// Standing timber and lamp cages have air around them inside a building cell.
-fn cylinder(start: vec3, ray: vec3, r: f32, height: f32) -> Contact {
-    let horizontal = dot(ray.xz, ray.xz)
-    if horizontal == 0.0 {
-        if start.xz.len_sq() > r * r || ray.y == 0.0 {
-            return miss()
-        }
-        let cap = if ray.y < 0.0 {
-            height
-        } else {
-            0.0
-        }
-        return Contact { distance: (cap - start.y) / ray.y, normal: vec3(0.0, -sign(ray.y), 0.0) }
-    }
-    let proj = -dot(start.xz, ray.xz)
-    let det = proj * proj - horizontal * (dot(start.xz, start.xz) - r * r)
-    if det < 0.0 {
-        return miss()
-    }
-    let root = sqrt(det)
-    let side = (proj - root) / horizontal
-    let exit = (proj + root) / horizontal
-    if abs(ray.y) > 0.000001 {
-        let low = -start.y / ray.y
-        let high = (height - start.y) / ray.y
-        let cap = min(low, high)
-        if side > max(low, high) || cap > exit {
-            return miss()
-        }
-        if cap > side {
-            return Contact { distance: cap, normal: vec3(0.0, -sign(ray.y), 0.0) }
-        }
-    } else if start.y < 0.0 || start.y > height {
-        return miss()
-    }
-    let radial = start + ray * side
-    Contact { distance: side, normal: vec3(radial.x, 0.0, radial.z).normalize() }
-}
-
-fn slab(p: f32, d: f32, low: f32, high: f32) -> vec2 {
-    // A ray parallel to a shared face belongs to just one of the two cells.
-    if d == 0.0 {
-        if p < low || p >= high {
-            return vec2(REACH, -REACH)
-        }
-        return vec2(-REACH, REACH)
-    }
-    let a = (low - p) / d
-    let b = (high - p) / d
-    vec2(min(a, b), max(a, b))
-}
-
-fn piece(b: Block, start: vec3, ray: vec3) -> Contact {
-    let pier = b.z <= -8 && b.z >= -20
-    if b.kind == LOG {
-        let post = pier && (b.x == -8 || b.x == -5) && b.z % 4 == 0
-        let r = if post {
-            0.193
-        } else {
-            0.434
-        }
-        return cylinder(start - vec3(0.5, 0.0, 0.5), ray, r, 1.0)
-    }
-    if b.kind == LANTERN {
-        return cylinder(start - vec3(0.5, 0.0, 0.5), ray, 0.15, 0.55)
-    }
-    if b.kind == FIRE {
-        return cylinder(start - vec3(0.5, 0.0, 0.5), ray, 0.486, height(b))
-    }
-    if b.kind == CRATE {
-        return prism(start, ray, vec3(0.02, 0.0, 0.02), vec3(0.98, 1.0, 0.98))
-    }
-    if b.kind == FLOWERS {
-        return prism(start, ray, vec3(0.016, 0.0, 0.237), vec3(0.984, height(b), 0.763))
-    }
-    if b.kind == BENCH {
-        return bench_contact(start, ray)
-    }
-    let decking = pier && b.kind == PLANK && b.y == 0 && (b.x == -7 || b.x == -6)
-    let bottom = if decking {
-        0.914
-    } else {
-        0.0
-    }
-    prism(start, ray, vec3(0.0, bottom, 0.0), vec3(1.0))
-}
-
-fn prism(start: vec3, ray: vec3, low: vec3, high: vec3) -> Contact {
-    let x = slab(start.x, ray.x, low.x, high.x)
-    let y = slab(start.y, ray.y, low.y, high.y)
-    let z = slab(start.z, ray.z, low.z, high.z)
-    let entry = max(x.x, max(y.x, z.x))
-    let exit = min(x.y, min(y.y, z.y))
-    if entry > exit {
-        return miss()
-    }
-    let n = if entry == y.x {
-        vec3(0.0, -sign(ray.y), 0.0)
-    } else if entry == x.x {
-        vec3(-sign(ray.x), 0.0, 0.0)
-    } else {
-        vec3(0.0, 0.0, -sign(ray.z))
-    }
-    Contact { distance: entry, normal: n }
-}
-
-fn nearer(a: Contact, b: Contact) -> Contact {
-    if b.distance >= 0.0 && b.distance < a.distance {
-        b
-    } else {
-        a
-    }
-}
-
-fn bench_contact(start: vec3, ray: vec3) -> Contact {
-    let mut best = prism(start, ray, vec3(0.0, 0.68, 0.14), vec3(1.0, 0.92, 0.86))
-    best = nearer(best, prism(start, ray, vec3(0.06, 0.25, 0.31), vec3(0.94, 0.31, 0.69)))
-    for i in 0usize..4usize {
-        let leg = vec3(0.068 + (i % 2usize).to_f32() * 0.744, 0.0, 0.183 + (i / 2usize).to_f32() * 0.514)
-        best = nearer(best, prism(start, ray, leg, leg + vec3(0.12, 0.68, 0.12)))
-    }
-    best
-}
-
-fn fence_contact(mask: i32, start: vec3, ray: vec3) -> Contact {
-    let mut best = prism(start, ray, vec3(0.42, 0.0, 0.42), vec3(0.58, 1.0, 0.58))
-    for i in 0usize..2usize {
-        let ends = if i == 0usize {
-            mask & 3
-        } else {
-            mask / 4
-        }
-        if ends == 0 {
-            continue
-        }
-        let low = if ends & 1 != 0 {
-            0.0
-        } else {
-            0.5
-        }
-        let high = if ends & 2 != 0 {
-            1.0
-        } else {
-            0.5
-        }
-        for j in 0usize..2usize {
-            let y = 0.4 + j.to_f32() * 0.38
-            let lo = vec3(low, y - 0.059, 0.463)
-            let hi = vec3(high, y + 0.059, 0.537)
-            let rail = if i == 0usize {
-                prism(start, ray, lo, hi)
-            } else {
-                prism(start, ray, lo.zyx, hi.zyx)
-            }
-            best = nearer(best, rail)
-        }
-    }
-    best
-}
-
-fn adjacent(b: Block, normal: vec3) -> Block {
-    let mut next = b
-    if normal.y != 0.0 {
-        next.y += sign(normal.y).trunc_i32()
-    } else if abs(normal.x) > abs(normal.z) {
-        next.x += sign(normal.x).trunc_i32()
-    } else {
-        next.z += sign(normal.z).trunc_i32()
-    }
-    next
-}
-
-fn anchor(h: [f32], x: i32, z: i32) -> f32 {
-    let i = vertex(x, z)
-    max(max(h[i], h[i + 1usize]), max(h[i + 385usize], h[i + 386usize]))
-}
-
-fn can_place(g: Game, h: [f32], trees: [Tree], b: Block) -> bool {
-    if b.kind <= TOOL || b.kind > BENCH || g.count == LIMIT || !g.creative && g.stock[b.kind.to_usize()] == 0 {
-        return false
-    }
-    if b.x < -192 || b.x >= 192 || b.z < -192 || b.z >= 192 || b.y >= 380 {
-        return false
-    }
-    let gap = volume.opening(g.cuts, h, vec3(b.x.to_f32() + 0.5, b.y.to_f32() + 1.01, b.z.to_f32() + 0.5))
-    let dirt = gap.x
-    let y = foot(g, h, b)
-    let top = y + height(b)
-    if b.y < -384 || top > gap.y || top + BODY > roof(g, vec2(b.x.to_f32() + 0.5, b.z.to_f32() + 0.5)) || b.y.to_f32() + 1.0 <= dirt + 0.001 || b.kind == FIRE && y < 0.0 && ground(h, b.x.to_f32(), b.z.to_f32()) < 0.0 {
-        return false
-    }
-    let feet = g.eye.y - EYE
-    if touches(g, g.eye.x, g.eye.z, b) && feet + BODY > y && feet < top - 0.001 {
-        return false
-    }
-    // Furnishings need a floor underneath, even when aimed at a wall.
-    let mut supported = b.kind < LANTERN || y <= dirt + 0.001
-    for i in 0usize..g.count.to_usize() {
-        let other = g.blocks[i]
-        if b.x != other.x || b.z != other.z {
-            continue
-        }
-        let lower = foot(g, h, other)
-        let upper = lower + height(other)
-        if b.y == other.y || lower < top - 0.001 && upper > y + 0.001 {
-            return false
-        }
-        if abs(upper - y) < 0.001 && (other.kind < LANTERN || other.kind == CRATE || other.kind == FENCE && b.kind == LANTERN) {
-            supported = true
-        }
-    }
-    if !supported {
-        return false
-    }
-    for i in 0usize..trees.len() {
-        let t = trees[i]
-        if !t.cut && overlaps(t.x, t.z, radius(t), b) && top > ground(h, t.x, t.z) && y < ground(h, t.x, t.z) + t.height {
-            return false
-        }
-    }
-    true
-}
-
 // Barycentric ray test. The winding of the three vertices is the outward
 // winding of the rendered face. Tiny overlap keeps shared edges watertight.
 fn facet(mut nearest: Contact, eye: vec3, ray: vec3, a: vec3, b: vec3, c: vec3) {
@@ -1019,7 +971,7 @@ fn facet(mut nearest: Contact, eye: vec3, ray: vec3, a: vec3, b: vec3, c: vec3) 
 }
 
 fn rock_contact(rock: Boulder, eye: vec3, ray: vec3) -> Contact {
-    let mut nearest = miss()
+    let mut nearest = shapes.miss()
     for side in 0usize..8usize {
         let a = side * 4usize
         let b = (side + 1usize) % 8usize * 4usize
@@ -1035,8 +987,10 @@ fn rock_contact(rock: Boulder, eye: vec3, ray: vec3) -> Contact {
 }
 
 pub fn reach(g: Game) -> f32 {
-    if g.stock[KIT.to_usize()] > 0 {
+    if g.creative {
         REACH
+    } else if g.stock[KIT.to_usize()] > 0 {
+        10.0
     } else {
         6.5
     }
@@ -1046,19 +1000,20 @@ pub fn reach(g: Game) -> f32 {
 fn aim(mut g: Game, h: [f32], trees: [Tree]) {
     let c = g.pitch.cos()
     let ray = vec3(g.yaw.sin() * c, g.pitch.sin(), -g.yaw.cos() * c)
+    let eye = view(g)
     let range = reach(g)
     let mut nearest = Contact { distance: range, normal: vec3(0.0) }
     let mut hit = 0
     let mut object = -1
     let mut next = empty()
-    let mut origin = g.eye + ray * range
+    let mut origin = eye + ray * range
     let d = if g.cuts.used > 0usize || h.len() > volume.GRID {
-        volume.intersect(g.cuts, h, g.eye, ray, range)
+        volume.intersect(g.cuts, h, eye, ray, range)
     } else {
-        first_ground(h, g.eye, ray)
+        first_ground(h, eye, ray)
     }
     if d < range {
-        let p = g.eye + ray * d
+        let p = eye + ray * d
         if abs(p.x) < 192.0 && abs(p.z) < 192.0 {
             let x = p.x.floor().trunc_i32()
             let z = p.z.floor().trunc_i32()
@@ -1071,47 +1026,24 @@ fn aim(mut g: Game, h: [f32], trees: [Tree]) {
                 slope(h, p, x, z)
             }
             nearest = Contact { distance: d, normal }
-            let base = if carved {
-                p.y + min(0.0, normal.y) + 0.0001
-            } else if g.selected >= LANTERN {
-                ground(h, x.to_f32() + 0.5, z.to_f32() + 0.5)
-            } else {
-                anchor(h, x, z)
-            }
-            next = Block { x, y: base.floor().trunc_i32(), z, kind: g.selected }
+            next = on_ground(g, h, p, normal, carved, ray)
         }
     }
-    for i in 0usize..g.count.to_usize() {
-        let b = g.blocks[i]
-        if abs(g.eye.x - b.x.to_f32() - 0.5) > nearest.distance + 0.5 || abs(g.eye.z - b.z.to_f32() - 0.5) > nearest.distance + 0.5 {
-            continue
-        }
-        let corner = vec3(b.x.to_f32(), foot(g, h, b), b.z.to_f32())
-        let start = g.eye - corner
-        let mut contact = piece(b, start, ray)
-        if b.kind == FENCE && contact.distance < nearest.distance {
-            contact = fence_contact(fence(g, b), start, ray)
-        }
-        if contact.distance < 0.0 || contact.distance >= nearest.distance {
-            continue
-        }
-        nearest = contact
-        origin = corner
-        hit = b.kind
-        object = i.to_i32()
-        next = adjacent(b, contact.normal)
-        next.kind = g.selected
-        if b.kind >= LANTERN && b.kind != CRATE && g.selected < LANTERN {
-            next = empty()
-        }
+    let seen = sight(g, h, eye, ray, nearest.distance)
+    if seen.look != 0u32 {
+        nearest = Contact { distance: seen.distance, normal: seen.normal }
+        origin = seen.foot
+        hit = item(seen.look)
+        object = seen.cell.to_i32()
+        next = on_piece(g, seen.cell, seen.look, seen.foot, eye + ray * seen.distance, seen.normal, ray)
     }
     for i in 0usize..trees.len() {
         let t = trees[i]
-        if t.cut || abs(t.x - g.eye.x) > nearest.distance + 1.0 || abs(t.z - g.eye.z) > nearest.distance + 1.0 {
+        if t.cut || abs(t.x - eye.x) > nearest.distance + 1.0 || abs(t.z - eye.z) > nearest.distance + 1.0 {
             continue
         }
         let base = vec3(t.x, ground(h, t.x, t.z), t.z)
-        let contact = cylinder(g.eye - base, ray, radius(t), t.height)
+        let contact = cylinder(eye - base, ray, radius(t), t.height)
         if contact.distance < 0.0 || contact.distance >= nearest.distance {
             continue
         }
@@ -1131,13 +1063,13 @@ fn aim(mut g: Game, h: [f32], trees: [Tree]) {
         if mined(g, id) {
             continue
         }
-        let offset = g.rocks[i].center.xz - g.eye.xz
+        let offset = g.rocks[i].center.xz - eye.xz
         let step = clamp(dot(ray.xz, offset) / horizontal, 0.0, nearest.distance)
         let bound = g.rocks[i].size * 1.5
         if (offset - ray.xz * step).len_sq() > bound * bound {
             continue
         }
-        let contact = rock_contact(g.rocks[i], g.eye, ray)
+        let contact = rock_contact(g.rocks[i], eye, ray)
         if contact.distance >= nearest.distance {
             continue
         }
@@ -1159,67 +1091,51 @@ fn aim(mut g: Game, h: [f32], trees: [Tree]) {
     if hit != g.hit || object != g.object || moved {
         g.progress = 0.0
     }
-    g.target = g.eye + ray * nearest.distance
+    g.target = eye + ray * nearest.distance
     g.hit = hit
     g.object = object
     g.origin = origin
     g.normal = nearest.normal
-    g.ghost = if can_place(g, h, trees, next) {
+    let cell = key(next.x, next.y, next.z)
+    let short = if g.creative || next.kind == 0 {
+        0
+    } else {
+        lacks(g, piece.at(g.pieces, cell), next.look)
+    }
+    g.refusal = if short != 0 {
+        short
+    } else {
+        refusal(g, h, trees, cell, next.look)
+    }
+    g.ghost = if g.refusal == build.FINE {
         next
     } else {
         empty()
     }
 }
 
-fn gather(mut g: Game, material: i32, amount: i32) {
-    let i = material.to_usize()
-    g.quantity = min(amount, MAX_STOCK - g.stock[i])
-    g.stock[i] += g.quantity
-    g.gained = material
-}
-
-fn bonus(mut g: Game, material: i32, rich: bool) {
-    let i = material.to_usize()
-    let amount = if rich {
-        3
-    } else {
-        1
-    }
-    g.extra_quantity = min(amount, MAX_STOCK - g.stock[i])
-    g.stock[i] += g.extra_quantity
-    if g.extra_quantity > 0 {
-        g.extra = material
+fn collect(mut g: Game, found: yields.Yield) {
+    gather(mut g, found.goods[0], found.goods[1])
+    for k in 1usize..4usize {
+        bonus(mut g, found.goods[k * 2usize], found.goods[k * 2usize + 1usize])
     }
 }
 
 fn dig(mut g: Game, mut h: [f32]) {
     let p = g.target
-    let cx = p.x.floor().trunc_i32()
-    let cz = p.z.floor().trunc_i32()
-    let buried = ground(h, p.x, p.z) - p.y > 1.25
-    let rock = g.realm == 1 || buried || p.y > 20.0 || p.y < -0.25 || g.normal.y < 0.56
+    let depth = ground(h, p.x, p.z) - p.y
     let changed = volume.excavate(mut g.cuts, h, p)
     if !changed {
         g.notice = 6
         return
     }
-    gather(mut g, if rock {
-        GRANITE
-    } else {
-        EARTH
-    }, 1)
-    let region = biome(p.xz + g.offset)
-    if g.realm == 1 || buried {
-        if (cx * 31 + cz * 11 + p.y.floor().trunc_i32()) % 4 == 0 {
-            bonus(mut g, ORE, false)
-        }
-    } else {
-        bonus(mut g, FIBRE, region == 4 || region == 5)
-    }
-    g.sound = if rock {
-        3
-    } else {
-        4
+    piece.mark(mut g.pieces.unlit, piece.around(p), 2)
+    undermine(mut g, h, p)
+    let found = yields.ground(g, p, depth)
+    collect(mut g, found)
+    g.sound = match catalogue.sound(g.gained) {
+        ROUGH | DRESSED | ICE => 3,
+        _ => 4,
     }
     g.revision += 1
 }
@@ -1238,56 +1154,62 @@ fn harvest(mut g: Game, mut h: [f32], mut trees: [Tree]) {
         for j in 0usize..trees.len() {
             let t = trees[j]
             if !t.cut && (vec2(t.x, t.z) - g.target.xz).len_sq() < 3.0 {
-                let root = vec3(t.x, ground(h, t.x, t.z) - 0.3, t.z)
-                if volume.density(g.cuts, h, root) > 0.0 {
+                let foot = vec3(t.x, ground(h, t.x, t.z), t.z)
+                if volume.density(g.cuts, h, foot - vec3(0.0, 0.3, 0.0)) > 0.0 {
                     trees[j].cut = true
-                    bonus(mut g, LOG, true)
+                    let wood = yields.tree(g, foot, j).goods[0]
+                    bonus(mut g, wood, 3)
                 }
             }
         }
         return
     }
-    let i = g.object.to_usize()
     if g.hit == ROCK {
+        let i = g.object.to_usize()
         g.mined = g.object
         g.rock_marks[i / 24usize] |= 1u32 << (i % 24usize).to_u32()
-        gather(mut g, GRANITE, 1)
-        let region = biome(g.origin.xz + g.offset)
-        let rich = g.depth > 1.0 || g.realm == 1 || region == 2 || region == 3
-        if (g.realm == 1 || g.depth > 1.0) && g.impact_size >= 1.51 {
-            bonus(mut g, INGOT, false)
-        } else {
-            bonus(mut g, ORE, rich)
-        }
+        let found = yields.boulder(g, g.origin, g.impact_size, g.object)
+        collect(mut g, found)
         g.sound = 3
     } else if g.hit == TREE {
         g.felled = g.object
-        trees[i].cut = true
-        gather(mut g, LOG, 4)
-        let region = biome(g.origin.xz + g.offset)
-        bonus(mut g, RESIN, region == 1 || region == 5)
+        trees[g.object.to_usize()].cut = true
+        let found = yields.tree(g, g.origin, g.felled.to_usize())
+        collect(mut g, found)
         g.sound = 2
     } else {
-        let b = g.blocks[i]
-        g.count -= 1
-        let last = g.count.to_usize()
-        g.blocks[i] = g.blocks[last]
-        g.cargo[i] = g.cargo[last]
-        g.cargo[last] = 0
-        gather(mut g, b.kind, 1)
-        g.sound = if b.kind == GRANITE || b.kind == BRICK {
-            3
-        } else if b.kind == EARTH {
-            4
-        } else {
-            2
-        }
+        dismantle(mut g, h)
+        return
     }
     g.revision += 1
 }
 
-fn build(mut g: Game) {
-    if g.selected == TOOL {
+// The piece aimed at goes back into the pack, in whole blocks and quarters.
+fn dismantle(mut g: Game, h: [f32]) {
+    let cell = g.object.to_u32()
+    begin(mut g.journal)
+    let look = strip(mut g, h, cell)
+    // The far half of a door stands for the whole of it.
+    let whole = if catalogue.worth(look) == 0 {
+        look & ~piece.FAR
+    } else {
+        look
+    }
+    if !g.creative {
+        pay(mut g, whole, 0u32)
+    }
+    g.quantity = max(1, catalogue.worth(whole) / 4)
+    g.gained = item(look)
+    g.sound = match catalogue.sound(item(look)) {
+        ROUGH | DRESSED | RENDER | TILE | CRYSTAL | ICE => 3,
+        LOAM | GRIT | POWDER => 4,
+        _ => 2,
+    }
+    announce(mut g, TAKEN, cell, look)
+}
+
+fn set_down(mut g: Game) {
+    if !placeable(g.selected) {
         g.notice = 3
         return
     }
@@ -1295,696 +1217,132 @@ fn build(mut g: Game) {
         g.notice = 9
         return
     }
-    if g.count == LIMIT {
-        g.notice = 5
-        return
-    }
-    let i = g.selected.to_usize()
-    if !g.creative && g.stock[i] == 0 {
-        g.notice = 1
-        return
-    }
     if g.ghost.kind == 0 {
-        g.notice = 4
+        g.notice = g.refusal
+        return
+    }
+    let cell = key(g.ghost.x, g.ghost.y, g.ghost.z)
+    let before = piece.at(g.pieces, cell)
+    begin(mut g.journal)
+    if !build.place(mut g, cell, g.ghost.look) {
+        g.notice = build.CROWDED
         return
     }
     if !g.creative {
-        g.stock[i] -= 1
+        pay(mut g, before, g.ghost.look)
     }
-    g.blocks[g.count.to_usize()] = g.ghost
-    g.cargo[g.count.to_usize()] = 0
-    g.count += 1
     g.sound = 5
-    g.revision += 1
+    announce(mut g, PLACED, cell, g.ghost.look)
 }
 
-pub fn item_name(id: i32) -> str {
-    match id {
-        1 => "Forged pick",
-        2 => "Log",
-        3 => "Boards",
-        4 => "Granite",
-        5 => "Earth",
-        6 => "Stone brick",
-        7 => "Lantern",
-        8 => "Campfire",
-        9 => "Rail fence",
-        10 => "Timber crate",
-        11 => "Flower box",
-        12 => "Workbench",
-        13 => "Fibre",
-        14 => "Resin",
-        15 => "Iron ore",
-        16 => "Iron ingot",
-        17 => "Cord",
-        18 => "Tempered pick",
-        19 => "Trail boots",
-        20 => "Builder kit",
-        21 => "Glider",
-        _ => "Ground",
-    }
-}
-
-@copy
-pub struct Recipe {
-    pub output: i32,
-    pub a: i32,
-    pub na: i32,
-    pub b: i32,
-    pub nb: i32,
-    pub station: i32,
-}
-
-fn batch(output: i32, a: i32, na: i32, b: i32, nb: i32, station: i32) -> Recipe {
-    Recipe { output, a, na, b, nb, station }
-}
-
-/// One recipe per output item. A zero output means the item cannot be made.
-pub fn recipe(id: i32) -> Recipe {
-    match id {
-        3 => batch(4, LOG, 1, 0, 0, 0),
-        6 => batch(2, GRANITE, 2, 0, 0, 0),
-        7 => batch(1, PLANK, 2, RESIN, 1, 0),
-        8 => batch(1, LOG, 2, GRANITE, 3, 0),
-        9 => batch(3, LOG, 1, PLANK, 2, 0),
-        10 => batch(1, PLANK, 4, CORD, 1, 0),
-        11 => batch(1, PLANK, 2, FIBRE, 2, 0),
-        12 => batch(1, PLANK, 4, LOG, 1, 0),
-        16 => batch(1, ORE, 2, LOG, 1, FIRE),
-        17 => batch(2, FIBRE, 3, 0, 0, 0),
-        18 => batch(1, INGOT, 2, LOG, 1, BENCH),
-        19 => batch(1, CORD, 2, RESIN, 2, BENCH),
-        20 => batch(1, INGOT, 1, PLANK, 3, BENCH),
-        21 => batch(1, CORD, 3, PLANK, 4, BENCH),
-        _ => batch(0, 0, 0, 0, 0, 0),
-    }
-}
-
-fn distance_squared(g: Game, b: Block) -> f32 {
-    let player = g.eye - vec3(0.0, 0.8, 0.0)
-    let center = vec3(b.x.to_f32(), b.y.to_f32(), b.z.to_f32()) + vec3(0.5)
-    (center - player).len_sq()
-}
-
-pub fn near(g: Game, id: i32) -> bool {
-    for i in 0usize..g.count.to_usize() {
-        let b = g.blocks[i]
-        if b.kind == id && distance_squared(g, b) <= 25.0 {
-            return true
-        }
-    }
-    false
-}
-
-// A second player can dismantle a block and move the array's last entry
-// into its slot. Only the original building cell gets the longer aim reach.
-fn aimed_at(g: Game, i: i32) -> bool {
-    if i < 0 || i != g.object || i >= g.count {
-        return false
-    }
-    let b = g.blocks[i.to_usize()]
-    g.hit == b.kind && g.origin.x == b.x.to_f32() && g.origin.z == b.z.to_f32() && g.origin.y.floor() == b.y.to_f32()
-}
-
-/// Aim uses the actual visible surface and equipped reach. Without a
-/// target, use the nearest crate within four metres of the player.
-pub fn nearby_crate(g: Game) -> i32 {
-    if g.hit == CRATE && aimed_at(g, g.object) {
-        return g.object
-    }
-    let mut closest = -1
-    let mut distance = 16.0
-    for i in 0usize..g.count.to_usize() {
-        let b = g.blocks[i]
-        if b.kind != CRATE {
-            continue
-        }
-        let d = distance_squared(g, b)
-        if d <= distance {
-            closest = i.to_i32()
-            distance = d
-        }
-    }
-    closest
-}
-
-fn is_crate(g: Game, i: i32) -> bool {
-    i >= 0 && i < g.count && g.blocks[i.to_usize()].kind == CRATE
-}
-
-// IDs 2..17 occupy four bits. Even the largest stack (15,999,999
-// packed) is exactly representable in the save buffer's f32 entries.
-fn packed(id: i32, count: i32) -> i32 {
-    if count == 0 {
-        0
-    } else {
-        count * 16 + id - LOG
-    }
-}
-
-pub fn stored_item(g: Game, i: i32) -> i32 {
-    if !is_crate(g, i) || g.cargo[i.to_usize()] == 0 {
-        return 0
-    }
-    LOG + g.cargo[i.to_usize()] % 16
-}
-
-pub fn stored_count(g: Game, i: i32) -> i32 {
-    if !is_crate(g, i) {
-        0
-    } else {
-        g.cargo[i.to_usize()] / 16
-    }
-}
-
-/// Move one or as many units as will fit. Taking with id zero uses the
-/// crate's current material. Equipped tools never leave the player.
-pub fn transfer(mut g: Game, i: i32, id: i32, withdraw: bool, all: bool) {
-    clear_events(mut g)
-    interrupt(mut g)
-    if !is_crate(g, i) || !aimed_at(g, i) && distance_squared(g, g.blocks[i.to_usize()]) > 16.0 {
-        g.notice = 45
+// Middle button: hold what is aimed at, if there is any of it.
+fn copy(mut g: Game) {
+    if g.hit <= 0 {
         return
     }
-    let stored = stored_item(g, i)
-    let count = stored_count(g, i)
-    if withdraw && count == 0 {
-        g.notice = 47
+    let look = piece.at(g.pieces, g.object.to_u32())
+    let wanted = belt.copied(look)
+    if !g.creative && lacks(g, 0u32, look) == build.OUT {
+        g.notice = 1
         return
     }
-    let material = if withdraw && id == 0 {
-        stored
-    } else {
-        id
-    }
-    if material < LOG || material > CORD {
-        g.notice = 48
-        return
-    }
-    if count != 0 && material != stored {
-        g.notice = 46
-        return
-    }
-    let slot = material.to_usize()
-    let source = if withdraw {
-        count
-    } else {
-        g.stock[slot]
-    }
-    let destination = if withdraw {
-        g.stock[slot]
-    } else {
-        count
-    }
-    if source == 0 {
-        g.notice = 48
-        return
-    }
-    if destination == MAX_STOCK {
-        g.notice = if withdraw {
-            43
-        } else {
-            49
-        }
-        return
-    }
-    let amount = if all {
-        min(source, MAX_STOCK - destination)
-    } else {
-        1
-    }
-    let delta = if withdraw {
-        amount
-    } else {
-        -amount
-    }
-    g.stock[slot] += delta
-    g.cargo[i.to_usize()] = packed(material, count - delta)
-    g.quantity = amount
-    g.gained = material
-    g.sound = 7
-    g.notice = if withdraw {
-        51
-    } else {
-        50
-    }
-}
-
-// A mill links to a crate by relative position so removing another block
-// cannot silently redirect the output when the block array is compacted.
-@copy
-pub struct Mill {
-    pub product: i32,
-    pub paused: bool,
-    pub steps: i32,
-    pub outlet: i32,
-    pub number: i32,
-    pub outlets: i32,
-    pub first: i32,
-    pub second: i32,
-    address: i32,
-}
-
-fn is_station(kind: i32) -> bool {
-    kind == BENCH || kind == FIRE || kind == FLOWERS
-}
-
-pub fn nearby_station(g: Game) -> i32 {
-    if is_station(g.hit) && aimed_at(g, g.object) {
-        return g.object
-    }
-    let mut closest = -1
-    let mut distance = 16.0
-    for i in 0usize..g.count.to_usize() {
-        let b = g.blocks[i]
-        if is_station(b.kind) {
-            let d = distance_squared(g, b)
-            if d <= distance {
-                distance = d
-                closest = i.to_i32()
-            }
-        }
-    }
-    closest
-}
-
-pub fn products(kind: i32) -> [i32; 4] {
-    match kind {
-        8 => [INGOT, BRICK, LANTERN, 0],
-        11 => [FIBRE, RESIN, 0, 0],
-        12 => [PLANK, CORD, FENCE, CRATE],
-        _ => [0, 0, 0, 0],
-    }
-}
-
-fn can_make(kind: i32, id: i32) -> bool {
-    let choices = products(kind)
-    for i in 0usize..choices.len() {
-        if choices[i] == id && id != 0 {
-            return true
-        }
-    }
-    false
-}
-
-pub fn mill_recipe(id: i32) -> Recipe {
-    if id == FIBRE || id == RESIN {
-        return batch(if id == FIBRE {
-            3
-        } else {
-            1
-        }, 0, 0, 0, 0, FLOWERS)
-    }
-    recipe(id)
-}
-
-pub fn seconds(id: i32) -> i32 {
-    match id {
-        3 => 3,
-        6 | 17 => 4,
-        13 => 8,
-        14 => 12,
-        16 => 7,
-        _ => 5,
-    }
-}
-
-// Crate contents use positive values. Stations store a negative job in
-// the same slot. All values fit exactly in a single binary32 save entry.
-fn encode(m: Mill) -> i32 {
-    let pause = if m.paused {
-        1
-    } else {
-        0
-    }
-    -(((m.steps * 2 + pause) * 32 + m.product) * 344 + m.address)
-}
-
-fn decode(slot: i32) -> Mill {
-    let bits = -slot / 344
-    Mill {
-        product: bits % 32,
-        paused: bits / 32 % 2 == 1,
-        steps: bits / 64,
-        address: -slot % 344,
-        outlet: -1,
-        number: 0,
-        outlets: 0,
-        first: 0,
-        second: 0,
-    }
-}
-
-fn in_range(x: i32, y: i32, z: i32) -> bool {
-    let d = x * x + y * y + z * z
-    d > 0 && d <= 9
-}
-
-fn address(station: Block, b: Block) -> i32 {
-    let x = b.x - station.x
-    let y = b.y - station.y
-    let z = b.z - station.z
-    if b.kind != CRATE || !in_range(x, y, z) {
-        return 0
-    }
-    1 + (x + 3) + (y + 3) * 7 + (z + 3) * 49
-}
-
-fn valid_job(kind: i32, slot: i32) -> bool {
-    let m = decode(slot)
-    if !is_station(kind) || m.steps >= seconds(m.product) * 2 {
-        return false
-    }
-    if m.product == 0 {
-        if m.steps != 0 || m.paused || m.address == 0 {
-            return false
-        }
-    } else if !can_make(kind, m.product) {
-        return false
-    }
-    let a = m.address - 1
-    m.address == 0 || in_range(a % 7 - 3, a / 7 % 7 - 3, a / 49 - 3)
-}
-
-/// Inputs are shared by every station in range, excluding the output
-/// selected for this particular job. The UI reads the same live totals.
-pub fn mill(g: Game, index: i32) -> Mill {
-    let block = g.blocks[index.to_usize()]
-    let mut m = decode(g.cargo[index.to_usize()])
-    let r = mill_recipe(m.product)
-    for i in 0usize..g.count.to_usize() {
-        let b = g.blocks[i]
-        if b.kind != CRATE {
-            continue
-        }
-        let location = address(block, b)
-        if location == 0 {
-            continue
-        }
-        m.outlets += 1
-        if location == m.address {
-            m.outlet = i.to_i32()
-            m.number = m.outlets
-        } else if g.cargo[i] > 0 {
-            let material = stored_item(g, i.to_i32())
-            if material == r.a {
-                m.first += min(r.na, stored_count(g, i.to_i32()))
-            } else if material == r.b {
-                m.second += min(r.nb, stored_count(g, i.to_i32()))
-            }
-        }
-    }
-    m
-}
-
-pub fn output_ready(g: Game, m: Mill) -> bool {
-    if m.outlet < 0 {
-        return false
-    }
-    let id = stored_item(g, m.outlet)
-    id == 0 || id == m.product && stored_count(g, m.outlet) <= MAX_STOCK - mill_recipe(m.product).output
-}
-
-// On first use prefer an existing compatible stack, then an empty crate.
-// Explicit cycling permits any crate, even one the player has yet to empty.
-fn choose_outlet(g: Game, station: Block, id: i32, ordinal: i32) -> i32 {
-    let mut n = 0
-    let mut first = 0
-    let mut empty = 0
-    for i in 0usize..g.count.to_usize() {
-        let code = address(station, g.blocks[i])
-        if code == 0 {
-            continue
-        }
-        n += 1
-        if n == ordinal {
-            return code
-        }
-        if first == 0 {
-            first = code
-        }
-        if g.cargo[i] == 0 && empty == 0 {
-            empty = code
-        }
-        if ordinal == 0 && id > 0 && stored_item(g, i.to_i32()) == id && stored_count(g, i.to_i32()) <= MAX_STOCK - mill_recipe(id).output {
-            return code
-        }
-    }
-    if empty != 0 {
-        empty
-    } else {
-        first
-    }
-}
-
-pub fn configure(mut g: Game, command: i32) {
-    clear_events(mut g)
-    interrupt(mut g)
-    let index = nearby_station(g)
-    if index < 0 {
-        g.notice = 54
-        return
-    }
-    let b = g.blocks[index.to_usize()]
-    let mut m = mill(g, index)
-    if command == 1 {
-        if m.outlets == 0 {
-            g.notice = 55
+    for i in 0usize..g.belt.len() {
+        if g.belt[i] == wanted {
+            grasp(mut g, i.to_i32())
             return
         }
-        m.address = choose_outlet(g, b, m.product, m.number % m.outlets + 1)
-        g.notice = 56
-    } else if command == 0 && m.product != 0 {
-        m.paused = !m.paused
-        g.notice = if m.paused {
-            53
-        } else {
-            52
-        }
-    } else if can_make(b.kind, command) {
-        if m.product != command {
-            m.steps = 0
-        }
-        m.product = command
-        m.paused = false
-        if m.outlet < 0 {
-            m.address = choose_outlet(g, b, command, 0)
-        }
-        g.notice = if m.address == 0 {
-            55
-        } else {
-            52
-        }
-    } else {
-        g.notice = 57
-        return
     }
-    g.cargo[index.to_usize()] = encode(m)
-    g.sound = 8
+    take_up(mut g, wanted)
 }
 
-// Consumption and deposit are atomic. A missing input, a full crate or
-// a paused station preserves both the ingredients and partial progress.
-fn finish_batch(mut g: Game, station: Block, m: Mill, r: Recipe) {
-    let mut first = r.na
-    let mut second = r.nb
-    for i in 0usize..g.count.to_usize() {
-        if first == 0 && second == 0 {
-            break
-        }
-        if g.cargo[i] <= 0 || i.to_i32() == m.outlet || address(station, g.blocks[i]) == 0 {
-            continue
-        }
-        let id = stored_item(g, i.to_i32())
-        let count = stored_count(g, i.to_i32())
-        if id == r.a {
-            let n = min(first, count)
-            g.cargo[i] = packed(id, count - n)
-            first -= n
-        } else if id == r.b {
-            let n = min(second, count)
-            g.cargo[i] = packed(id, count - n)
-            second -= n
-        }
+// The hand and the hotbar. True when the hand holds something else now.
+fn choose(mut g: Game, input: Input) -> bool {
+    let before = in_hand(g)
+    let was = g.slot
+    if input.row && g.slot >= 0 {
+        grasp(mut g, (was + 9) % 18)
     }
-    let quantity = stored_count(g, m.outlet) + r.output
-    g.cargo[m.outlet.to_usize()] = packed(m.product, quantity)
-}
-
-fn work(mut g: Game) -> bool {
-    let mut changed = false
-    for i in 0usize..g.count.to_usize() {
-        if g.cargo[i] >= 0 {
-            continue
-        }
-        let mut m = mill(g, i.to_i32())
-        if m.paused || m.product == 0 || !output_ready(g, m) {
-            continue
-        }
-        let r = mill_recipe(m.product)
-        if m.first < r.na || m.second < r.nb {
-            continue
-        }
-        m.steps += 1
-        if m.steps >= seconds(m.product) * 2 {
-            let station = g.blocks[i]
-            finish_batch(mut g, station, m, r)
-            m.steps = 0
-            changed = true
-        }
-        g.cargo[i] = encode(m)
+    if input.stow {
+        let other = -1 - g.slot
+        grasp(mut g, other)
     }
-    changed
-}
-
-/// Advance only the active simulation. A completed batch requests a save,
-/// without creating a mining event or forcing the world meshes to rebuild.
-pub fn produce(mut g: Game, dt: f32) -> bool {
-    g.mill_clock += dt
-    let mut changed = false
-    while g.mill_clock >= 0.5 {
-        g.mill_clock -= 0.5
-        if work(mut g) {
-            changed = true
+    if input.select >= 1 && input.select <= 9 {
+        let slot = key_slot(g, input.select)
+        grasp(mut g, slot)
+    }
+    if g.slot >= 0 {
+        let slot = in_hand(g)
+        if input.turn || input.flip {
+            take_up(mut g, belt.turn_over(slot, input.flip))
+        }
+        if input.shape != 0 {
+            take_up(mut g, belt.reshape(slot, input.shape))
         }
     }
-    changed
-}
-
-fn capacity(g: Game, id: i32, r: Recipe) -> i32 {
-    let limit = if id >= PICK {
-        1
-    } else {
-        MAX_STOCK
+    if input.copy {
+        copy(mut g)
     }
-    let space = (limit - g.stock[id.to_usize()]) / r.output
-    let first = min(space, g.stock[r.a.to_usize()] / r.na)
-    if r.b == 0 {
-        first
-    } else {
-        min(first, g.stock[r.b.to_usize()] / r.nb)
-    }
-}
-
-pub fn available(g: Game, id: i32) -> i32 {
-    let r = recipe(id)
-    if r.output == 0 || r.station != 0 && !near(g, r.station) {
-        return 0
-    }
-    capacity(g, id, r)
-}
-
-fn craft(mut g: Game, request: i32) {
-    let id = if request > 100 {
-        request - 100
-    } else {
-        request
-    }
-    let r = recipe(id)
-    if r.output == 0 {
-        return
-    }
-    if id >= PICK && g.stock[id.to_usize()] > 0 {
-        g.notice = 42
-        return
-    }
-    if r.station != 0 && !near(g, r.station) {
-        g.notice = if r.station == FIRE {
-            40
-        } else {
-            41
-        }
-        return
-    }
-    if g.stock[id.to_usize()] + r.output > MAX_STOCK {
-        g.notice = 43
-        return
-    }
-    let possible = capacity(g, id, r)
-    if possible == 0 {
-        g.notice = 2
-        return
-    }
-    let n = if request > 100 {
-        possible
-    } else {
-        1
-    }
-    g.stock[r.a.to_usize()] -= r.na * n
-    if r.b != 0 {
-        g.stock[r.b.to_usize()] -= r.nb * n
-    }
-    gather(mut g, id, r.output * n)
-    if id <= BENCH {
-        g.selected = id
-    }
-    g.sound = 7
-    g.notice = 7
-}
-
-fn clear_events(mut g: Game) {
-    g.sound = 0
-    g.notice = 0
-    g.gained = 0
-    g.quantity = 0
-    g.extra = 0
-    g.extra_quantity = 0
-    g.strike = false
-    g.felled = -1
-    g.mined = -1
-    g.impact_size = 0.0
+    g.slot != was || in_hand(g) != before
 }
 
 /// Supply held buttons every substep, but look deltas, toggles, selection and
-/// craft commands only once. Consume strike, sound, notice and gains each tick.
+/// craft commands only once. Consume strike, sound, notice, events and gains
+/// each tick.
 pub fn tick(mut g: Game, mut h: [f32], mut trees: [Tree], input: Input, dt: f32) {
     clear_events(mut g)
-    let selected = input.select >= TOOL && input.select <= BENCH && input.select != g.selected
     if input.home {
         travel(mut g, h, trees, 0)
     }
-    if input.creative {
-        g.creative = !g.creative
-    }
-    if input.fly {
+    let twice = flight.tapped(mut g, input.jump, dt) && g.creative
+    if input.fly && !g.creative {
+        g.notice = 3501
+    } else if input.fly || twice {
         g.flying = !g.flying
+        g.grounded = false
         g.velocity = vec3(0.0)
+        g.notice = if g.flying {
+            10
+        } else {
+            11
+        }
     }
-    if selected {
-        g.selected = input.select
+    let chosen = choose(mut g, input)
+    if chosen {
         g.sound = 8
     }
-    if input.craft != 0 {
-        craft(mut g, input.craft)
+    if input.craft >= 0 {
+        make(mut g, input.craft, input.batch)
     }
     let yaw = g.yaw + input.look_x
     g.yaw = yaw - 6.2831853 * (yaw / 6.2831853 + 0.5).floor()
     g.pitch = clamp(g.pitch + input.look_y, -1.53, 1.53)
     move_player(mut g, h, trees, input, dt)
+    let revision = g.revision
+    if input.undo {
+        edit.undo(mut g, h);
+    } else if input.redo {
+        edit.redo(mut g, h);
+    }
     aim(mut g, h, trees)
-    if input.mine && input.place || selected || input.home || input.fly || input.creative || input.craft != 0 {
+    if input.mine && input.place || chosen || input.home || input.fly || input.craft >= 0 {
         interrupt(mut g)
     }
     interact(mut g, mut h, mut trees, input, dt)
+    if g.strike || g.revision != revision {
+        labour(mut g, input.mine)
+    }
 }
 
 fn duration(kind: i32) -> f32 {
-    if kind == TREE {
-        return 44.0 / 60.0
+    match kind {
+        TREE => 44.0 / 60.0,
+        ROCK => 32.0 / 60.0,
+        _ => if kind > 0 {
+            catalogue.hard(kind)
+        } else {
+            0.30
+        },
     }
-    if kind == GRANITE || kind == ROCK {
-        return 32.0 / 60.0
-    }
-    if kind == BRICK {
-        return 0.50
-    }
-    if kind == LOG {
-        return 28.0 / 60.0
-    }
-    if kind == LANTERN {
-        return 0.26
-    }
-    0.30
 }
 
 pub fn break_time(g: Game, kind: i32) -> f32 {
@@ -1998,14 +1356,6 @@ pub fn break_time(g: Game, kind: i32) -> f32 {
 
 pub fn two_blows(kind: i32) -> bool {
     duration(kind) > 0.4
-}
-
-/// Do not let held controls start another stroke after a mode or menu change.
-pub fn interrupt(mut g: Game) {
-    g.progress = 0.0
-    g.cooldown = 0.0
-    g.strike = false
-    g.action = WAIT_RELEASE
 }
 
 fn interact(mut g: Game, mut h: [f32], mut trees: [Tree], input: Input, dt: f32) {
@@ -2038,6 +1388,8 @@ fn interact(mut g: Game, mut h: [f32], mut trees: [Tree], input: Input, dt: f32)
         return
     }
     let revision = g.revision
+    let object = g.object
+    let handy = g.hit > 0 && !g.sneaking && (g.target - g.eye).len() <= HAND
     if action == MINING {
         // A held tool can keep dismantling a wall, but must not dig a crater
         // in the ground newly exposed behind it.
@@ -2050,7 +1402,7 @@ fn interact(mut g: Game, mut h: [f32], mut trees: [Tree], input: Input, dt: f32)
             }
             return
         }
-        if g.hit == CRATE && stored_count(g, g.object) > 0 {
+        if g.hit > 0 && full(g.vaults, g.object.to_u32()) {
             g.notice = 44
             interrupt(mut g)
             return
@@ -2085,8 +1437,11 @@ fn interact(mut g: Game, mut h: [f32], mut trees: [Tree], input: Input, dt: f32)
         g.progress = 0.0
         g.protect_ground = g.hit != SOIL
         g.cooldown = 0.14
+    } else if pressed && handy && touch(mut g, h, object.to_u32()) {
+        // One press, one turn of the handle.
+        g.action = WAIT_RELEASE
     } else {
-        build(mut g)
+        set_down(mut g)
         g.cooldown = 0.28
     }
     if revision != g.revision {
@@ -2094,349 +1449,24 @@ fn interact(mut g: Game, mut h: [f32], mut trees: [Tree], input: Input, dt: f32)
     }
 }
 
-// Fixed header, terrain, cut flags, occupied cells and optional rock bitmap.
-// The optional block tail holds crate contents (v3) and station jobs (v4).
-// Requiring that tail prevents a truncated save from emptying containers.
-const VERSION: f32 = 2.0
-
-const CARGO_VERSION: f32 = 3.0
-
-const MILL_VERSION: f32 = 4.0
-
-const HEADER: usize = 32usize
-
-const LEGACY_HEADER: usize = 18usize
-
-fn flag(value: bool) -> f32 {
-    if value {
-        1.0
-    } else {
-        0.0
-    }
-}
-
-/// Returns the written length or zero for an undersized buffer.
-pub fn save(g: Game, h: [f32], trees: [Tree], mut data: [f32]) -> i32 {
-    let marks = HEADER + h.len() + trees.len() + g.count.to_usize() * 4usize
-    let mut n = marks
-    for i in 0usize..g.rock_marks.len() {
-        if g.rock_marks[i] != 0u32 {
-            n = marks + (i / 6144usize + 1usize) * 6144usize
-        }
-    }
-    let cargo = n
-    let mut version = VERSION
-    for i in 0usize..g.count.to_usize() {
-        if g.cargo[i] < 0 {
-            version = MILL_VERSION
-            break
-        }
-        if g.cargo[i] > 0 {
-            version = CARGO_VERSION
-        }
-    }
-    if version != VERSION {
-        n += g.count.to_usize()
-    }
-    let tunnel = n
-    if g.cuts.used > 0usize {
-        n += 2usize + g.cuts.used * 3usize
-    }
-    if n > data.len() {
-        return 0
-    }
-    data[0] = version
-    data[1] = h.len().to_f32()
-    data[2] = trees.len().to_f32()
-    data[3] = g.count.to_f32()
-    data[4] = g.eye.x
-    data[5] = g.eye.y
-    data[6] = g.eye.z
-    data[7] = g.yaw
-    data[8] = g.pitch
-    data[9] = flag(g.flying)
-    data[10] = flag(g.creative)
-    data[11] = g.selected.to_f32()
-    for i in 2usize..g.stock.len() {
-        data[10usize + i] = g.stock[i].to_f32()
-    }
-    for i in 0usize..h.len() {
-        data[HEADER + i] = h[i]
-    }
-    let cuts = HEADER + h.len()
-    for i in 0usize..trees.len() {
-        data[cuts + i] = flag(trees[i].cut)
-    }
-    for i in 0usize..g.count.to_usize() {
-        let b = g.blocks[i]
-        let j = cuts + trees.len() + i * 4usize
-        data[j] = b.x.to_f32()
-        data[j + 1usize] = b.y.to_f32()
-        data[j + 2usize] = b.z.to_f32()
-        data[j + 3usize] = b.kind.to_f32()
-    }
-    for i in marks..cargo {
-        data[i] = g.rock_marks[i - marks].to_f32()
-    }
-    for i in cargo..tunnel {
-        data[i] = g.cargo[i - cargo].to_f32()
-    }
-    if g.cuts.used > 0usize {
-        let mut write = tunnel
-        for j in 0usize..g.cuts.bins.len() {
-            let mut slot = g.cuts.bins[j]
-            while slot != 0usize {
-                let span = g.cuts.spans[slot]
-                data[write] = span.site.to_f32()
-                data[write + 1usize] = span.bottom
-                data[write + 2usize] = span.top
-                write += 3usize
-                slot = span.next
-            }
-        }
-        data[write] = g.cuts.used.to_f32()
-        data[write + 1usize] = -7.0
-    }
-    n.to_i32()
-}
-
-fn whole(v: f32, low: f32, high: f32) -> bool {
-    v >= low && v <= high && v == v.floor()
-}
-
-/// Pass exactly the prefix returned by save.
-pub fn load(mut g: Game, mut h: [f32], mut trees: [Tree], data: [f32]) -> bool {
-    if data.len() < LEGACY_HEADER {
+/// Read a save of any version, exactly the words that `save` returned. False
+/// leaves the world as it was.
+pub fn load(mut g: Game, mut h: [f32], mut trees: [Tree], data: [u32]) -> bool {
+    let modern = ledger.modern(data)
+    if modern && !ledger.whole(h, trees, data) || !modern && !legacy.whole(h, trees, data) {
         return false
-    }
-    let legacy = data[0] == 1.0
-    let machines = data[0] == MILL_VERSION
-    let stored = data[0] == CARGO_VERSION || machines
-    if !legacy && !stored && data[0] != VERSION {
-        return false
-    }
-    let header = if legacy {
-        LEGACY_HEADER
-    } else {
-        HEADER
-    }
-    let last_piece = if legacy {
-        LANTERN.to_f32()
-    } else {
-        BENCH.to_f32()
-    }
-    if data[1] != h.len().to_f32() || data[2] != trees.len().to_f32() || !whole(data[3], 0.0, LIMIT.to_f32()) {
-        return false
-    }
-    let count = data[3].trunc_i32().to_usize()
-    let cuts = header + h.len()
-    let blocks = cuts + trees.len()
-    let marks = blocks + count * 4usize
-    let tail = if stored {
-        count
-    } else {
-        0usize
-    }
-    let mut end = data.len()
-    let has_spans = data[end - 1usize] == -7.0 && end != marks + tail && end != marks + 6144usize + tail && end != marks + g.rock_marks.len() + tail
-    if has_spans {
-        let spans = data[end - 2usize]
-        if !whole(spans, 1.0, 49151.0) {
-            return false
-        }
-        let size = spans.trunc_i32().to_usize() * 3usize + 2usize
-        if end < size {
-            return false
-        }
-        end -= size
-        for k in 0usize..spans.trunc_i32().to_usize() {
-            let j = end + k * 3usize
-            if !whole(data[j], 0.0, 148224.0) || !(data[j + 1usize] >= -384.0 && data[j + 1usize] < data[j + 2usize] && data[j + 2usize] < 400.0) {
-                return false
-            }
-        }
-    }
-    if end != marks + tail && end != marks + 6144usize + tail && end != marks + g.rock_marks.len() + tail {
-        return false
-    }
-    let cargo = end - tail
-    // Validate the complete snapshot before changing any live state.
-    if !(abs(data[4]) <= EDGE && abs(data[5]) <= 400.0 && abs(data[6]) <= EDGE && abs(data[7]) <= 3.142 && abs(data[8]) <= 1.53) {
-        return false
-    }
-    if !whole(data[9], 0.0, 1.0) || !whole(data[10], 0.0, 1.0) || !whole(data[11], 1.0, last_piece) {
-        return false
-    }
-    for i in 12usize..header {
-        let limit = if i >= 10usize + PICK.to_usize() {
-            1.0
-        } else {
-            MAX_STOCK.to_f32()
-        }
-        if !whole(data[i], 0.0, limit) {
-            return false
-        }
-    }
-    for i in header..cuts {
-        if !(abs(data[i]) <= 384.0) {
-            return false
-        }
-    }
-    for i in cuts..blocks {
-        if !whole(data[i], 0.0, 1.0) {
-            return false
-        }
-    }
-    for i in 0usize..count {
-        let j = blocks + i * 4usize
-        if !whole(data[j], -192.0, 191.0) || !whole(data[j + 1usize], -384.0, 379.0) || !whole(data[j + 2usize], -192.0, 191.0) || !whole(data[j + 3usize], 2.0, last_piece) {
-            return false
-        }
-    }
-    for i in marks..cargo {
-        if !whole(data[i], 0.0, 16777215.0) {
-            return false
-        }
-    }
-    if stored {
-        let mut occupied = false
-        for i in 0usize..count {
-            let slot = data[cargo + i]
-            if slot == 0.0 {
-                continue
-            }
-            let kind = data[blocks + i * 4usize + 3usize]
-            if slot < 0.0 {
-                if !machines || !whole(slot, -16777215.0, -1.0) || !valid_job(kind.trunc_i32(), slot.trunc_i32()) {
-                    return false
-                }
-            } else if kind != CRATE.to_f32() || !whole(slot, packed(LOG, 1).to_f32(), packed(CORD, MAX_STOCK).to_f32()) {
-                return false
-            }
-            occupied = true
-        }
-        if !occupied {
-            return false
-        }
     }
     start(mut g, h)
-    for i in marks..cargo {
-        g.rock_marks[i - marks] = data[i].trunc_i32().to_u32()
+    if modern {
+        ledger.read(mut g, mut h, mut trees, data)
+    } else {
+        legacy.read(mut g, mut h, mut trees, data)
     }
-    if has_spans {
-        let mut j = end
-        while j + 2usize < data.len() {
-            volume.insert(mut g.cuts, data[j].trunc_i32().to_usize(), data[j + 1usize], data[j + 2usize])
-            j += 3usize
-        }
-    }
-    for i in cargo..end {
-        g.cargo[i - cargo] = data[i].trunc_i32()
-    }
-    g.eye = vec3(data[4], data[5], data[6])
-    g.yaw = data[7]
-    g.pitch = data[8]
-    g.flying = data[9] == 1.0
-    g.creative = data[10] == 1.0
+    g.selected = held_item(in_hand(g))
     g.grounded = false
-    g.selected = data[11].trunc_i32()
-    for i in 12usize..header {
-        g.stock[i - 10usize] = data[i].trunc_i32()
-    }
-    for i in 0usize..h.len() {
-        h[i] = data[header + i]
-    }
-    for i in 0usize..trees.len() {
-        trees[i].cut = data[cuts + i] == 1.0
-    }
-    g.count = count.to_i32()
-    for i in 0usize..count {
-        let j = blocks + i * 4usize
-        g.blocks[i] = Block {
-            x: data[j].trunc_i32(),
-            y: data[j + 1usize].trunc_i32(),
-            z: data[j + 2usize].trunc_i32(),
-            kind: data[j + 3usize].trunc_i32(),
-        }
-    }
+    settle(mut g)
     g.revision += 1
     true
-}
-
-fn fresh() -> Game {
-    Game {
-        region_x: 0,
-        region_z: 0,
-        cuts: volume.empty(),
-        realm: 0,
-        depth: 0.0,
-        offset: vec2(0.0),
-        eye: vec3(0.0),
-        yaw: 0.0,
-        pitch: 0.0,
-        flying: false,
-        gliding: false,
-        swimming: false,
-        grounded: false,
-        creative: false,
-        selected: 0,
-        stock: [0; 22],
-        blocks: [empty(); 4096],
-        count: 0,
-        cargo: [0; 4096],
-        mill_clock: 0.0,
-        rocks: [Boulder { id: -1, center: vec3(0.0), size: 0.0, points: [vec3(0.0); 33] }; 128],
-        rock_count: 0usize,
-        rock_marks: [0u32; 12288],
-        rock_id: -1,
-        rock_size: 0.0,
-        target: vec3(0.0),
-        normal: vec3(0.0),
-        origin: vec3(0.0),
-        hit: 0,
-        progress: 0.0,
-        ghost: empty(),
-        sound: 0,
-        revision: 0,
-        notice: 0,
-        gained: 0,
-        quantity: 0,
-        extra: 0,
-        extra_quantity: 0,
-        strike: false,
-        impact: vec3(0.0),
-        impact_normal: vec3(0.0),
-        impact_origin: vec3(0.0),
-        impact_size: 0.0,
-        mined: -1,
-        felled: -1,
-        velocity: vec3(0.0),
-        stride: 0.0,
-        object: 0,
-        cooldown: 0.0,
-        action: IDLE,
-        brush: vec3(0.0),
-        protect_ground: false,
-    }
-}
-
-fn idle() -> Input {
-    Input {
-        strafe: 0.0,
-        forward: 0.0,
-        look_x: 0.0,
-        look_y: 0.0,
-        jump: false,
-        sprint: false,
-        down: false,
-        mine: false,
-        place: false,
-        fly: false,
-        creative: false,
-        home: false,
-        select: 0,
-        craft: 0,
-    }
 }
 
 test "triangle interpolation and world seam" {
@@ -2456,18 +1486,184 @@ test "triangle interpolation and world seam" {
 
 test "target visible surfaces and avoid empty regions around round pieces" {
     let ray = vec3(0.0, 0.0, -1.0)
-    let post = Block { x: -8, y: 1, z: -12, kind: LOG }
-    let near = piece(post, vec3(0.5, 0.6, 2.0), ray)
+    let post = shapes.solid(catalogue.PIER_POST.to_u32(), 0u32)
+    let near = shapes.trace(post, vec3(0.5, 0.6, 2.0), ray)
     assert abs(near.distance - 1.307) < 0.001 && near.normal.z > 0.999
-    assert piece(post, vec3(0.15, 0.6, 2.0), ray).distance == REACH
-    let lamp = Block { kind: LANTERN, ..post }
-    assert piece(lamp, vec3(0.5, 0.9, 2.0), ray).distance == REACH
-    let deck = Block { x: -7, y: 0, z: -12, kind: PLANK }
-    assert piece(deck, vec3(0.5, 0.27, 2.0), ray).distance == REACH
-    assert piece(deck, vec3(0.5, 0.96, 2.0), ray).distance == 1.0
-    assert piece(deck, vec3(-0.000001, 0.96, 2.0), ray).distance == REACH
-    assert two_blows(TREE) && two_blows(GRANITE) && two_blows(BRICK) && two_blows(LOG)
-    assert !two_blows(PLANK) && !two_blows(EARTH) && !two_blows(SOIL) && !two_blows(LANTERN)
+    assert shapes.trace(post, vec3(0.15, 0.6, 2.0), ray).distance == BEYOND
+    let lamp = shapes.solid(LANTERN.to_u32(), 0u32)
+    assert shapes.trace(lamp, vec3(0.5, 0.9, 2.0), ray).distance == BEYOND
+    let deck = shapes.solid(catalogue.PIER_DECK.to_u32(), 0u32)
+    assert shapes.trace(deck, vec3(0.5, 0.27, 2.0), ray).distance == BEYOND
+    assert shapes.trace(deck, vec3(0.5, 0.96, 2.0), ray).distance == 1.0
+    assert shapes.trace(deck, vec3(-0.000001, 0.96, 2.0), ray).distance == BEYOND
+    assert two_blows(TREE) && two_blows(GRANITE) && two_blows(BRICK) && two_blows(LOG) && two_blows(catalogue.PIER_POST)
+    assert !two_blows(PLANK) && !two_blows(EARTH) && !two_blows(SOIL) && !two_blows(LANTERN) && !two_blows(catalogue.PIER_DECK)
+}
+
+// A piece as an older save would bring it back.
+fn stood(mut g: Game, x: i32, y: i32, z: i32, kind: i32) {
+    let lit = if kind == LANTERN || kind == FIRE {
+        piece.LIT
+    } else {
+        0u32
+    }
+    ledger.stand(mut g, key(x, y, z), kind.to_u32() | lit)
+}
+
+fn possible(g: Game, id: i32) -> i32 {
+    recipes.available(g, recipes.making(id))
+}
+
+fn old(data: [f32], mut words: [u32]) {
+    for i in 0usize..data.len() {
+        words[i] = data[i].to_bits()
+    }
+}
+
+fn there(g: Game, x: i32, y: i32, z: i32) -> i32 {
+    item(piece.at(g.pieces, key(x, y, z)))
+}
+
+fn play(mut g: Game, mut h: [f32], mut trees: [Tree], k: Input, ticks: usize) {
+    for i in 0usize..ticks {
+        tick(mut g, mut h, mut trees, k, 1.0 / 60.0)
+    }
+}
+
+test "a sprint is built and spent, and hills, shallows and sneaking slow it" {
+    let mut g = fresh()
+    let mut h = [3.0; 148225]
+    let mut trees = [Tree { x: 90.0, z: 90.0, height: 10.0, cut: true }; 1]
+    start(mut g, h)
+    let walk = Input { forward: 1.0, ..idle() }
+    let run = Input { sprint: true, ..walk }
+    play(mut g, mut h, mut trees, walk, 15usize)
+    assert -g.velocity.z > 3.9 && -g.velocity.z < 4.61
+    play(mut g, mut h, mut trees, run, 10usize)
+    assert -g.velocity.z > 5.0 && -g.velocity.z < 7.0
+    play(mut g, mut h, mut trees, run, 80usize)
+    assert -g.velocity.z > 7.3 && g.noise > 0.4
+    let from = g.eye.z
+    play(mut g, mut h, mut trees, idle(), 60usize)
+    assert from - g.eye.z > 0.7 && from - g.eye.z < 1.9 && -g.velocity.z < 0.05
+    play(mut g, mut h, mut trees, Input { down: true, ..run }, 90usize)
+    assert g.sneaking && -g.velocity.z < 2.0 && g.noise < 0.12
+    assert view(g).y < g.eye.y - 0.55 && g.eye.y == 3.0 + EYE
+    play(mut g, mut h, mut trees, idle(), 60usize)
+    assert !g.sneaking && abs(view(g).y - g.eye.y) < 0.01
+    for i in 0usize..h.len() {
+        h[i] = 3.0 + 0.7 * ((i % 385usize).to_f32() - 192.0)
+    }
+    arrive(mut g, h, vec2(0.0))
+    play(mut g, mut h, mut trees, Input { strafe: 1.0, ..idle() }, 60usize)
+    let up = g.velocity.x
+    play(mut g, mut h, mut trees, Input { strafe: -1.0, ..idle() }, 60usize)
+    assert up > 2.4 && up < 3.6 && -g.velocity.x > up + 0.7
+    for i in 0usize..h.len() {
+        h[i] = -0.8
+    }
+    arrive(mut g, h, vec2(0.0))
+    play(mut g, mut h, mut trees, walk, 60usize)
+    assert g.grounded && !g.swimming && g.surface == SHALLOWS && -g.velocity.z < 3.1
+}
+
+test "feet alternate at the length of a stride and stop beside each other" {
+    let mut g = fresh()
+    let mut h = [3.0; 148225]
+    let mut trees = [Tree { x: 90.0, z: 90.0, height: 10.0, cut: true }; 1]
+    start(mut g, h)
+    let mut last = 0
+    let mut steps = 0
+    for i in 0usize..240usize {
+        tick(mut g, mut h, mut trees, Input { forward: 1.0, ..idle() }, 1.0 / 60.0)
+        if g.step != 0 {
+            assert g.step == -last || last == 0
+            last = g.step
+            steps += 1
+            assert g.surface == GRASS
+        }
+    }
+    let length = -g.eye.z / steps.to_f32()
+    assert length > 1.5 && length < 2.0
+    play(mut g, mut h, mut trees, idle(), 90usize)
+    let planted = g.gait / 3.1415927
+    assert abs(planted - (planted + 0.5).floor()) < 0.01
+    play(mut g, mut h, mut trees, idle(), 30usize)
+    assert g.step == 0
+}
+
+test "a jump forgives late and early presses and a fall is absorbed" {
+    let mut g = fresh()
+    let mut h = [0.0; 148225]
+    let mut trees = [Tree { x: 90.0, z: 90.0, height: 10.0, cut: true }; 1]
+    start(mut g, h)
+    let jump = Input { jump: true, ..idle() }
+    g.grounded = false
+    g.eye.y = 6.0 + EYE
+    play(mut g, mut h, mut trees, idle(), 4usize)
+    tick(mut g, mut h, mut trees, jump, 1.0 / 60.0)
+    assert g.velocity.y > 7.0
+    play(mut g, mut h, mut trees, idle(), 2usize)
+    tick(mut g, mut h, mut trees, jump, 1.0 / 60.0)
+    assert g.velocity.y < 7.0
+    let mut impact = 0.0
+    while !g.grounded {
+        tick(mut g, mut h, mut trees, idle(), 1.0 / 60.0)
+        impact = max(impact, g.landed)
+    }
+    assert impact > 15.0 && g.noise > 0.6 && g.eye.y == EYE
+    tick(mut g, mut h, mut trees, jump, 1.0 / 60.0)
+    while g.eye.y > EYE + 0.45 || g.velocity.y > 0.0 {
+        tick(mut g, mut h, mut trees, idle(), 1.0 / 60.0)
+    }
+    tick(mut g, mut h, mut trees, jump, 1.0 / 60.0)
+    assert !g.grounded && g.velocity.y < 0.0
+    play(mut g, mut h, mut trees, idle(), 6usize)
+    assert g.velocity.y > 5.0
+}
+
+test "the head glides over ledges the boots snap onto" {
+    let mut g = fresh()
+    let mut h = [3.0; 148225]
+    let mut trees = [Tree { x: 90.0, z: 90.0, height: 10.0, cut: true }; 1]
+    start(mut g, h)
+    for i in 0usize..5usize {
+        stood(mut g, -2 + i.to_i32(), 3, -4, FIRE)
+    }
+    let mut previous = view(g).y
+    let mut climbed = false
+    for i in 0usize..90usize {
+        tick(mut g, mut h, mut trees, Input { forward: 1.0, ..idle() }, 1.0 / 60.0)
+        let y = view(g).y
+        assert abs(y - previous) < 0.05
+        previous = y
+        climbed = climbed || g.eye.y > 3.3 + EYE && g.grounded
+    }
+    assert climbed && g.eye.y == 3.0 + EYE
+}
+
+test "boots report the ground the picture shows" {
+    let mut g = fresh()
+    let mut h = [3.0; 148225]
+    start(mut g, h)
+    let at = |p: vec2, y: f32| vec3(p.x, y, p.y)
+    assert tread(g, h, at(region_center(0), 3.0)) == GRASS
+    assert tread(g, h, at(region_center(1), 3.0)) == LITTER
+    assert tread(g, h, at(region_center(3), 3.0)) == SAND
+    stood(mut g, 0, 3, 0, PLANK)
+    stood(mut g, 2, 3, 0, BRICK)
+    assert tread(g, h, vec3(0.5, 4.0, 0.5)) == WOOD
+    assert tread(g, h, vec3(2.5, 4.0, 0.5)) == MASONRY
+    assert tread(g, h, vec3(0.5, 2.6, 5.5)) == DIRT
+    assert tread(g, h, vec3(0.5, 1.0, 5.5)) == STONE
+    for i in 0usize..h.len() {
+        h[i] = 30.0
+    }
+    assert tread(g, h, at(region_center(2), 30.0)) == SNOW
+    for i in 0usize..h.len() {
+        h[i] = -0.4
+    }
+    assert tread(g, h, vec3(0.5, -0.4, 5.5)) == SHALLOWS
 }
 
 test "walk, jump, swimming and flight" {
@@ -2494,8 +1690,7 @@ test "walk, jump, swimming and flight" {
     }
     assert g.swimming && g.eye.y > 0.45 && g.eye.y < 0.55
     trees[0].cut = true
-    g.blocks[0] = Block { x: 0, y: 0, z: -4, kind: PLANK }
-    g.count = 1
+    stood(mut g, 0, 0, -4, PLANK)
     tick(mut g, mut h, mut trees, Input { jump: true, ..walk }, 1.0 / 60.0)
     for i in 0usize..33usize {
         tick(mut g, mut h, mut trees, walk, 1.0 / 60.0)
@@ -2504,6 +1699,9 @@ test "walk, jump, swimming and flight" {
         tick(mut g, mut h, mut trees, idle(), 1.0 / 60.0)
     }
     assert g.grounded && g.eye.y == EYE + 1.0
+    tick(mut g, mut h, mut trees, Input { fly: true, ..idle() }, 1.0 / 60.0)
+    assert !g.flying && g.notice == 3501
+    g.creative = true
     tick(mut g, mut h, mut trees, Input { fly: true, ..idle() }, 1.0 / 60.0)
     for i in 0usize..30usize {
         tick(mut g, mut h, mut trees, Input { jump: true, ..idle() }, 1.0 / 60.0)
@@ -2528,23 +1726,23 @@ test "harvest, craft, build, dismantle and excavate" {
     assert trees[0].cut && g.stock[2] == 12 && g.revision == 1
     assert g.felled == 0 && g.impact.z > -3.0 && g.impact.z < -2.6
     assert g.quantity == 4 && g.impact_origin.y == 1.0 && g.impact_normal.z > 0.99
-    assert g.extra == RESIN && g.extra_quantity == 1 && g.stock[14] == 1
-    tick(mut g, mut h, mut trees, Input { craft: PLANK, look_y: -0.55, ..idle() }, 1.0 / 60.0)
-    assert g.extra == 0 && g.extra_quantity == 0
+    assert along(g, RESIN) == 1 && g.stock[14] == 1
+    tick(mut g, mut h, mut trees, Input { craft: recipes.making(PLANK), look_y: -0.55, ..idle() }, 1.0 / 60.0)
+    assert g.extras[0] == 0
     assert g.stock[2] == 11 && g.stock[3] == 28 && g.selected == PLANK
     assert g.felled == -1 && g.gained == PLANK && g.quantity == 4
     assert g.hit == SOIL && g.ghost.kind == PLANK
     tick(mut g, mut h, mut trees, Input { place: true, ..idle() }, 1.0 / 60.0)
-    assert g.count == 1 && g.stock[3] == 27 && g.hit == PLANK
-    assert g.blocks[0].z == -3 && g.blocks[0].y == 1
+    assert g.pieces.count == 1 && g.stock[3] == 27 && g.hit == PLANK
+    assert there(g, g.ghost.x, 1, -3) == PLANK || there(g, 0, 1, -3) == PLANK || there(g, -1, 1, -3) == PLANK
     tick(mut g, mut h, mut trees, idle(), 1.0 / 60.0)
     for i in 0usize..18usize {
         tick(mut g, mut h, mut trees, mine, 1.0 / 60.0)
         assert !g.strike
     }
-    assert g.count == 0 && g.stock[3] == 28 && g.hit == SOIL
+    assert g.pieces.count == 0 && g.stock[3] == 28 && g.hit == SOIL
     assert g.felled == -1 && g.gained == PLANK && g.quantity == 1
-    assert g.extra == 0 && g.stock[14] == 1
+    assert g.extras[0] == 0 && g.stock[14] == 1
     assert g.impact_normal.z == 1.0 && g.impact_origin.z == -3.0 && g.normal.y == 1.0
     tick(mut g, mut h, mut trees, idle(), 1.0 / 60.0)
     for i in 0usize..18usize {
@@ -2552,12 +1750,12 @@ test "harvest, craft, build, dismantle and excavate" {
     }
     assert volume.sample(g.cuts, h, vertex(0, -2), 0.5) > 0.0 && g.stock[5] == 13
     assert g.felled == -1 && g.gained == EARTH && abs(g.impact.y - 1.0) < 0.01
-    assert g.extra == FIBRE && g.extra_quantity == 1 && g.stock[13] == 1
+    assert along(g, FIBRE) == 1 && g.stock[13] == 1
     assert g.impact_normal.y == 1.0 && g.impact_origin.z == g.impact.z
     tick(mut g, mut h, mut trees, Input { select: BRICK, look_y: -1.0, ..idle() }, 1.0 / 60.0)
     assert g.hit == SOIL && g.ghost.kind == 0
     tick(mut g, mut h, mut trees, Input { place: true, ..idle() }, 1.0 / 60.0)
-    assert g.notice == 4 && g.count == 0
+    assert g.notice == 4 && g.pieces.count == 0
 }
 
 test "breaking stays with the piece and cancels when controls change" {
@@ -2565,9 +1763,8 @@ test "breaking stays with the piece and cancels when controls change" {
     let mut h = [0.0; 148225]
     let mut trees = [Tree { x: 0.0, z: -3.0, height: 12.0, cut: true }; 1]
     start(mut g, h)
-    g.blocks[0] = Block { x: 0, y: 1, z: -4, kind: GRANITE }
-    g.blocks[1] = Block { x: -1, y: 1, z: -4, kind: GRANITE }
-    g.count = 2
+    stood(mut g, 0, 1, -4, GRANITE)
+    stood(mut g, -1, 1, -4, GRANITE)
     let dt = 1.0 / 60.0
     let mine = Input { mine: true, ..idle() }
     for i in 0usize..15usize {
@@ -2588,7 +1785,7 @@ test "breaking stays with the piece and cancels when controls change" {
     tick(mut g, mut h, mut trees, idle(), dt)
     tick(mut g, mut h, mut trees, Input { place: true, ..mine }, dt)
     tick(mut g, mut h, mut trees, Input { place: true, ..idle() }, dt)
-    assert g.count == 2 && g.revision == 0
+    assert g.pieces.count == 2 && g.revision == 0
     tick(mut g, mut h, mut trees, idle(), dt)
     tick(mut g, mut h, mut trees, mine, dt)
     interrupt(mut g)
@@ -2600,12 +1797,12 @@ test "breaking stays with the piece and cancels when controls change" {
         assert g.strike == (i == 15usize)
     }
     assert g.gained == GRANITE && g.quantity == 1 && g.impact_origin.x == -1.0
-    assert g.stock[4] == 13 && g.count == 1 && g.revision == 1
+    assert g.stock[4] == 13 && g.pieces.count == 1 && g.revision == 1
     for i in 0usize..40usize {
         tick(mut g, mut h, mut trees, mine, dt)
         assert g.gained == 0 && g.quantity == 0 && !g.strike
     }
-    assert g.stock[4] == 13 && g.count == 1 && g.revision == 1
+    assert g.stock[4] == 13 && g.pieces.count == 1 && g.revision == 1
     g.stock[2] = 999997
     gather(mut g, LOG, 4)
     assert g.quantity == 2 && g.stock[2] == 999999
@@ -2624,7 +1821,9 @@ test "a continuous dig can cross a triangular seam but not follow a moving curso
     assert g.target.x > 0.0 && g.progress > 0.1
     tick(mut g, mut h, mut trees, Input { look_x: 0.75, ..mine }, dt)
     assert g.progress < 0.06
-    tick(mut g, mut h, mut trees, Input { creative: true, ..mine }, dt)
+    g.creative = true
+    interrupt(mut g)
+    tick(mut g, mut h, mut trees, mine, dt)
     assert g.progress == 0.0 && g.revision == 0
     tick(mut g, mut h, mut trees, idle(), dt)
     tick(mut g, mut h, mut trees, mine, dt)
@@ -2640,9 +1839,9 @@ test "a mined boulder credits granite once, leaves the bank intact and survives 
     let mut h = [0.0; 148225]
     let mut trees = [Tree { x: 0.0, z: -3.0, height: 12.0, cut: true }; 1]
     start(mut g, h)
-    let mut data = [0.0; 154402]
-    let original = save(g, h, trees, mut data)
-    assert original == 148258
+    let mut data = [0u32; 300000]
+    let original = save(g, h, trees, mut data).to_usize()
+    assert original > 148225usize && original < 148400usize
     let center = vec3(0.0, 0.0, -3.4)
     let mut rock = Boulder { id: 147455, center, size: 1.1, points: [center; 33] }
     let mut edge = vec3(0.8, 0.0, 0.33)
@@ -2674,23 +1873,25 @@ test "a mined boulder credits granite once, leaves the bank intact and survives 
     assert g.impact_size == 1.1 && g.impact_normal.z > 0.99 && g.impact_origin.z == center.z
     assert g.hit == SOIL && g.rock_id == -1 && g.rock_size == 0.0
     assert g.quantity == 1 && g.gained == GRANITE && g.stock[4] == 13 && g.revision == 1
-    assert g.extra == ORE && g.extra_quantity == 1 && g.stock[15] == 1
+    assert along(g, ORE) == 1 && g.stock[15] == 1
     for i in 0usize..45usize {
         tick(mut g, mut h, mut trees, mine, dt)
         assert g.progress == 0.0 && g.mined == -1 && g.gained == 0
     }
     assert g.revision == 1 && volume.sample(g.cuts, h, vertex(0, -4), 0.0) == 0.0
-    assert save(g, h, trees, mut data) == 154402
-    assert data[154401] == 8388608.0
+    let n = save(g, h, trees, mut data).to_usize()
+    assert n == original + 1025usize + 2usize
     start(mut g, h)
-    data[154401] = 16777216.0
-    assert !load(mut g, mut h, mut trees, data)
+    data[3] ^= 1u32
+    assert !load(mut g, mut h, mut trees, data[0usize..n])
     assert g.stock[4] == 12 && !mined(g, rock.id)
-    data[154401] = 8388608.0
-    assert load(mut g, mut h, mut trees, data)
+    data[3] ^= 1u32
+    assert !load(mut g, mut h, mut trees, data[0usize..n - 1usize])
+    assert load(mut g, mut h, mut trees, data[0usize..n])
     assert mined(g, rock.id) && g.stock[4] == 13
-    assert load(mut g, mut h, mut trees, data[0usize..original.to_usize()])
-    assert !mined(g, rock.id)
+    start(mut g, h)
+    assert save(g, h, trees, mut data).to_usize() == original
+    assert load(mut g, mut h, mut trees, data[0usize..original]) && !mined(g, rock.id)
 }
 
 test "holding can dismantle a wall but excavation needs its own press" {
@@ -2700,15 +1901,14 @@ test "holding can dismantle a wall but excavation needs its own press" {
     start(mut g, h)
     g.creative = true
     g.pitch = -0.4
-    g.blocks[0] = Block { x: 0, y: 1, z: -2, kind: PLANK }
-    g.blocks[1] = Block { x: 0, y: 0, z: -3, kind: BRICK }
-    g.count = 2
+    stood(mut g, 0, 1, -2, PLANK)
+    stood(mut g, 0, 0, -3, BRICK)
     let dt = 1.0 / 60.0
     let mine = Input { mine: true, ..idle() }
     for i in 0usize..35usize {
         tick(mut g, mut h, mut trees, mine, dt)
     }
-    assert g.count == 0 && g.revision == 2 && g.hit == SOIL
+    assert g.pieces.count == 0 && g.revision == 2 && g.hit == SOIL
     assert volume.sample(g.cuts, h, vertex(0, -4), 0.0) == 0.0
     tick(mut g, mut h, mut trees, idle(), dt)
     for i in 0usize..10usize {
@@ -2722,23 +1922,34 @@ test "save reloads player and world, invalid records do not change the map" {
     let mut h = [2.0; 148225]
     let mut trees = [Tree { x: 0.0, z: -3.0, height: 12.0, cut: true }; 1]
     start(mut g, h)
-    g.blocks[0] = Block { x: 4, y: 2, z: 1, kind: GRANITE }
-    g.count = 1
+    stood(mut g, 4, 2, 1, GRANITE)
     g.eye = vec3(0.0, 7.0, 1.0)
     g.flying = true
-    g.selected = EARTH
-    let mut data = [0.0; 148262]
-    assert save(g, h, trees, mut data) == 148262
+    equip(mut g, EARTH)
+    let mut data = [0u32; 300000]
+    let n = save(g, h, trees, mut data).to_usize()
     start(mut g, h)
     h[0] = -1.0
     trees[0].cut = false
-    data[148261] = -1.0
-    assert !load(mut g, mut h, mut trees, data)
-    assert g.count == 0 && h[0] == -1.0 && !trees[0].cut
-    data[148261] = GRANITE.to_f32()
-    assert load(mut g, mut h, mut trees, data)
+    // The words of the only piece: no such item, then a colour too many.
+    let pieces = ledger.section(data[0usize..n], ledger.PIECES)
+    assert pieces.len() == 2usize && pieces[1] == GRANITE.to_u32()
+    let mut at = 3usize
+    while data[at] != ledger.PIECES {
+        at += 2usize + data[at + 1usize].to_usize()
+    }
+    for broken in [31u32, 4u32 | 1u32 << 25u32, 0u32] {
+        data[at + 3usize] = broken
+        assert !load(mut g, mut h, mut trees, data[0usize..n])
+    }
+    assert g.pieces.count == 0 && h[0] == -1.0 && !trees[0].cut
+    data[at + 3usize] = GRANITE.to_u32()
+    data[at] = 0x4e4f4e45u32
+    assert !load(mut g, mut h, mut trees, data[0usize..n])
+    data[at] = ledger.PIECES
+    assert load(mut g, mut h, mut trees, data[0usize..n])
     assert g.eye.z == 1.0 && g.flying && g.selected == EARTH
-    assert g.count == 1 && g.blocks[0].kind == GRANITE
+    assert g.pieces.count == 1 && there(g, 4, 2, 1) == GRANITE
     assert h[0] == 2.0 && trees[0].cut
 }
 
@@ -2747,47 +1958,40 @@ test "placed stations unlock recipes, batch costs and unique gear" {
     let mut h = [1.37; 148225]
     let mut trees = [Tree { x: 0.0, z: -3.0, height: 12.0, cut: true }; 1]
     start(mut g, h)
-    let mut recipes = 0
-    for i in 1usize..g.stock.len() {
-        if recipe(i.to_i32()).output > 0 {
-            recipes += 1
-        }
-    }
-    assert recipes == 14 && available(g, -1) == 0 && available(g, 22) == 0
-    assert available(g, FIRE) == 4 && available(g, BENCH) == 6
+    assert possible(g, FIRE) == 4 && possible(g, BENCH) == 6
     g.stock[15] = 7
     let dt = 1.0 / 60.0
-    tick(mut g, mut h, mut trees, Input { craft: INGOT, ..idle() }, dt)
+    tick(mut g, mut h, mut trees, Input { craft: recipes.making(INGOT), ..idle() }, dt)
     assert g.notice == 40 && g.stock[15] == 7 && g.stock[16] == 0
     g.eye.x = 0.5
-    tick(mut g, mut h, mut trees, Input { craft: FIRE, look_y: -0.55, ..idle() }, dt)
+    tick(mut g, mut h, mut trees, Input { craft: recipes.making(FIRE), look_y: -0.55, ..idle() }, dt)
     assert g.selected == FIRE && g.quantity == 1 && g.ghost.kind == FIRE
-    assert !near(g, FIRE) && g.stock[2] == 6 && g.stock[4] == 9
+    assert !recipes.near(g, FIRE) && g.stock[2] == 6 && g.stock[4] == 9
     tick(mut g, mut h, mut trees, Input { place: true, ..idle() }, dt)
-    assert near(g, FIRE) && g.hit == FIRE && g.count == 1 && g.stock[8] == 0
-    assert abs(g.origin.y - 1.37) < 0.001 && available(g, INGOT) == 3
-    tick(mut g, mut h, mut trees, Input { craft: 100 + INGOT, ..idle() }, dt)
+    assert recipes.near(g, FIRE) && g.hit == FIRE && g.pieces.count == 1 && g.stock[8] == 0
+    assert abs(g.origin.y - 1.37) < 0.001 && possible(g, INGOT) == 3
+    tick(mut g, mut h, mut trees, Input { craft: recipes.making(INGOT), batch: true, ..idle() }, dt)
     assert g.gained == INGOT && g.quantity == 3 && g.notice == 7 && g.selected == FIRE
     assert g.stock[16] == 3 && g.stock[15] == 1 && g.stock[2] == 3
-    tick(mut g, mut h, mut trees, Input { craft: INGOT, ..idle() }, dt)
+    tick(mut g, mut h, mut trees, Input { craft: recipes.making(INGOT), ..idle() }, dt)
     assert g.notice == 2 && g.stock[15] == 1 && g.stock[2] == 3 && g.quantity == 0
-    tick(mut g, mut h, mut trees, Input { craft: PICK, ..idle() }, dt)
-    assert g.notice == 41 && available(g, PICK) == 0
-    tick(mut g, mut h, mut trees, Input { craft: BENCH, look_x: 1.2, ..idle() }, dt)
+    tick(mut g, mut h, mut trees, Input { craft: recipes.making(PICK), ..idle() }, dt)
+    assert g.notice == 41 && possible(g, PICK) == 0
+    tick(mut g, mut h, mut trees, Input { craft: recipes.making(BENCH), look_x: 1.2, ..idle() }, dt)
     assert g.selected == BENCH && g.ghost.kind == BENCH
     tick(mut g, mut h, mut trees, Input { place: true, ..idle() }, dt)
-    assert g.count == 2 && near(g, BENCH) && available(g, PICK) == 1
+    assert g.pieces.count == 2 && recipes.near(g, BENCH) && possible(g, PICK) == 1
     let basic = break_time(g, ROCK)
-    tick(mut g, mut h, mut trees, Input { craft: 100 + PICK, ..idle() }, dt)
+    tick(mut g, mut h, mut trees, Input { craft: recipes.making(PICK), batch: true, ..idle() }, dt)
     assert g.stock[18] == 1 && g.stock[16] == 1 && g.stock[2] == 1
-    assert g.selected == BENCH && break_time(g, ROCK) < basic && available(g, PICK) == 0
-    tick(mut g, mut h, mut trees, Input { craft: PICK, ..idle() }, dt)
+    assert g.selected == BENCH && break_time(g, ROCK) < basic && possible(g, PICK) == 0
+    tick(mut g, mut h, mut trees, Input { craft: recipes.making(PICK), ..idle() }, dt)
     assert g.notice == 42 && g.quantity == 0 && g.stock[16] == 1
     g.eye.x += 10.0
-    assert !near(g, BENCH) && !near(g, FIRE) && available(g, KIT) == 0
+    assert !recipes.near(g, BENCH) && !recipes.near(g, FIRE) && possible(g, KIT) == 0
     g.stock[3] = MAX_STOCK - 3
-    tick(mut g, mut h, mut trees, Input { craft: PLANK, ..idle() }, dt)
-    assert g.notice == 43 && g.stock[2] == 1 && available(g, PLANK) == 0
+    tick(mut g, mut h, mut trees, Input { craft: recipes.making(PLANK), ..idle() }, dt)
+    assert g.notice == 43 && g.stock[2] == 1 && possible(g, PLANK) == 0
 }
 
 test "biome travel finds clear ground and richer local materials" {
@@ -2805,18 +2009,21 @@ test "biome travel finds clear ground and richer local materials" {
     g.origin = vec3(forest.x, 3.0, forest.y)
     g.object = 0
     harvest(mut g, mut h, mut trees)
-    assert g.extra == RESIN && g.extra_quantity == 3 && g.stock[14] == 3
+    assert along(g, RESIN) == 3 && g.stock[14] == 3
     let ridge = region_center(2)
+    clear_events(mut g)
     g.hit = ROCK
     g.origin = vec3(ridge.x, 3.0, ridge.y)
     harvest(mut g, mut h, mut trees)
-    assert g.extra == ORE && g.extra_quantity == 3 && g.stock[15] == 3
+    assert along(g, ORE) == 3 && g.stock[15] == 3
     let meadow = region_center(4)
+    clear_events(mut g)
     g.hit = SOIL
     g.target = vec3(meadow.x, 3.0, meadow.y)
+    g.normal = vec3(0.0, 1.0, 0.0)
     harvest(mut g, mut h, mut trees)
-    assert g.extra == FIBRE && g.extra_quantity == 3 && available(g, CORD) == 1
-    craft(mut g, CORD)
+    assert along(g, FIBRE) == 3 && possible(g, CORD) == 1
+    make(mut g, recipes.making(CORD), false)
     assert g.stock[17] == 2 && g.stock[13] == 0
     travel(mut g, h, trees, 0)
     assert g.eye.x == 0.0 && g.eye.z == 0.0 && g.notice == 8 && g.stock[17] == 2
@@ -2857,28 +2064,31 @@ test "gear extends targeting, speeds walking and arrests a fall" {
 
 test "furnishing contacts follow the narrow rails and shelf openings" {
     let mut g = fresh()
-    let rail = Block { x: 0, y: 0, z: -1, kind: FENCE }
     let ray = vec3(0.0, 0.0, -1.0)
-    assert fence(g, rail) == 3
-    assert fence_contact(3, vec3(0.1, 0.4, 2.0), ray).distance < REACH
-    assert fence_contact(3, vec3(0.1, 0.6, 2.0), ray).distance == REACH
-    g.blocks[0] = Block { z: -2, ..rail }
-    g.count = 1
-    assert fence(g, rail) == 4
-    assert touches(g, 0.5, -1.1, rail) && !touches(g, 1.0, -0.5, rail)
-    let bench = Block { kind: BENCH, ..rail }
-    assert piece(bench, vec3(0.5, 0.85, 2.0), ray).distance < REACH
-    assert piece(bench, vec3(0.5, 0.5, 2.0), ray).distance == REACH
-    let flowers = Block { kind: FLOWERS, ..rail }
-    assert piece(flowers, vec3(0.5, 0.5, 2.0), ray).distance == REACH
-    assert piece(flowers, vec3(0.5, 0.3, 2.0), ray).distance < REACH
+    let from = vec3(0.1, 0.4, 2.0)
+    let rail = key(0, 0, -1)
+    assert shapes.trace(shapes.solid(FENCE.to_u32(), shapes.joins(g.pieces, rail, FENCE.to_u32())), from, ray).distance < BEYOND
+    assert shapes.trace(shapes.solid(FENCE.to_u32(), 3u32), vec3(0.1, 0.6, 2.0), ray).distance == BEYOND
+    stood(mut g, 0, 0, -1, FENCE)
+    stood(mut g, 0, 0, -2, FENCE)
+    let h = [0.0; 148225]
+    assert shapes.joins(g.pieces, rail, FENCE.to_u32()) & 15u32 == 4u32
+    // Beside the run, then past its end.
+    assert room(g, h, 0.5, -1.1, 0.0, true, 0.0).ceiling == 0.0 && room(g, h, 1.0, -0.5, 0.0, true, 0.0).ceiling == 1000.0
+    let bench = shapes.solid(BENCH.to_u32(), 0u32)
+    assert shapes.trace(bench, vec3(0.5, 0.85, 2.0), ray).distance < BEYOND
+    assert shapes.trace(bench, vec3(0.5, 0.5, 2.0), ray).distance == BEYOND
+    let flowers = shapes.solid(FLOWERS.to_u32(), 0u32)
+    assert shapes.trace(flowers, vec3(0.5, 0.5, 2.0), ray).distance == BEYOND
+    assert shapes.trace(flowers, vec3(0.5, 0.3, 2.0), ray).distance < BEYOND
 }
 
-test "old saves import into expanded inventory and reject duplicate gear" {
+test "old saves import into the wider pack and reject duplicate gear" {
     let mut g = fresh()
     let mut h = [0.0; 148225]
     let mut trees = [Tree { x: 0.0, z: -3.0, height: 9.0, cut: false }; 1]
     let mut data = [0.0; 148262]
+    let mut words = [0u32; 300000]
     data[0] = 1.0
     data[1] = 148225.0
     data[2] = 1.0
@@ -2887,20 +2097,33 @@ test "old saves import into expanded inventory and reject duplicate gear" {
     data[17] = 11.0
     data[18] = 4.0
     data[148243] = 1.0
-    assert load(mut g, mut h, mut trees, data[0usize..148244usize])
+    old(data, mut words)
+    assert load(mut g, mut h, mut trees, words[0usize..148244usize])
     assert g.selected == LANTERN && g.stock[7] == 11 && g.stock[8] == 0 && trees[0].cut && h[0] == 4.0
-    g.count = 1
-    g.blocks[0] = Block { x: 2, y: 0, z: 2, kind: BENCH }
-    g.stock[13] = 17
-    g.stock[21] = 1
-    g.selected = BENCH
-    assert save(g, h, trees, mut data) == 148262 && data[0] == 2.0
-    start(mut g, h)
+    // The second version had the whole pack, two worn things and a bench.
+    data = [0.0; 148262]
+    data[0] = 2.0
+    data[1] = 148225.0
+    data[2] = 1.0
+    data[3] = 1.0
+    data[11] = 12.0
+    data[23] = 17.0
     data[31] = 2.0
-    assert !load(mut g, mut h, mut trees, data) && g.stock[21] == 0 && g.count == 0
+    data[148258] = 2.0
+    data[148260] = 2.0
+    data[148261] = 12.0
+    start(mut g, h)
+    old(data, mut words)
+    assert !load(mut g, mut h, mut trees, words[0usize..148262usize]) && g.stock[21] == 0 && g.pieces.count == 0
     data[31] = 1.0
-    assert load(mut g, mut h, mut trees, data)
-    assert g.blocks[0].kind == BENCH && g.selected == BENCH && g.stock[21] == 1 && g.stock[13] == 17
+    old(data, mut words)
+    assert !load(mut g, mut h, mut trees, words[0usize..148261usize])
+    assert load(mut g, mut h, mut trees, words[0usize..148262usize])
+    assert there(g, 2, 0, 2) == BENCH && g.selected == BENCH && g.stock[21] == 1 && g.stock[13] == 17
+    let n = save(g, h, trees, mut words).to_usize()
+    start(mut g, h)
+    assert words[0] == ledger.MARK && load(mut g, mut h, mut trees, words[0usize..n])
+    assert there(g, 2, 0, 2) == BENCH && g.selected == BENCH && g.stock[21] == 1 && g.stock[13] == 17 && g.vaults.count == 1
 }
 
 test "crate targeting, limited transfers and protection during dismantling" {
@@ -2909,9 +2132,8 @@ test "crate targeting, limited transfers and protection during dismantling" {
     let mut trees = [Tree { x: 0.0, z: 0.0, height: 10.0, cut: true }; 1]
     start(mut g, h)
     assert nearby_crate(g) == -1 && stored_item(g, -1) == 0 && stored_count(g, 4096) == 0
-    g.blocks[0] = Block { x: 1, y: 0, z: 0, kind: CRATE }
-    g.blocks[1] = Block { x: 0, y: 0, z: -6, kind: CRATE }
-    g.count = 2
+    stood(mut g, 1, 0, 0, CRATE)
+    stood(mut g, 0, 0, -6, CRATE)
     g.eye.x = 0.5
     g.pitch = -0.22
     assert nearby_crate(g) == 0
@@ -2936,9 +2158,9 @@ test "crate targeting, limited transfers and protection during dismantling" {
     let mine = Input { mine: true, ..idle() }
     tick(mut g, mut h, mut trees, idle(), dt)
     tick(mut g, mut h, mut trees, mine, dt)
-    assert g.notice == 44 && g.progress == 0.0 && g.count == 2 && stored_count(g, 1) == 8
+    assert g.notice == 44 && g.progress == 0.0 && g.pieces.count == 2 && stored_count(g, 1) == 8
     tick(mut g, mut h, mut trees, mine, dt)
-    assert g.notice == 0 && g.revision == 0 && g.count == 2
+    assert g.notice == 0 && g.revision == 0 && g.pieces.count == 2
     transfer(mut g, 1, 0, true, false)
     assert g.notice == 51 && g.gained == LOG && g.stock[2] == 1 && stored_count(g, 1) == 7
     transfer(mut g, 1, LOG, true, true)
@@ -2947,82 +2169,87 @@ test "crate targeting, limited transfers and protection during dismantling" {
     assert g.notice == 47
     tick(mut g, mut h, mut trees, idle(), dt)
     tick(mut g, mut h, mut trees, mine, dt)
-    assert g.count == 1 && g.stock[10] == 1 && g.revision == 1
+    assert g.pieces.count == 1 && g.stock[10] == 0 && g.gained == CRATE && g.revision == 1
     g.eye.z = 10.0
     transfer(mut g, 0, LOG, false, true)
     assert g.notice == 45 && nearby_crate(g) == -1 && g.stock[2] == 8
 }
 
-test "crate contents follow swapped blocks and survive saves with or without rock marks" {
+test "crate contents stay with their crate and survive saves of every version" {
     let mut g = fresh()
     let mut h = [0.0; 148225]
     let mut trees = [Tree { x: 0.0, z: 0.0, height: 10.0, cut: true }; 1]
-    start(mut g, h)
-    g.blocks[0] = Block { x: -2, y: 0, z: 0, kind: EARTH }
-    g.blocks[1] = Block { x: 2, y: 0, z: 0, kind: CRATE }
-    g.count = 2
-    g.stock[17] = MAX_STOCK
-    transfer(mut g, 1, CORD, false, true)
-    g.stock[17] = MAX_STOCK
-    transfer(mut g, 1, CORD, false, false)
-    assert g.notice == 49 && g.stock[17] == MAX_STOCK
-    transfer(mut g, 1, CORD, true, true)
-    assert g.notice == 43 && stored_count(g, 1) == MAX_STOCK
-    g.stock[17] -= 4
-    transfer(mut g, 1, CORD, true, true)
-    assert g.quantity == 4 && g.stock[17] == MAX_STOCK
-    transfer(mut g, 1, CORD, false, true)
-    assert g.quantity == 4 && stored_count(g, 1) == MAX_STOCK && g.stock[17] == MAX_STOCK - 4
-    let mut data = [0.0; 154412]
-    let n = save(g, h, trees, mut data).to_usize()
-    assert n == 148268usize && data[0] == 3.0 && data[n - 1usize] == 15999999.0
-    start(mut g, h)
-    assert !load(mut g, mut h, mut trees, data[0usize..n - 2usize])
+    let mut words = [0u32; 300000]
+    // Earth and a crate of cord as the third version wrote them.
+    let mut data = [0.0; 148268]
+    data[0] = 3.0
+    data[1] = 148225.0
+    data[2] = 1.0
+    data[3] = 2.0
+    data[11] = 1.0
+    data[148257] = 1.0
+    data[148258] = -2.0
+    data[148261] = 5.0
+    data[148262] = 2.0
+    data[148265] = 10.0
+    data[148267] = 15999999.0
+    old(data, mut words)
+    let n = data.len()
+    assert !load(mut g, mut h, mut trees, words[0usize..n - 2usize])
     data[n - 2usize] = 16.0
-    assert !load(mut g, mut h, mut trees, data[0usize..n]) && g.count == 0
+    old(data, mut words)
+    assert !load(mut g, mut h, mut trees, words[0usize..n]) && g.pieces.count == 0
     data[n - 2usize] = 0.0
     data[n - 1usize] = 16000000.0
-    assert !load(mut g, mut h, mut trees, data[0usize..n])
+    old(data, mut words)
+    assert !load(mut g, mut h, mut trees, words[0usize..n])
     data[n - 1usize] = 15999999.0
-    assert load(mut g, mut h, mut trees, data[0usize..n])
-    assert stored_item(g, 1) == CORD && stored_count(g, 1) == MAX_STOCK
-    g.object = 0
+    old(data, mut words)
+    assert load(mut g, mut h, mut trees, words[0usize..n])
+    assert stored_item(g, 0) == CORD && stored_count(g, 0) == MAX_STOCK
+    g.stock[17] = MAX_STOCK
+    transfer(mut g, 0, CORD, false, false)
+    assert g.notice == 49 && g.stock[17] == MAX_STOCK
+    transfer(mut g, 0, CORD, true, true)
+    assert g.notice == 43 && stored_count(g, 0) == MAX_STOCK
+    g.stock[17] -= 4
+    transfer(mut g, 0, CORD, true, true)
+    assert g.quantity == 4 && g.stock[17] == MAX_STOCK
+    transfer(mut g, 0, CORD, false, true)
+    assert g.quantity == 4 && stored_count(g, 0) == MAX_STOCK && g.stock[17] == MAX_STOCK - 4
+    g.object = key(-2, 0, 0).to_i32()
     g.hit = EARTH
     harvest(mut g, mut h, mut trees)
-    assert g.count == 1 && g.blocks[0].kind == CRATE && stored_count(g, 0) == MAX_STOCK
-    g.ghost = Block { x: -2, y: 0, z: 0, kind: CRATE }
-    g.creative = true
-    g.selected = CRATE
-    build(mut g)
-    assert g.count == 2 && stored_count(g, 1) == 0 && stored_count(g, 0) == MAX_STOCK
+    assert g.pieces.count == 1 && there(g, 2, 0, 0) == CRATE && stored_count(g, 0) == MAX_STOCK
+    g.ghost = block(key(-2, 0, 0), CRATE.to_u32())
+    equip(mut g, CRATE)
+    g.stock[10] = 1
+    set_down(mut g)
+    assert g.pieces.count == 2 && stored_count(g, 1) == 0 && stored_count(g, 0) == MAX_STOCK
     g.rock_marks[0] = 1u32
-    assert save(g, h, trees, mut data) == 154412
+    let m = save(g, h, trees, mut words).to_usize()
     start(mut g, h)
-    assert load(mut g, mut h, mut trees, data)
+    assert load(mut g, mut h, mut trees, words[0usize..m])
     assert mined(g, 0) && stored_item(g, 0) == CORD && stored_count(g, 0) == MAX_STOCK
     g.stock[17] = 0
     transfer(mut g, 0, 0, true, true)
     assert g.stock[17] == MAX_STOCK && stored_count(g, 0) == 0
-    assert save(g, h, trees, mut data) == 154410 && data[0] == 2.0
 }
 
 test "a planter supplies a cord mill through a shared crate" {
     let mut g = fresh()
     let h = [0.0; 148225]
     start(mut g, h)
-    g.blocks[0] = Block { x: -1, y: 0, z: -1, kind: FLOWERS }
-    g.blocks[1] = Block { x: 0, y: 0, z: -1, kind: CRATE }
-    g.blocks[2] = Block { x: 1, y: 0, z: -1, kind: BENCH }
-    g.blocks[3] = Block { x: 2, y: 0, z: -1, kind: CRATE }
-    g.count = 4
+    stood(mut g, -1, 0, -1, FLOWERS)
+    stood(mut g, 0, 0, -1, CRATE)
+    stood(mut g, 1, 0, -1, BENCH)
+    stood(mut g, 2, 0, -1, CRATE)
     g.hit = FLOWERS
-    g.object = 0
-    g.origin = vec3(-1.0, 0.0, -1.0)
+    g.object = key(-1, 0, -1).to_i32()
     configure(mut g, FIBRE)
     assert g.notice == 52 && mill(g, 0).outlet == 1
     g.hit = BENCH
-    g.object = 2
-    g.origin = vec3(1.0, 0.0, -1.0)
+    g.object = key(1, 0, -1).to_i32()
     configure(mut g, CORD)
     configure(mut g, 1)
     assert g.notice == 56 && mill(g, 2).outlet == 3
@@ -3046,57 +2273,68 @@ test "smelting checks both inputs and output space before consuming split stacks
     let mut g = fresh()
     let h = [0.0; 148225]
     start(mut g, h)
-    g.blocks[0] = Block { x: 0, y: 0, z: -1, kind: FIRE }
-    g.blocks[1] = Block { x: 1, y: 0, z: -1, kind: CRATE }
-    g.blocks[2] = Block { x: -1, y: 0, z: -1, kind: CRATE }
-    g.blocks[3] = Block { x: 0, y: 0, z: -2, kind: CRATE }
-    g.blocks[4] = Block { x: 0, y: 0, z: -3, kind: CRATE }
-    g.count = 5
-    g.cargo[1] = packed(ORE, 1)
-    g.cargo[2] = packed(ORE, 1)
+    stood(mut g, 0, 0, -1, FIRE)
+    stood(mut g, 1, 0, -1, CRATE)
+    stood(mut g, -1, 0, -1, CRATE)
+    stood(mut g, 0, 0, -2, CRATE)
+    stood(mut g, 0, 0, -3, CRATE)
+    g.vaults.rows[1].slots[0] = holds.packed(ORE, 1)
+    g.vaults.rows[2].slots[0] = holds.packed(ORE, 1)
     configure(mut g, INGOT)
     assert mill(g, 0).outlet == 3
     assert !produce(mut g, 8.0) && mill(g, 0).steps == 0
-    g.cargo[4] = packed(LOG, 4)
-    g.cargo[3] = packed(INGOT, MAX_STOCK)
+    g.vaults.rows[4].slots[0] = holds.packed(LOG, 4)
+    g.vaults.rows[3].slots[0] = holds.packed(INGOT, MAX_STOCK)
     assert !produce(mut g, 9.0) && stored_count(g, 4) == 4
-    g.cargo[3] = packed(RESIN, 1)
+    g.vaults.rows[3].slots[0] = holds.packed(RESIN, 1)
     assert !produce(mut g, 7.0) && stored_count(g, 2) == 1
-    g.cargo[3] = 0
+    g.vaults.rows[3].slots[0] = 0u32
     assert produce(mut g, 7.0)
     assert stored_item(g, 3) == INGOT && stored_count(g, 3) == 1
     assert stored_count(g, 1) == 0 && stored_count(g, 2) == 0 && stored_count(g, 4) == 3
 }
 
-test "station jobs keep their target and progress after block swaps and reloads" {
+test "station jobs keep their target and progress after other pieces go and after reloads" {
     let mut g = fresh()
     let mut h = [0.0; 148225]
     let mut trees = [Tree { x: 0.0, z: 0.0, height: 10.0, cut: true }; 1]
-    start(mut g, h)
-    g.blocks[0] = Block { x: 0, y: 0, z: 1, kind: EARTH }
-    g.blocks[1] = Block { x: 0, y: 0, z: 0, kind: BENCH }
-    g.blocks[2] = Block { x: 1, y: 0, z: 0, kind: CRATE }
-    g.blocks[3] = Block { x: 3, y: 0, z: 0, kind: CRATE }
-    g.count = 4
-    g.cargo[2] = packed(LOG, 3)
-    configure(mut g, PLANK)
-    assert mill(g, 1).outlet == 3 && !produce(mut g, 2.0)
-    g.object = 0
+    let mut words = [0u32; 300000]
+    // The fourth version: earth, a bench making boards into the last crate,
+    // two seconds in, a crate with three logs and an empty one.
+    let mut data = [0.0; 148278]
+    data[0] = 4.0
+    data[1] = 148225.0
+    data[2] = 1.0
+    data[3] = 4.0
+    data[11] = 1.0
+    data[148257] = 1.0
+    let rows = [0.0, 0.0, 1.0, 5.0, 0.0, 0.0, 0.0, 12.0, 1.0, 0.0, 0.0, 10.0, 3.0, 0.0, 0.0, 10.0]
+    for i in 0usize..rows.len() {
+        data[148258usize + i] = rows[i]
+    }
+    data[148275] = -93743.0
+    data[148276] = 48.0
+    old(data, mut words)
+    assert !load(mut g, mut h, mut trees, words[0usize..148278usize])
+    // The address of a crate three metres east: 1 + 6 + 3 * 7 + 3 * 49.
+    data[148275] = -(4.0 * 64.0 + 3.0) * 344.0 - 175.0
+    old(data, mut words)
+    assert load(mut g, mut h, mut trees, words[0usize..148278usize])
+    assert mill(g, 0).outlet == 2 && mill(g, 0).steps == 4 && mill(g, 0).product == PLANK && !mill(g, 0).paused
+    g.object = key(0, 0, 1).to_i32()
     g.hit = EARTH
     harvest(mut g, mut h, mut trees)
-    assert mill(g, 1).outlet == 0 && mill(g, 1).steps == 4
-    let mut data = [0.0; 148273]
-    assert save(g, h, trees, mut data) == 148273 && data[0] == 4.0
-    let job = data[148271]
-    data[148271] = -1.0
-    assert !load(mut g, mut h, mut trees, data)
-    data[148271] = job
+    assert mill(g, 0).outlet == 2 && mill(g, 0).steps == 4
+    let n = save(g, h, trees, mut words).to_usize()
     start(mut g, h)
-    assert load(mut g, mut h, mut trees, data) && mill(g, 1).steps == 4
-    assert produce(mut g, 1.0) && stored_item(g, 0) == PLANK && stored_count(g, 0) == 4
-    assert stored_count(g, 2) == 2
-    g.blocks[0] = Block { x: 4, y: 0, z: 0, kind: CRATE }
-    assert !produce(mut g, 6.0) && stored_count(g, 2) == 2
+    assert load(mut g, mut h, mut trees, words[0usize..n]) && mill(g, 0).steps == 4
+    assert produce(mut g, 1.0) && stored_item(g, 2) == PLANK && stored_count(g, 2) == 4
+    assert stored_count(g, 1) == 2
+    g.object = key(3, 0, 0).to_i32()
+    g.vaults.rows[2].slots[0] = 0u32
+    harvest(mut g, mut h, mut trees)
+    stood(mut g, 4, 0, 0, CRATE)
+    assert !produce(mut g, 6.0) && stored_count(g, 1) == 2
 }
 
 test "a stale station target cannot configure the block that replaced it" {
@@ -3104,17 +2342,16 @@ test "a stale station target cannot configure the block that replaced it" {
     let mut h = [0.0; 148225]
     let mut trees = [Tree { x: 0.0, z: 0.0, height: 10.0, cut: true }; 1]
     start(mut g, h)
-    g.blocks[0] = Block { x: 0, y: 0, z: -5, kind: BENCH }
-    g.blocks[1] = Block { x: 1, y: 0, z: -5, kind: CRATE }
-    g.blocks[2] = Block { x: 2, y: 0, z: -5, kind: CRATE }
-    g.count = 3
+    stood(mut g, 0, 0, -5, BENCH)
+    stood(mut g, 1, 0, -5, CRATE)
+    stood(mut g, 2, 0, -5, CRATE)
     g.eye.x = 0.5
     g.pitch = -0.19
     aim(mut g, h, trees)
     assert nearby_station(g) == 0
     harvest(mut g, mut h, mut trees)
     configure(mut g, 1)
-    assert g.notice == 54 && nearby_station(g) == -1 && g.cargo[0] == 0
+    assert g.notice == 54 && nearby_station(g) == -1
 }
 
 // Sweep the tip against the same surfaces as the pick, clipping the segment
@@ -3129,21 +2366,7 @@ pub fn trajectory(g: Game, h: [f32], trees: [Tree], start: vec3, end: vec3) -> f
     if end.y > roof(g, end.xz) || abs(end.x) > 191.98 || abs(end.z) > 191.98 {
         d = min(d, 0.5 * distance)
     }
-    for i in 0usize..g.count.to_usize() {
-        let b = g.blocks[i]
-        if abs(start.x - b.x.to_f32() - 0.5) > d + 0.5 || abs(start.z - b.z.to_f32() - 0.5) > d + 0.5 {
-            continue
-        }
-        let p = start - vec3(b.x.to_f32(), foot(g, h, b), b.z.to_f32())
-        let hit = if b.kind == FENCE {
-            fence_contact(fence(g, b), p, ray)
-        } else {
-            piece(b, p, ray)
-        }
-        if hit.distance >= 0.0 {
-            d = min(d, hit.distance)
-        }
-    }
+    d = min(d, sight(g, h, start, ray, d).distance)
     for i in 0usize..trees.len() {
         let t = trees[i]
         if t.cut || abs(t.x - start.x) > d + 1.0 || abs(t.z - start.z) > d + 1.0 {
@@ -3176,9 +2399,31 @@ test "a javelin cannot pass through an intervening timber wall" {
     let a = vec3(0.5, 1.51, 0.25)
     let b = vec3(0.5, 1.5, -0.25)
     assert trajectory(g, h, trees, a, b) == 1.0
-    g.blocks[0] = Block { x: 0, z: -1, y: 1, kind: PLANK }
-    g.count = 1
+    stood(mut g, 0, 1, -1, PLANK)
     assert abs(trajectory(g, h, trees, a, b) - 0.5) < 0.001
+}
+
+test "a body in a dug hole is never thrown to the sky by a sliver of its wall" {
+    // Each of these walks once ended on the roof of the world.
+    for seed in [2u32, 5u32, 10u32, 14u32, 18u32, 31u32, 38u32] {
+        let mut g = fresh()
+        let mut h = [2.0; 148225]
+        let mut trees = [Tree { x: 0.0, z: 0.0, height: 10.0, cut: true }; 1]
+        start(mut g, h)
+        let mut s = seed * 7919u32
+        for n in 0..2000 {
+            let mut k = Input { mine: n % 60 < 40, forward: 0.7, ..idle() }
+            if n % 60 == 0 {
+                s ^= s << 13u32
+                s ^= s >> 17u32
+                s ^= s << 5u32
+                k.look_x = (s % 628u32).to_f32() * 0.01
+                k.look_y = -1.1 + (s / 1000u32 % 9u32).to_f32() * 0.1 - g.pitch
+            }
+            tick(mut g, mut h, mut trees, k, 1.0 / 60.0)
+            assert g.eye.y < 6.0
+        }
+    }
 }
 
 test "two levels of excavation keep a roof, block projectiles and persist" {
@@ -3198,7 +2443,7 @@ test "two levels of excavation keep a roof, block projectiles and persist" {
     assert trajectory(g, h, trees, p, q) < 0.35
     g.eye = p
     g.rock_marks[6144] = 1u32
-    let mut buf = [0.0; 162000]
+    let mut buf = [0u32; 300000]
     let n = save(g, h, trees, mut buf).to_usize()
     let count = g.cuts.used
     start(mut g, h)
@@ -3208,7 +2453,306 @@ test "two levels of excavation keep a roof, block projectiles and persist" {
     assert mined(g, 147456) && !mined(g, 0)
     assert volume.excavate(mut g.cuts, h, mix(p, q, 0.5))
     assert trajectory(g, h, trees, p, q) == 1.0
-    buf[n - 3usize] = 1000.0
+    buf[3] = 1000u32
     assert !load(mut g, mut h, mut trees, buf[0usize..n])
     assert trajectory(g, h, trees, p, q) == 1.0
+}
+
+test "every thing in the catalogue survives a save, and no broken word gets in" {
+    let mut g = fresh()
+    let mut h = [1.0; 148225]
+    let mut trees = [Tree { x: 0.0, z: 0.0, height: 10.0, cut: false }; 40]
+    let mut words = [0u32; 300000]
+    start(mut g, h)
+    trees[33].cut = true
+    let mut n = 0
+    for id in 2..2304 {
+        if !placeable(id) {
+            continue
+        }
+        let turn = n % 4 | n / 4 % 2 << 2 | n / 8 % 3 << 3
+        let look = piece.look(id, turn, n % 4, n % (catalogue.tones(id) + 1))
+        assert build.place(mut g, key(n % 90 * 2 - 90, 2, n / 90 * 2), look)
+        n += 1
+    }
+    assert n == 267
+    for i in 0usize..g.vaults.count {
+        for k in 0usize..8usize {
+            g.vaults.rows[i].slots[k] = holds.packed(1 + (i + k).to_i32() % 20, 1 + k.to_i32())
+        }
+    }
+    for i in 0usize..320usize {
+        g.stock[i] = i.to_i32() * 3 % 1000
+    }
+    g.scraps[5] = 3
+    g.belt[4] = belt.held(catalogue.PLANK_DOOR, 7, 0, 5)
+    g.slot = -1 - 4
+    g.creative = true
+    g.flying = true
+    g.eye = vec3(3.0, 401.0, 2.0)
+    let size = save(g, h, trees, mut words).to_usize()
+    let mut b = fresh()
+    let mut k = [0.0; 148225]
+    trees[33].cut = false
+    assert size > 0usize && load(mut b, mut k, mut trees, words[0usize..size])
+    assert b.pieces.count == g.pieces.count && b.vaults.count == g.vaults.count && b.lamps.count == g.lamps.count
+    for i in 0usize..g.pieces.count {
+        assert piece.at(b.pieces, g.pieces.cells[i]) == g.pieces.looks[i]
+    }
+    for i in 0usize..g.vaults.count {
+        let j = holds.find(b.vaults, g.vaults.rows[i].cell)
+        for s in 0usize..8usize {
+            assert b.vaults.rows[j.to_usize()].slots[s] == g.vaults.rows[i].slots[s]
+        }
+    }
+    for i in 0usize..320usize {
+        assert b.stock[i] == g.stock[i]
+    }
+    assert b.scraps[5] == 3 && b.belt[4] == g.belt[4] && b.slot == -5 && b.creative && b.flying && b.eye.y == 401.0 && trees[33].cut && !trees[34].cut
+    // Any single broken bit is refused or gives a world that saves again.
+    let mut s = 77u32
+    for i in 0..240 {
+        s ^= s << 13u32
+        s ^= s >> 17u32
+        s ^= s << 5u32
+        // Leave the long middle, which is only land.
+        let near = (s % 9000u32).to_usize()
+        let at = if near < 20usize {
+            near
+        } else {
+            size - 1usize - near % (size - 148260usize)
+        }
+        let flip = 1u32 << (s >> 20u32 & 31u32)
+        words[at] ^= flip
+        if load(mut b, mut k, mut trees, words[0usize..size]) && i % 30 == 0 {
+            let mut other = [0u32; 300000]
+            assert save(b, k, trees, mut other) > 0
+        }
+        words[at] ^= flip
+    }
+}
+
+// Five floors of every shape in many kinds, 100 by 60 metres.
+fn town(mut g: Game, count: usize) {
+    let mut n = 0
+    while g.pieces.count < count {
+        let m = n * 7 % 37
+        let shape = n / 3 % 15
+        let id = if catalogue.takes(m, shape) {
+            catalogue.shaped(m, shape)
+        } else {
+            catalogue.shaped(m, catalogue.first_shape(m))
+        }
+        let cell = key(n % 100 - 50, 2 + n / 6000, n / 100 % 60 - 30)
+        if n % 11 != 0 {
+            build.place(mut g, cell, piece.look(id, n / 5 % 4, 0, 0));
+        } else if n % 33 == 0 {
+            build.place(mut g, cell, piece.look(LANTERN, 0, 2, 0));
+        }
+        n += 1
+    }
+}
+
+test "thirty thousand pieces are aimed at, walked on, saved and loaded" {
+    let mut g = fresh()
+    let mut h = [1.0; 148225]
+    let mut trees = [Tree { x: 0.0, z: 100.0, height: 10.0, cut: false }; 1]
+    let mut words = [0u32; 300000]
+    start(mut g, h)
+    g.creative = true
+    town(mut g, 30000usize)
+    assert g.pieces.count == 30000usize
+    // The ray that walks from cell to cell finds what a search of every piece
+    // finds.
+    let mut s = 5u32
+    for n in 0..40 {
+        s ^= s << 13u32
+        s ^= s >> 17u32
+        s ^= s << 5u32
+        let eye = vec3((s % 900u32).to_f32() * 0.1 - 45.0, 3.0 + (s >> 10u32 & 7u32).to_f32(), (s >> 14u32 & 511u32).to_f32() * 0.1 - 25.0)
+        let ray = vec3((s >> 3u32 & 63u32).to_f32() - 31.3, (s >> 9u32 & 63u32).to_f32() - 40.7, (s >> 17u32 & 63u32).to_f32() - 31.1).normalize()
+        let mut nearest = 12.0
+        for i in 0usize..g.pieces.count {
+            let cell = g.pieces.cells[i]
+            let look = g.pieces.looks[i]
+            let foot = piece.corner(cell) + build.seat(g, h, cell, look)
+            if (foot + vec3(0.5) - eye).len() < 14.0 {
+                let d = shapes.trace(shapes.solid(look, shapes.joins(g.pieces, cell, look)), eye - foot, ray).distance
+                if d >= 0.0 {
+                    nearest = min(nearest, d)
+                }
+            }
+        }
+        assert abs(build.sight(g, h, eye, ray, 12.0).distance - nearest) < 0.0001
+    }
+    g.eye = vec3(0.5, 12.0, 0.5)
+    let mut moved = 0.0
+    for n in 0..1500 {
+        let turn = if n % 90 == 0 {
+            1.3
+        } else {
+            0.0
+        }
+        let was = g.eye
+        tick(mut g, mut h, mut trees, Input {
+            forward: 1.0,
+            jump: n % 50 == 0,
+            look_x: turn,
+            ..idle(),
+        }, 1.0 / 60.0)
+        moved += (g.eye.xz - was.xz).len()
+        let feet = g.eye.y - EYE
+        assert feet > 0.99 && room(g, h, g.eye.x, g.eye.z, feet, false, 0.002).ceiling >= feet + BODY - 0.003
+    }
+    assert moved > 30.0
+    let size = save(g, h, trees, mut words).to_usize()
+    assert size > 208000usize && size < 210000usize
+    let mut b = fresh()
+    assert load(mut b, mut h, mut trees, words[0usize..size]) && b.pieces.count == 30000usize && b.lamps.count == g.lamps.count
+    for i in 0usize..g.pieces.count {
+        assert piece.at(b.pieces, g.pieces.cells[i]) == g.pieces.looks[i]
+    }
+}
+
+// Turn the eyes to a point, let go of every button, then press.
+fn press(mut g: Game, mut h: [f32], mut trees: [Tree], at: vec3, k: Input) {
+    let way = at - view(g)
+    let turn = Input {
+        look_x: atan2(way.x, -way.z) - g.yaw,
+        look_y: atan2(way.y, way.xz.len()) - g.pitch,
+        ..idle(),
+    }
+    tick(mut g, mut h, mut trees, turn, 1.0 / 60.0)
+    tick(mut g, mut h, mut trees, k, 1.0 / 60.0)
+}
+
+test "a second slab makes the block for the price of a slab, and undo parts them" {
+    let mut g = fresh()
+    let mut h = [1.0; 148225]
+    let mut trees = [Tree { x: 0.0, z: 50.0, height: 12.0, cut: true }; 1]
+    start(mut g, h)
+    let set = Input { place: true, ..idle() }
+    let back = Input { undo: true, ..idle() }
+    let slab = catalogue.shaped(catalogue.PINE_BOARDS, catalogue.SLAB)
+    take_up(mut g, belt.held(slab, 0, 0, 0))
+    g.stock[3] = 1
+    press(mut g, mut h, mut trees, vec3(0.5, 1.0, -2.5), set)
+    assert there(g, 0, 1, -3) == slab && g.stock[3] == 0 && g.scraps[3] == 2
+    press(mut g, mut h, mut trees, vec3(0.5, 1.5, -2.5), set)
+    assert there(g, 0, 1, -3) == PLANK && g.scraps[3] == 0 && g.pieces.count == 1usize
+    press(mut g, mut h, mut trees, vec3(0.5, 2.0, -2.5), back)
+    assert there(g, 0, 1, -3) == slab && g.stock[3] == 0 && g.scraps[3] == 2
+    press(mut g, mut h, mut trees, vec3(0.5, 1.5, -2.5), back)
+    assert g.pieces.count == 0usize && g.stock[3] == 1 && g.scraps[3] == 0
+}
+
+test "candles cost one each, however many are set at once" {
+    let mut g = fresh()
+    let mut h = [1.0; 148225]
+    let mut trees = [Tree { x: 0.0, z: 50.0, height: 12.0, cut: true }; 1]
+    start(mut g, h)
+    let set = Input { place: true, ..idle() }
+    let candles = catalogue.CANDLES
+    g.stock[candles.to_usize()] = 5
+    take_up(mut g, belt.held(candles, 0, 3, 0))
+    press(mut g, mut h, mut trees, vec3(0.5, 1.0, -2.5), set)
+    assert there(g, 0, 1, -3) == candles && g.stock[candles.to_usize()] == 1
+    press(mut g, mut h, mut trees, vec3(1.5, 1.0, -2.5), set)
+    assert g.notice == 1 && g.pieces.count == 1usize
+    take_up(mut g, belt.held(candles, 0, 0, 0))
+    press(mut g, mut h, mut trees, vec3(1.5, 1.0, -2.5), set)
+    assert g.pieces.count == 2usize && g.stock[candles.to_usize()] == 0
+    g.stock[candles.to_usize()] = 1
+    press(mut g, mut h, mut trees, vec3(1.5, 1.1, -2.5), set)
+    assert piece.choice(piece.at(g.pieces, key(1, 1, -3))) == 1 && g.stock[candles.to_usize()] == 0
+    assert strip(mut g, h, key(0, 1, -3)) != 0u32
+}
+
+test "a dig drops what loses its hold and leaves full crates" {
+    let mut g = fresh()
+    let mut h = [1.4; 148225]
+    start(mut g, h)
+    let lamps = g.stock[LANTERN.to_usize()]
+    stood(mut g, 0, 1, -3, LANTERN)
+    stood(mut g, 4, 1, -3, CRATE)
+    stood(mut g, 4, 2, -3, LANTERN)
+    stood(mut g, 8, 1, -3, CRATE)
+    g.vaults.rows[1].slots[0] = holds.packed(4, 3)
+    for x in [0, 4, 8] {
+        for n in 0..3 {
+            g.target = vec3(x.to_f32() + 0.5, 1.4 - n.to_f32() * 0.5, -2.5)
+            g.normal = vec3(0.0, 1.0, 0.0)
+            dig(mut g, mut h)
+        }
+    }
+    assert there(g, 0, 1, -3) == 0 && there(g, 4, 1, -3) == 0 && there(g, 4, 2, -3) == 0
+    assert g.lamps.count == 0usize && g.stock[LANTERN.to_usize()] == lamps + 2 && g.stock[CRATE.to_usize()] == 1
+    assert there(g, 8, 1, -3) == CRATE
+}
+
+test "a mounted fish keeps its kind in the hand and in a save" {
+    let fish = catalogue.MOUNTED_FISH
+    for kind in 0..11 {
+        let slot = belt.held(fish, kind, 31, 0)
+        assert belt.valid_slot(slot) && belt.turn_over(slot, true) == slot
+        assert catalogue.plausible(piece.look(fish, 1 << 3, 31 << 3, kind))
+    }
+    assert !belt.valid_slot(belt.held(fish, 11, 0, 0))
+}
+
+test "an empty hand has no turn, loose goods stay out of it, and the save stays good" {
+    let mut g = fresh()
+    let mut h = [1.0; 148225]
+    let mut trees = [Tree { x: 0.0, z: 50.0, height: 12.0, cut: true }; 1]
+    start(mut g, h)
+    g.belt[8] = 0u32
+    game.grasp(mut g, 8)
+    press(mut g, mut h, mut trees, vec3(0.5, 1.6, -2.5), Input { turn: true, ..idle() })
+    press(mut g, mut h, mut trees, vec3(0.5, 1.6, -2.5), Input { flip: true, ..idle() })
+    equip(mut g, RESIN)
+    take_up(mut g, belt.held(CORD, 0, 0, 0))
+    assert g.belt[8] == 0u32 && g.slot == 8 && g.selected == 0
+    let mut words = [0u32; 160000]
+    let n = save(g, h, trees, mut words).to_usize()
+    assert n > 0usize && ledger.whole(h, trees, words[0usize..n])
+}
+
+test "the hand copies a piece of the old pier as its log or board" {
+    let mut g = fresh()
+    let mut h = [1.0; 148225]
+    let mut trees = [Tree { x: 0.0, z: 50.0, height: 12.0, cut: true }; 1]
+    start(mut g, h)
+    stood(mut g, 0, 1, -3, catalogue.PIER_POST)
+    press(mut g, mut h, mut trees, vec3(0.5, 1.6, -2.5), Input { copy: true, ..idle() })
+    assert g.selected == LOG
+}
+
+test "cut shapes need their tool in survival" {
+    let mut g = fresh()
+    let mut h = [1.0; 148225]
+    let mut trees = [Tree { x: 0.0, z: 50.0, height: 12.0, cut: true }; 1]
+    start(mut g, h)
+    let set = Input { place: true, ..idle() }
+    take_up(mut g, belt.held(catalogue.shaped(catalogue.PINE_BOARDS, catalogue.STAIR), 0, 0, 0))
+    press(mut g, mut h, mut trees, vec3(0.5, 1.0, -2.5), set)
+    assert g.pieces.count == 0usize && g.notice == 3507
+    g.stock[catalogue.SAW.to_usize()] = 1
+    press(mut g, mut h, mut trees, vec3(0.5, 1.0, -2.5), set)
+    assert g.pieces.count == 1usize
+}
+
+test "a save with sections of a later game is read, one with a broken vault is not" {
+    let mut g = fresh()
+    let mut h = [1.0; 148225]
+    let mut trees = [Tree { x: 0.0, z: 50.0, height: 12.0, cut: true }; 1]
+    let mut words = [0u32; 300000]
+    start(mut g, h)
+    stood(mut g, 0, 1, -3, CRATE)
+    g.vaults.rows[0].slots[0] = holds.packed(4, 3)
+    let n = save(g, h, trees, mut words).to_usize()
+    let more = ledger.append(mut words, n, 0x21212121u32, [1u32, 2u32, 3u32])
+    assert more > n && load(mut g, mut h, mut trees, words[0usize..more]) && there(g, 0, 1, -3) == CRATE
+    g.vaults.rows[0].slots[0] = holds.packed(4000, 3)
+    let size = save(g, h, trees, mut words).to_usize()
+    assert !load(mut g, mut h, mut trees, words[0usize..size])
 }

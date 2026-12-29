@@ -1,0 +1,153 @@
+//! The forest and the plants on the ground are drawn in four slices each, and
+//! one slice a frame is made anew while the player moves. A tree and a row of
+//! the ground stay in their slice, so slices of different age still fit.
+
+pub const COUNT: usize = 4
+
+/// Layers 2 and 3 are the first slices, 9 to 14 the others.
+pub const FOREST: i32 = 0x0e04
+
+pub const PLANTS: i32 = 0x7008
+
+/// Layer 8, the walls of tunnels and caves, waits for its turn too.
+pub const TUNNELS: i32 = 0x0100
+
+pub const ALL: i32 = 0x7fff
+
+/// The layer that draws a slice of layer 2 or 3.
+pub fn layer(kind: i32, slice: i32) -> i32 {
+    if slice == 0 {
+        kind
+    } else {
+        kind * 3 + 2 + slice
+    }
+}
+
+/// The kind of a layer and its slice.
+pub fn split(layer: i32) -> [i32; 2] {
+    if layer < 9 {
+        [layer, 0]
+    } else {
+        [layer / 3 - 1, layer % 3 + 1]
+    }
+}
+
+/// The layers a pass draws, with the slices that belong to them.
+pub fn widen(mask: i32) -> i32 {
+    mask | if mask & 4 != 0 {
+        FOREST
+    } else {
+        0
+    } | if mask & 8 != 0 {
+        PLANTS
+    } else {
+        0
+    }
+}
+
+/// Take the layers to build in this frame out of `dirty`. Slices and tunnels
+/// take turns, unless they are `urgent`. `last` is the one served before.
+pub fn serve(mut dirty: i32, mut last: i32, urgent: i32) -> i32 {
+    let mut mask = dirty & (~(FOREST | PLANTS | TUNNELS) | urgent)
+    for step in 1..15 {
+        let next = (last + step) % 15
+        if (dirty & ~mask) >> next.to_u32() & 1 != 0 {
+            mask |= 1 << next.to_u32()
+            last = next
+            break
+        }
+    }
+    dirty &= ~mask
+    mask
+}
+
+/// Which program draws a kind of surface: 0 the landscape, 1 its leaves, 2 the
+/// surfaces of everything built, also when they are held (200 more).
+fn program(kind: f32) -> i32 {
+    if kind > 9.5 && kind < 16.5 {
+        1
+    } else if kind > 99.5 && kind < 199.5 || kind > 299.5 {
+        2
+    } else {
+        0
+    }
+}
+
+fn exchange(mut ids: [u32], a: usize, b: usize) {
+    for i in 0usize..3usize {
+        let own = ids[a + i]
+        ids[a + i] = ids[b + i]
+        ids[b + i] = own
+    }
+}
+
+/// Sort triangles by the program that draws them. Returns where the leaves and
+/// where the built surfaces begin.
+pub fn runs(v: [f32], mut ids: [u32]) -> [usize; 2] {
+    let mut from = 0usize
+    let mut leaves = ids.len()
+    let mut built = ids.len()
+    while from < leaves {
+        let run = program(v[ids[from].to_usize() * 10usize + 6usize])
+        if run == 0 {
+            from += 3usize
+            continue
+        }
+        leaves -= 3usize
+        exchange(mut ids, from, leaves)
+        if run == 2 {
+            built -= 3usize
+            exchange(mut ids, leaves, built)
+        }
+    }
+    [leaves, built]
+}
+
+test "each program finds its triangles in one run and none is lost" {
+    let mut v = [0.0; 120]
+    for i in 0usize..12usize {
+        v[i * 10usize + 6usize] = [11.0, 3.0, 163.0, 237.0][i % 4usize]
+    }
+    let mut ids = [0u32; 36]
+    for i in 0usize..36usize {
+        ids[i] = (i / 3usize).to_u32()
+    }
+    let ends = runs(v, mut ids)
+    assert ends[0] == 18usize && ends[1] == 27usize
+    let mut sum = 0u32
+    for i in 0usize..12usize {
+        let n = ids[i * 3usize]
+        let run = if i < 6usize {
+            n % 2u32 == 1u32
+        } else if i < 9usize {
+            n % 4u32 == 0u32
+        } else {
+            n % 4u32 == 2u32
+        }
+        assert run && n == ids[i * 3usize + 2usize]
+        sum += n
+    }
+    assert sum == 66u32 && runs(v, mut ids[0usize..0usize])[1] == 0usize
+}
+
+test "each slice is served once, one in a frame" {
+    for kind in 2..4 {
+        for slice in 0..4 {
+            let id = layer(kind, slice)
+            assert split(id)[0] == kind && split(id)[1] == slice
+            assert widen(1 << kind.to_u32()) >> id.to_u32() & 1 == 1
+        }
+    }
+    let mut dirty = 1 | FOREST | PLANTS | TUNNELS
+    let mut last = 0
+    let mut seen = 0
+    for i in 0..9 {
+        let mask = serve(mut dirty, mut last, 0)
+        assert seen & mask == 0 && (i == 0) == (mask & 1 != 0)
+        assert mask & ~1 & (mask & ~1) - 1 == 0
+        seen |= mask
+    }
+    assert dirty == 0 && seen == 1 | FOREST | PLANTS | TUNNELS
+    dirty = ALL
+    assert serve(mut dirty, mut last, ALL) == ALL && dirty == 0
+}

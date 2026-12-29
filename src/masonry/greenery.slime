@@ -1,0 +1,102 @@
+//! What grows on built things: grass on turf and leaves on hedges and
+//! foliage, up close.
+
+use sandbox.catalogue.{HEDGE}
+
+use crate.valley.{hash}
+
+use crate.masonry.stuff.{Place, WAYS}
+
+use crate.mesh.{Mesh, cell, face, vertex}
+
+/// Leaves that turn to the eye are drawn with the plants of the forest, see
+/// `mesh.card`: shrubs for a hedge and aspen for foliage.
+const SHRUB: f32 = 13.0
+
+/// Blades of grass that move with the wind.
+const BLADE: f32 = 17.0
+
+/// Grass on the top of a piece of turf. Some of it hangs over the edge.
+pub fn grass(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, top: f32, seed: u32) {
+    if p.hidden & 32u32 != 0u32 {
+        return
+    }
+    for i in 0u32..30u32 {
+        let key = seed + i * 71u32
+        let across = vec2(hash(key), hash(key + 11u32))
+        let root = p.at + vec3(across.x, top - 0.004, across.y)
+        let t = hash(key + 23u32) * 6.2831853
+        let way = vec3(t.cos(), 0.0, t.sin())
+        let tall = 0.05 + 0.085 * hash(key + 37u32)
+        let edge = vec3(way.z, 0.0, -way.x) * (0.0045 + 0.003 * hash(key + 41u32))
+        let lean = way * (tall * (0.25 + 0.7 * hash(key + 53u32)))
+        let tint = 0.85 + 0.45 * hash(key + 61u32)
+        let n = (way + vec3(0.0, 1.45, 0.0)).normalize()
+        let up = vec3(0.0, tall, 0.0)
+        let start = m.vertex
+        vertex(mut v, mut m, root - edge, n, vec4(BLADE, tint, 0.3, 0.0))
+        vertex(mut v, mut m, root + edge, n, vec4(BLADE, tint, 0.3, 0.0))
+        vertex(mut v, mut m, root - edge * 0.7 + up * 0.62 + lean * 0.3, n, vec4(BLADE, tint, 0.65, tall * 0.7))
+        vertex(mut v, mut m, root + edge * 0.7 + up * 0.62 + lean * 0.3, n, vec4(BLADE, tint, 0.65, tall * 0.7))
+        vertex(mut v, mut m, root + up + lean, n, vec4(BLADE, tint, 1.0, tall))
+        cell(mut ids, mut m, start, 2usize)
+        face(mut ids, mut m, start + 2usize, start + 4usize, start + 3usize)
+    }
+}
+
+/// Sprays of leaves over every side in sight of a box that is grown over.
+pub fn sprays(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, lo: vec3, hi: vec3, material: i32, tone: i32, seed: u32, count: u32) {
+    let hedge = material == HEDGE
+    for f in 0u32..6u32 {
+        if p.hidden >> f & 1u32 != 0u32 || f == 4u32 {
+            continue
+        }
+        let n = WAYS[f.to_usize()]
+        for i in 0u32..count {
+            let key = seed + f * 131u32 + i * 977u32
+            let r = vec3(hash(key), hash(key + 3u32), hash(key + 7u32))
+            let q = lo + (hi - lo) * (r * (vec3(1.0) - abs3(n)) + max(n, vec3(0.0)))
+            let size = if hedge {
+                0.24 + 0.14 * hash(key + 13u32)
+            } else {
+                0.42 + 0.22 * hash(key + 13u32)
+            }
+            let flip = if hash(key + 17u32) > 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+            // On a side they stand clear of it, on top they grow out of it.
+            let out = n * (size * (0.2 - 0.38 * n.y))
+            spray(mut v, mut ids, mut m, p.at + q + out - vec3(0.0, size * 0.5, 0.0), size, flip, hedge, tone, 0.72 + 0.4 * hash(key + 19u32))
+        }
+    }
+}
+
+fn abs3(n: vec3) -> vec3 {
+    max(n, -n)
+}
+
+fn spray(mut v: [f32], mut ids: [u32], mut m: Mesh, foot: vec3, size: f32, flip: f32, hedge: bool, tone: i32, tint: f32) {
+    // The normal of a card holds its half width, how far it sways and the
+    // region that colours it: gold in the first, blossom in the fourth.
+    let region = if hedge {
+        0.0
+    } else {
+        [0.0, 1.0, 4.0][tone.to_usize()]
+    }
+    let column = if hedge {
+        vec2(0.75, 0.0)
+    } else {
+        vec2(0.75, 0.5)
+    }
+    let start = m.vertex
+    for i in 0usize..4usize {
+        let right = (i % 2usize).to_f32()
+        let low = (i / 2usize).to_f32()
+        let half = (right - 0.5) * size * flip
+        let uv = column + vec2(0.0005 + right * 0.249, 0.0045 + low * 0.491)
+        vertex(mut v, mut m, foot + vec3(0.0, size * (1.0 - low), 0.0), vec3(half, size * 0.12 * (1.0 - low), region), vec4(SHRUB, tint * mix(1.12, 0.72, low), uv))
+    }
+    cell(mut ids, mut m, start, 2usize)
+}

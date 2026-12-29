@@ -1,0 +1,74 @@
+//! How loud things are and how far they carry. Synthesis modules only decide
+//! what a sound is like. The balance between sounds lives here.
+
+use cues.{
+    BEAR_MOAN,
+    BEAR_ROAR,
+    BOAR_ROAR,
+    BRANCH,
+    CHEW,
+    CHITTER,
+    COLLAPSE,
+    CRASH,
+    DEER_BARK,
+    EAGLE,
+    EAT,
+    FOX_BARK,
+    FOX_SCREAM,
+    GEESE,
+    HARE_SCREAM,
+    HINGE,
+    HOOF,
+    HOWL,
+    HURT,
+    LAND,
+    LAP,
+    LAST_BREATH,
+    MALLARD,
+    PANT,
+    PAW,
+    RAVEN,
+    ROAR,
+    SELECT,
+    SHAKE,
+    SKITTER,
+    SNUFFLE,
+    SPLASH,
+    SQUEAL,
+    STEP,
+    THUNDER,
+    WHINE,
+    WINGS,
+    WOOF,
+}
+
+use crate.creatures.{speaks}
+
+/// Natural level at one metre, the metres it carries before falling off and
+/// how much of it wakes the surroundings.
+pub fn stature(id: i32) -> vec3 {
+    match id {
+        SELECT => vec3(1.0, 1.0, 0.0),
+        HURT | EAT => vec3(0.8, 1.6, 0.35),
+        THUNDER => vec3(0.55, 260.0, 1.0),
+        CRASH => vec3(1.0, 7.0, 1.0),
+        HINGE => vec3(1.0, 3.0, 1.0),
+        BRANCH => vec3(1.0, 2.0, 1.0),
+        COLLAPSE | SPLASH => vec3(1.0, 0.9, 1.0),
+        ROAR => vec3(2.6, 8.0, 1.0),
+        HOWL => vec3(2.4, 11.0, 1.0),
+        BEAR_ROAR => vec3(2.6, 6.0, 1.0),
+        DEER_BARK | FOX_SCREAM | SQUEAL | HARE_SCREAM => vec3(1.5, 4.0, 1.0),
+        BOAR_ROAR | WOOF | FOX_BARK | BEAR_MOAN => vec3(1.1, 2.6, 1.0),
+        RAVEN | EAGLE | GEESE => vec3(1.3, 9.0, 1.0),
+        MALLARD => vec3(0.9, 4.0, 1.0),
+        PANT | SNUFFLE | CHEW | LAP | SKITTER => vec3(0.16, 0.5, 0.8),
+        WHINE | CHITTER | WINGS | SHAKE | LAST_BREATH => vec3(0.32, 0.8, 0.9),
+        STEP | LAND | HOOF | PAW => vec3(1.0, 0.45, 0.9),
+        _ => if speaks(id) {
+            vec3(0.62, 1.4, 1.0)
+        } else {
+            vec3(1.0, 0.7, 1.0)
+        },
+    }
+}

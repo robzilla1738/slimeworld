@@ -1,0 +1,195 @@
+//! Animal voices from a source-filter model: a vibrating larynx or turbulent
+//! breath drives the resonances of a throat and mouth that move as they call.
+//! Teeth, claws, feathers and wet hair are struck and scraped beside them.
+
+use cues.*
+
+use voice_airway.{lean, sing}
+
+use voice_calls.{ease, honk, phrase, pose}
+
+use voice_deeds.{act, plan}
+
+use voice_matter.{scrape}
+
+use voice_throat.{hatch}
+
+pub use voice_throat.{Throat}
+
+mod voice_airway
+
+mod voice_calls
+
+mod voice_deeds
+
+mod voice_matter
+
+mod voice_throat
+
+// Samples between looks at the contours.
+const STRIDE: usize = 32
+
+/// Whether this module renders the cue.
+pub fn speaks(id: i32) -> bool {
+    vocal(id) || bodily(id)
+}
+
+// Which half of the body makes the sound. Some calls need both.
+fn vocal(id: i32) -> bool {
+    match id {
+        ROAR | DEER_BARK | BLEAT | SNORT | DEER_GRUNT | DEER_CRY => true,
+        HOWL | GROWL | SNARL | WHINE | YELP | WOOF | PANT => true,
+        BOAR_GRUNT | SQUEAL | BOAR_ROAR | SNUFFLE => true,
+        BEAR_ROAR | HUFF | JAW_POP | BEAR_MOAN => true,
+        FOX_SCREAM | FOX_BARK | FOX_YELP | HARE_SCREAM => true,
+        HISS | LAST_BREATH | RAVEN | MALLARD | EAGLE | GEESE => true,
+        _ => false,
+    }
+}
+
+fn bodily(id: i32) -> bool {
+    match id {
+        TUSKS | JAW_POP | THUMP | HISS | CHITTER | SKITTER => true,
+        BITE | CHEW | LAP | SHAKE | BLOW | WINGS => true,
+        SNUFFLE | LAST_BREATH | RAVEN => true,
+        _ => false,
+    }
+}
+
+// Loudness at one metre. A stag at full roar nears full scale and a grazing
+// mouth is twenty-five decibels below it, half the range heard in the wild.
+fn level(id: i32) -> f32 {
+    match id {
+        ROAR => 0.533,
+        DEER_BARK => 0.709,
+        BLEAT => 0.261,
+        SNORT => 0.908,
+        DEER_GRUNT => 0.492,
+        DEER_CRY => 0.361,
+        HOWL => 0.464,
+        GROWL => 0.448,
+        SNARL => 0.448,
+        WHINE => 0.605,
+        YELP => 0.378,
+        WOOF => 0.477,
+        PANT => 0.0922,
+        BOAR_GRUNT => 0.364,
+        SQUEAL => 0.468,
+        BOAR_ROAR => 0.503,
+        SNUFFLE => 0.234,
+        TUSKS => 0.385,
+        BEAR_ROAR => 0.758,
+        HUFF => 0.965,
+        JAW_POP => 0.356,
+        BEAR_MOAN => 0.25,
+        FOX_SCREAM => 0.306,
+        FOX_BARK => 0.429,
+        FOX_YELP => 0.46,
+        HARE_SCREAM => 0.306,
+        THUMP => 0.402,
+        HISS => 0.166,
+        CHITTER => 0.4,
+        SKITTER => 0.332,
+        BITE => 0.396,
+        CHEW => 0.168,
+        LAP => 0.204,
+        SHAKE => 0.265,
+        BLOW => 0.538,
+        LAST_BREATH => 0.211,
+        RAVEN => 0.614,
+        MALLARD => 0.261,
+        WINGS => 0.337,
+        EAGLE => 0.268,
+        GEESE => 0.322,
+        _ => 0.0,
+    }
+}
+
+pub fn begin(id: i32, size: f32, detail: f32, seed: u32) -> Throat {
+    let mut t = hatch(id, size, detail, seed)
+    phrase(mut t)
+    plan(mut t)
+    if t.count > 0usize {
+        t.next = t.notes[0usize].x
+        t.seconds += 0.08
+    }
+    t
+}
+
+/// Add one dry mono block. Returns false once the voice has finished.
+pub fn utter(mut t: Throat, mut out: [f32], frames: usize, dt: f32) -> bool {
+    let mut at = 0usize
+    while at < frames && t.age < t.seconds {
+        let n = min(STRIDE, frames - at)
+        let step = dt * n.to_f32()
+        let left = t.seconds - t.age
+        let gain = level(t.id) * vec2(smoothstep(0.0, 0.06, left), smoothstep(0.0, 0.06, left - step))
+        if vocal(t.id) {
+            let goal = pose(t)
+            lean(mut t.airway.now, goal, if t.age == 0.0 {
+                1.0
+            } else {
+                step / (step + ease(t.id))
+            })
+            if t.id == GEESE {
+                for i in 0usize..3usize {
+                    let bird = honk(t, i.to_i32())
+                    t.airway.flock[i].pitch = bird.x
+                    t.airway.flock[i].press = bird.y
+                }
+            }
+            sing(mut t.airway, mut out, at, n, dt, gain, mut t.seed)
+        }
+        if bodily(t.id) {
+            let grit = act(mut t, dt)
+            scrape(mut t.matter, grit, mut out, at, n, dt, gain, mut t.seed)
+        }
+        at += n
+        t.age += step
+    }
+    t.age < t.seconds
+}
+
+// Loudest sample of a whole call, or -1 if it never ends or goes astray. It
+// runs at the lowest rate a sound device may ask for, the harshest one.
+fn heard(id: i32, size: f32, seed: u32) -> f32 {
+    let mut t = begin(id, size, 0.0, seed)
+    let mut peak = 0.0
+    for _ in 0..800 {
+        let mut out = [0.0; 128]
+        let more = utter(mut t, mut out, 128usize, 1.0 / 8000.0)
+        for x in out {
+            if !(abs(x) < 1.5) {
+                return -1.0
+            }
+            peak = max(peak, abs(x))
+        }
+        if !more {
+            return if abs(out[127usize]) < 0.0001 {
+                peak
+            } else {
+                -1.0
+            }
+        }
+    }
+    -1.0
+}
+
+test "every voice is heard, stays within full scale and ends in silence" {
+    let sizes = [0.4, 1.0, 2.3]
+    let mut voices = 0
+    for id in 0..130 {
+        if speaks(id) {
+            assert heard(id, sizes[(voices % 3).to_usize()], 7u32) > 0.02
+            voices += 1
+        }
+    }
+    assert voices == 41
+}
+
+test "the same call never comes out twice" {
+    for id in [DEER_BARK, BOAR_GRUNT, BITE] {
+        assert heard(id, 1.0, 1u32) != heard(id, 1.0, 2u32)
+        assert heard(id, 1.0, 1u32) == heard(id, 1.0, 1u32)
+    }
+}

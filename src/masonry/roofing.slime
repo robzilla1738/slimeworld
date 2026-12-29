@@ -1,0 +1,609 @@
+//! Roofs: a covering in courses that lie over each other, boards below it,
+//! eaves and gables that hang over the walls, and caps on ridges and hips.
+
+use sandbox.catalogue.{
+    COPPER,
+    GLASS,
+    PANTILES,
+    PINE_BOARDS,
+    SHAKES,
+    SLATES,
+    THATCH,
+    CEDAR_BOARDS,
+    CHARRED_BOARDS,
+    TURF,
+}
+
+use sandbox.shapes.{
+    bend,
+    CREST,
+    CROSS,
+    EAVES,
+    EAVES_ACROSS,
+    END_LEFT,
+    END_RIGHT,
+    GABLE_LEFT,
+    GABLE_RIGHT,
+    INFILL,
+    INNER_LEFT,
+    INNER_RIGHT,
+    OUTER_LEFT,
+    OUTER_RIGHT,
+    RIDGE,
+}
+
+use crate.masonry.stuff.{beam, hull, point, pole, polygon, slab, made_of, Place, DRY, END, SINGLE}
+
+use crate.mesh.{Mesh, cell}
+
+const X: vec3 = vec3(1.0, 0.0, 0.0)
+
+/// One slope that rises toward -Z: y = top - pitch * z. Its ends lie at
+/// `left.x + left.y * z` and `right.x + right.y * z`, so a hip or a valley
+/// can cut it.
+@copy
+struct Slope {
+    top: f32,
+    pitch: f32,
+    from: f32,
+    to: f32,
+    left: vec2,
+    right: vec2,
+    /// How far it reaches over the wall at its foot and at both ends.
+    eave: f32,
+    verge: vec2,
+    crest: bool,
+}
+
+fn high(s: Slope, z: f32) -> f32 {
+    s.top - s.pitch * z
+}
+
+/// What a covering is like: metres of a course, how thick its edge is, how
+/// high its rolls stand and in how many flat strips a metre of them is bent.
+@copy
+struct Cover {
+    course: f32,
+    thick: f32,
+    roll: f32,
+    strips: usize,
+}
+
+fn cover(m: i32) -> Cover {
+    match m {
+        SHAKES => Cover { course: 0.2, thick: 0.017, roll: 0.0, strips: 1usize },
+        PANTILES => Cover { course: 1.0 / 3.0, thick: 0.016, roll: 0.05, strips: 16usize },
+        SLATES => Cover { course: 0.25, thick: 0.024, roll: 0.0, strips: 1usize },
+        _ => Cover { course: 0.0, thick: 0.0, roll: 0.0, strips: 1usize },
+    }
+}
+
+/// The height across a pantile from 0 to 1, as `surface.roof` shades it.
+fn wave(t: f32) -> f32 {
+    0.5 + 0.5 * (6.2831853 * (t - 0.24 + 0.055 * (6.2831853 * t).sin())).cos()
+}
+
+/// Both slopes of a corner, the two sides of a ridge, or one straight slope.
+/// `base` is the height of its foot.
+pub fn roof(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, material: i32, base: f32, pitch: f32, depth: f32, joins: u32, level: u32) {
+    let turned = bend(joins)
+    let hang = if material == THATCH {
+        vec2(0.26, 0.2)
+    } else {
+        vec2(0.2, 0.14)
+    }
+    let mut s = Slope {
+        top: base + pitch,
+        pitch,
+        from: 0.0,
+        to: 1.0,
+        left: vec2(0.0),
+        right: vec2(1.0, 0.0),
+        eave: given(joins, EAVES, hang.x),
+        verge: vec2(given(joins, END_LEFT, hang.y), given(joins, END_RIGHT, hang.y)),
+        crest: joins & CREST != 0u32,
+    }
+    if turned == RIDGE {
+        s.from = 0.5
+        s.crest = true
+        field(mut v, mut ids, mut m, p, material, s, depth, level)
+        s.verge = s.verge.yx
+        field(mut v, mut ids, mut m, around(p, 2), material, s, depth, level)
+        infill(mut v, mut ids, mut m, p, s, depth, joins)
+        return
+    }
+    if turned == OUTER_LEFT || turned == OUTER_RIGHT {
+        s.crest = false
+    }
+    let mut across = s
+    across.eave = given(joins, EAVES_ACROSS, hang.x)
+    across.verge = vec2(0.0)
+    if turned == OUTER_LEFT {
+        s.right = vec2(0.0, 1.0)
+        s.verge.y = 0.0
+        across.left = vec2(1.0, -1.0)
+    } else if turned == OUTER_RIGHT {
+        s.left = vec2(1.0, -1.0)
+        s.verge.x = 0.0
+        across.right = vec2(0.0, 1.0)
+    } else if turned == INNER_LEFT {
+        s.left = vec2(0.0, 1.0)
+        s.verge.x = 0.0
+        across.right = vec2(1.0, -1.0)
+    } else if turned == INNER_RIGHT {
+        s.right = vec2(1.0, -1.0)
+        s.verge.y = 0.0
+        across.left = vec2(0.0, 1.0)
+    }
+    field(mut v, mut ids, mut m, p, material, s, depth, level)
+    if s.left.y != 0.0 || s.right.y != 0.0 {
+        let way = if turned == OUTER_LEFT || turned == INNER_LEFT {
+            3
+        } else {
+            1
+        }
+        field(mut v, mut ids, mut m, around(p, way), material, across, depth, level)
+        if level < 3u32 && (turned == OUTER_LEFT || turned == OUTER_RIGHT) {
+            hip(mut v, mut ids, mut m, p, material, s, turned == OUTER_LEFT, level)
+        }
+        return
+    }
+    infill(mut v, mut ids, mut m, p, s, depth, joins)
+}
+
+fn given(joins: u32, bit: u32, reach: f32) -> f32 {
+    if joins & bit != 0u32 {
+        reach
+    } else {
+        0.0
+    }
+}
+
+fn around(p: Place, quarters: i32) -> Place {
+    Place { turn: p.turn & 4 | p.turn + quarters & 3, ..p }
+}
+
+fn end(edge: vec2, z: f32) -> f32 {
+    edge.x + edge.y * z
+}
+
+// The farthest that a slope reaches to both sides. At a hip its eaves run on
+// beyond the cell.
+fn reach(s: Slope) -> vec2 {
+    let foot = s.to + s.eave
+    vec2(min(-s.verge.x, end(s.left, foot)), max(1.0 + s.verge.y, end(s.right, foot)))
+}
+
+// One slope with everything that belongs to it.
+fn field(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, material: i32, s: Slope, depth: f32, level: u32) {
+    if material == GLASS {
+        lights(mut v, mut ids, mut m, p, s, level)
+        return
+    }
+    sheet(mut v, mut ids, mut m, p, s, if level == 1u32 {
+        cover(material)
+    } else {
+        cover(0)
+    })
+    if material == COPPER && level < 3u32 {
+        seams(mut v, mut ids, mut m, p, s)
+    }
+    let straw = material == THATCH
+    let lining = if straw || material <= CHARRED_BOARDS {
+        p
+    } else {
+        Place { paint: made_of(PINE_BOARDS, 0), ..p }
+    }
+    let size = sqrt(1.0 + s.pitch * s.pitch)
+    let up = vec3(0.0, 1.0, s.pitch) / size
+    let mut planes = bounds(s, depth)
+    planes[3].w = s.to
+    let inner = Place { edges: lining.edges | DRY, ease: 0.0, ..lining }
+    let ends = if straw {
+        Place { edges: END, ..p }
+    } else {
+        inner
+    }
+    // Where the next cell goes on there is no end to be seen.
+    let runs = (s.verge.x == 0.0).to_u32() | (s.verge.y == 0.0).to_u32() << 1u32
+    let middle = if s.from > 0.0 {
+        4u32
+    } else {
+        0u32
+    }
+    // Above and in front it is covered, unless the wall below stands back.
+    hull(mut v, mut ids, mut m, inner, planes, 99u32 | middle | if s.eave > 0.0 {
+        8u32
+    } else {
+        0u32
+    })
+    hull(mut v, mut ids, mut m, ends, planes, 252u32)
+    if s.eave > 0.0 {
+        planes[2].w = -s.to
+        if straw {
+            // The knife cuts the straw almost square.
+            let way = vec3(0.0, -0.42, 0.9075)
+            planes[3] = vec4(way, dot(way, vec3(0.0, high(s, s.to + s.eave), s.to + s.eave)))
+            hull(mut v, mut ids, mut m, inner, planes, 127u32)
+            hull(mut v, mut ids, mut m, ends, planes, 244u32)
+        } else {
+            planes[3].w = s.to + s.eave
+            planes[7].w = (0.08 - s.top) / size
+            hull(mut v, mut ids, mut m, inner, planes, 116u32)
+            if level < 3u32 {
+                // A board covers the ends of the rafters.
+                planes[2].w = -s.to - s.eave
+                planes[3].w = s.to + s.eave + 0.024
+                planes[7].w = (0.15 - s.top) / size
+                hull(mut v, mut ids, mut m, beam(lining, X), planes, 4u32 | runs)
+            }
+        }
+    }
+    if straw {
+        if s.crest && level < 3u32 {
+            saddle(mut v, mut ids, mut m, p, s, up)
+        }
+        return
+    }
+    // Boards along the gable close the ends of the courses.
+    for i in 0usize..2usize {
+        let over = [s.verge.x, s.verge.y][i]
+        if over == 0.0 {
+            continue
+        }
+        let at = if i == 0usize {
+            -over - 0.026
+        } else {
+            1.0 + over
+        }
+        let mut board = bounds(Slope { left: vec2(0.0), right: vec2(1.0, 0.0), ..s }, 0.2)
+        board[0].w = -at
+        board[1].w = at + 0.026
+        board[6].w += 0.03 + cover(material).roll
+        hull(mut v, mut ids, mut m, beam(lining, vec3(0.0, -s.pitch, 1.0) / size), board, if s.eave > 0.0 {
+            4u32
+        } else {
+            12u32
+        })
+    }
+    if s.crest && level < 3u32 {
+        ridge(mut v, mut ids, mut m, p, material, s, up)
+    }
+}
+
+// A glass roof: panes that lie on white rafters half a metre apart.
+fn lights(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, s: Slope, level: u32) {
+    let size = sqrt(1.0 + s.pitch * s.pitch)
+    let up = vec3(0.0, 1.0, s.pitch) / size
+    let down = vec3(0.0, -s.pitch, 1.0) / size
+    let flat = Slope { eave: s.eave * 0.3, verge: vec2(0.0), ..s }
+    let mut planes = bounds(flat, 0.012)
+    hull(mut v, mut ids, mut m, Place { ease: 0.0, edges: p.edges | SINGLE, ..p }, planes, 55u32)
+    if level > 2u32 {
+        return
+    }
+    let wood = Place { paint: made_of(PINE_BOARDS, 1), hidden: 0u32, ..p }
+    let foot = flat.to + flat.eave
+    for i in 0..3 {
+        let x = i.to_f32() * 0.5
+        let run = stretch(flat, x)
+        if run.y - run.x < 0.01 {
+            continue
+        }
+        let half = if i == 1 {
+            0.012
+        } else {
+            0.018
+        }
+        planes = bounds(Slope {
+            from: run.x,
+            to: run.y,
+            left: vec2(0.0),
+            right: vec2(1.0, 0.0),
+            eave: 0.0,
+            ..flat,
+        }, 0.07)
+        planes[0].w = half - x
+        planes[1].w = half + x
+        planes[6].w += 0.012
+        hull(mut v, mut ids, mut m, beam(wood, down), planes, 0u32)
+    }
+    // A purlin below every course of panes and a sill at the foot.
+    for z in [s.from, foot] {
+        let ends = vec2(max(0.0, end(s.left, z)), min(max(1.0, foot), end(s.right, z)))
+        if ends.y - ends.x < 0.01 {
+            continue
+        }
+        let mid = vec3(0.0, high(s, z), z) - up * 0.04
+        slab(mut v, mut ids, mut m, beam(wood, X), mid + X * ends.x - vec3(0.0, 0.03, 0.02), mid + X * ends.y + vec3(0.0, 0.03, 0.02), 0u32)
+    }
+}
+
+// From where to where a line down the slope runs at this distance from the
+// left end of its cell.
+fn stretch(s: Slope, x: f32) -> vec2 {
+    let mut near = s.from
+    let mut far = s.to + s.eave
+    if s.left.y > 0.0 {
+        far = min(far, x)
+    } else if s.left.y < 0.0 {
+        near = max(near, 1.0 - x)
+    }
+    if s.right.y > 0.0 {
+        near = max(near, x)
+    } else if s.right.y < 0.0 {
+        far = min(far, 1.0 - x)
+    }
+    vec2(near, far)
+}
+
+// The planes around a slope `depth` thick: its sides, its back and front, no
+// floor and no lid, then its face and its underside. The last one is the hip
+// or the valley, which has only one of its two ends slanted.
+fn bounds(s: Slope, depth: f32) -> [vec4; 9] {
+    let size = sqrt(1.0 + s.pitch * s.pitch)
+    let up = vec3(0.0, 1.0, s.pitch) / size
+    let wide = reach(s)
+    let bevel = if s.left.y != 0.0 {
+        vec4(-1.0, 0.0, s.left.y, -s.left.x) * 0.70710678
+    } else if s.right.y != 0.0 {
+        vec4(1.0, 0.0, -s.right.y, s.right.x) * 0.70710678
+    } else {
+        vec4(0.0, 0.0, -1.0, 9.0)
+    }
+    [vec4(-1.0, 0.0, 0.0, -wide.x), vec4(1.0, 0.0, 0.0, wide.y), vec4(0.0, 0.0, -1.0, -s.from), vec4(0.0, 0.0, 1.0, s.to + s.eave), vec4(0.0, -1.0, 0.0, 2.0), vec4(0.0, 1.0, 0.0, 2.0), vec4(up, s.top / size), vec4(-up, (depth - s.top) / size), bevel]
+}
+
+// The covering itself, course by course. Every course begins `thick` above
+// the slope and ends on it, and the lower edge of each shows. The normals
+// stay those of the slope, because the surface leans its courses itself.
+fn sheet(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, s: Slope, c: Cover) {
+    let size = sqrt(1.0 + s.pitch * s.pitch)
+    let up = vec3(0.0, 1.0, s.pitch) / size
+    let down = vec3(0.0, -s.pitch, 1.0) / size
+    // Metres along the slope for each metre of height, counted in the world.
+    let steep = size / s.pitch
+    let foot = s.to + s.eave
+    let least = (p.at.y + high(s, foot)) * steep
+    let most = (p.at.y + high(s, s.from)) * steep
+    let first = if c.course > 0.0 {
+        (least / c.course + 0.001).floor().trunc_i32()
+    } else {
+        0
+    }
+    let last = if c.course > 0.0 {
+        (most / c.course - 0.001).floor().trunc_i32()
+    } else {
+        0
+    }
+    let columns = c.strips
+    let wide = reach(s)
+    let from = (wide.x * columns.to_f32()).floor()
+    let count = if columns == 1usize {
+        1usize
+    } else {
+        (wide.y * columns.to_f32() - from).ceil().trunc_i32().to_usize()
+    }
+    let base = begin(p)
+    for k in first..last + 1 {
+        let low = if c.course > 0.0 {
+            max(least, k.to_f32() * c.course)
+        } else {
+            least
+        }
+        let top = if c.course > 0.0 {
+            min(most, (k + 1).to_f32() * c.course)
+        } else {
+            most
+        }
+        let start = m.vertex
+        let butt = c.course > 0.0 && low > least + 0.0005 || c.thick > 0.0 && k == first
+        // Two rows for the face of the course and two for its lower edge.
+        let rows = if butt {
+            4usize
+        } else {
+            2usize
+        }
+        for row in 0usize..rows {
+            let w = if row == 1usize {
+                top
+            } else {
+                low
+            }
+            let lean = if c.course > 0.0 {
+                c.thick * (1.0 - (w / c.course - k.to_f32()))
+            } else {
+                0.0
+            }
+            let lift = if row == 3usize {
+                0.0
+            } else {
+                lean
+            }
+            let z = (s.top + p.at.y - w / steep) / s.pitch
+            for i in 0usize..count + 1usize {
+                let mut x = if columns == 1usize {
+                    [wide.x, wide.y][i]
+                } else {
+                    clamp((from + i.to_f32()) / columns.to_f32(), wide.x, wide.y)
+                }
+                if s.left.y != 0.0 {
+                    x = max(x, end(s.left, z))
+                }
+                if s.right.y != 0.0 {
+                    x = min(x, end(s.right, z))
+                }
+                let bent = if c.roll > 0.0 {
+                    c.roll * wave(fract(x * 4.0))
+                } else {
+                    0.0
+                }
+                let q = vec3(x, high(s, z), z) + up * (lift + bent)
+                let n = if row < 2usize {
+                    up
+                } else {
+                    down
+                }
+                point(mut v, mut m, p, q, n, vec2(base + x, if row < 2usize {
+                    w
+                } else {
+                    low + 0.0005
+                }), 0)
+            }
+        }
+        for i in 0usize..count {
+            cell(mut ids, mut m, start + i, count + 1usize)
+            if butt {
+                cell(mut ids, mut m, start + 2usize * (count + 1usize) + i, count + 1usize)
+            }
+        }
+    }
+}
+
+// The metres that the surface counts along a slope before this cell.
+fn begin(p: Place) -> f32 {
+    match p.turn & 3 {
+        0 => p.at.x,
+        1 => p.at.z,
+        2 => -p.at.x - 1.0,
+        _ => -p.at.z - 1.0,
+    }
+}
+
+// Standing seams of sheet copper every half metre.
+fn seams(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, s: Slope) {
+    let size = sqrt(1.0 + s.pitch * s.pitch)
+    let up = vec3(0.0, 1.0, s.pitch) / size
+    for i in 0..3 {
+        let x = i.to_f32() * 0.5
+        // The one on the border belongs to the cell on its left.
+        if x == 0.0 && s.verge.x == 0.0 || x == 1.0 && s.verge.y > 0.0 {
+            continue
+        }
+        let run = stretch(s, x)
+        if run.y - run.x < 0.01 {
+            continue
+        }
+        let half = X * 0.007
+        let a = vec3(x, high(s, run.x), run.x)
+        let b = vec3(x, high(s, run.y), run.y)
+        let rib = up * 0.026
+        polygon(mut v, mut ids, mut m, p, [a - half, b - half, b - half + rib, a - half + rib], -X)
+        polygon(mut v, mut ids, mut m, p, [a + half, b + half, b + half + rib, a + half + rib], X)
+        polygon(mut v, mut ids, mut m, p, [a - half + rib, b - half + rib, b + half + rib, a + half + rib], up)
+    }
+}
+
+// The cap on a ridge. Each slope lays its own half when another meets it.
+fn ridge(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, material: i32, s: Slope, up: vec3) {
+    let y = high(s, s.from)
+    let ends = [s.verge.x > 0.0, s.verge.y > 0.0]
+    let a = vec3(-s.verge.x - given(ends[0].to_u32(), 1u32, 0.03), y, s.from)
+    let b = vec3(1.0 + s.verge.y + given(ends[1].to_u32(), 1u32, 0.03), y, s.from)
+    if material == PANTILES || material == SLATES || material == COPPER {
+        let radius = if material == COPPER {
+            0.036
+        } else {
+            0.115
+        }
+        let rise = vec3(0.0, if material == PANTILES {
+            0.012
+        } else {
+            -0.03
+        }, 0.0)
+        pole(mut v, mut ids, mut m, Place { edges: SINGLE, hidden: 0u32, ..p }, a + rise, b + rise, radius, 10usize, ends[0].to_u32() | ends[1].to_u32() << 1u32)
+        return
+    }
+    if material == TURF {
+        return
+    }
+    // Two boards, one over the other.
+    let size = sqrt(1.0 + s.pitch * s.pitch)
+    let lap = 0.045
+    let board = Place {
+        paint: made_of(if material == SHAKES {
+            CEDAR_BOARDS
+        } else {
+            material
+        }, 0),
+        ..p,
+    }
+    let planes = [vec4(-1.0, 0.0, 0.0, -a.x), vec4(1.0, 0.0, 0.0, b.x), vec4(0.0, 0.0, -1.0, 0.012 - s.from), vec4(0.0, -up.z, up.y, -up.z * s.top + 0.17 + (up.y + up.z * s.pitch) * s.from), vec4(0.0, -1.0, 0.0, 2.0), vec4(0.0, 1.0, 0.0, 2.0), vec4(up, s.top / size + lap), vec4(-up, -s.top / size - 0.012)]
+    hull(mut v, mut ids, mut m, beam(board, X), planes, 4u32 | (!ends[0]).to_u32() | (!ends[1]).to_u32() << 1u32)
+}
+
+// The thick strip of straw that is bent over the ridge of a thatched roof.
+fn saddle(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, s: Slope, up: vec3) {
+    let size = sqrt(1.0 + s.pitch * s.pitch)
+    let ends = [s.verge.x > 0.0, s.verge.y > 0.0]
+    let planes = [vec4(-1.0, 0.0, 0.0, s.verge.x + given(ends[0].to_u32(), 1u32, 0.02)), vec4(1.0, 0.0, 0.0, 1.0 + s.verge.y + given(ends[1].to_u32(), 1u32, 0.02)), vec4(0.0, 0.0, -1.0, -s.from), vec4(0.0, -up.z, up.y, -up.z * s.top + 0.42 + (up.y + up.z * s.pitch) * s.from), vec4(0.0, -1.0, 0.0, 2.0), vec4(0.0, 1.0, 0.0, 2.0), vec4(up, s.top / size + 0.085), vec4(-up, -s.top / size)]
+    hull(mut v, mut ids, mut m, Place { hidden: 0u32, ..p }, planes, 191u32)
+    hull(mut v, mut ids, mut m, Place { edges: END, hidden: 0u32, ..p }, planes, 244u32 | (!ends[0]).to_u32() | (!ends[1]).to_u32() << 1u32)
+}
+
+// The cap along a hip, from the upper corner down to the eaves.
+fn hip(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, material: i32, s: Slope, left: bool, level: u32) {
+    if material == TURF {
+        return
+    }
+    let far = s.to + s.eave
+    let edge = if left {
+        s.right
+    } else {
+        s.left
+    }
+    let radius = match material {
+        PANTILES | SLATES => 0.11,
+        COPPER => 0.034,
+        THATCH => 0.13,
+        _ => 0.05,
+    }
+    let cap = Place { edges: SINGLE, hidden: 0u32, ..p }
+    let sink = vec3(0.0, if material == PANTILES {
+        0.02
+    } else if material == THATCH {
+        -0.09
+    } else {
+        -0.02
+    }, 0.0)
+    pole(mut v, mut ids, mut m, cap, vec3(end(edge, 0.0), high(s, 0.0), 0.0) + sink, vec3(end(edge, far), high(s, far), far) + sink, radius, if level == 1u32 {
+        10usize
+    } else {
+        6usize
+    }, if s.eave > 0.0 {
+        2u32
+    } else {
+        0u32
+    })
+}
+
+// The wall below goes on up to the slope at the end of a roof.
+fn infill(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, s: Slope, depth: f32, joins: u32) {
+    let kind = (joins >> INFILL & 63u32).to_i32() - 1
+    if kind < 0 {
+        return
+    }
+    let size = sqrt(1.0 + s.pitch * s.pitch)
+    let up = vec3(0.0, 1.0, s.pitch) / size
+    let wall = Place {
+        paint: made_of(kind, (joins >> CROSS & 15u32).to_i32()),
+        joins: 63u32,
+        edges: 0,
+        ease: 0.0,
+        ..p,
+    }
+    for i in 0u32..2u32 {
+        if joins & GABLE_LEFT << i == 0u32 {
+            continue
+        }
+        let x = i.to_f32() * 0.75
+        let under = vec4(up, (s.top - depth) / size)
+        let far = if s.from > 0.0 {
+            vec4(0.0, up.y, -up.z, (s.top - depth - s.pitch) / size)
+        } else {
+            vec4(0.0, 0.0, -1.0, 0.0)
+        }
+        let planes = [vec4(-1.0, 0.0, 0.0, -x), vec4(1.0, 0.0, 0.0, x + 0.25), vec4(0.0, 0.0, -1.0, 0.0), vec4(0.0, 0.0, 1.0, 1.0), vec4(0.0, -1.0, 0.0, 0.0), under, far]
+        hull(mut v, mut ids, mut m, wall, planes, 96u32)
+    }
+}

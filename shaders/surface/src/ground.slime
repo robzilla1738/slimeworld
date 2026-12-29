@@ -1,0 +1,412 @@
+//! Earth and what grows on it, snow and ice, crystal, iron, wool and leaves.
+
+use light.{blend, positive, ramp, sat}
+
+use crate.pattern.{
+    bumps,
+    carved,
+    cells,
+    courses,
+    either,
+    grain,
+    has,
+    hash,
+    hash3,
+    hem,
+    laid,
+    matte,
+    rim,
+    seen,
+    swung,
+    vivid,
+    HEAD,
+    WHOLE,
+    Skin,
+    Spot,
+}
+
+/// Crumbled soil with roots and small stones.
+fn earth(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.37), vec2(0.0))
+    let mid = grain(rock, linear, s, vec2(1.5), vec2(0.4, 0.2))
+    let clod = carved(relief, linear, s, vec2(1.15), (slow.xz - vec2(0.5)) * 0.04)
+    let lump = grain(relief, linear, s, vec2(1.15), (slow.xz - vec2(0.5)) * 0.04)
+    let grit = grain(rock, linear, s, vec2(6.0), vec2(0.1, 0.6))
+    let damp = ramp(0.4, 0.68, slow.x)
+    let mut rgb = blend(vec3(0.190, 0.105, 0.056), vec3(0.088, 0.044, 0.023), damp)
+    rgb = rgb * (0.58 + 0.45 * lump.w + 0.4 * grit.y) * (0.6 + 0.4 * ramp(0.02, 0.2, clod.z))
+    let stone = grain(relief, linear, s, vec2(0.52, 0.6), vec2(0.3, 0.1) + (mid.xz - vec2(0.5)) * 0.01)
+    let there = ramp(0.92, 0.94, stone.w) * ramp(0.1, 0.16, stone.z) * seen(s, 0.05)
+    let mut k = matte(rgb, 0.95)
+    k.slope = clod.xy * 0.0075 * seen(s, 0.02) + bumps(grit).yx * 0.16
+    let mut pebble = matte(vec3(0.082, 0.068, 0.054) * (0.6 + 0.6 * fract(stone.w * 23.0)) * (0.8 + 0.4 * grit.x), 0.75)
+    pebble.slope = bumps(stone) * 0.4
+    k = either(k, pebble, there)
+    // Roots wander down through it.
+    let wander = s.at.x * 3.1 + 0.42 * (mid.x - 0.5) + 0.8 * (slow.z - 0.5)
+    let thread = abs(fract(wander) - 0.5) / 3.1
+    let root = ramp(0.0026, 0.0012, thread) * ramp(0.5, 0.6, slow.x + 0.2 * (hash(vec2(floor(wander), 3.0)) - 0.5)) * seen(s, 0.008)
+    k.rgb = blend(k.rgb, vec3(0.285, 0.190, 0.105), root * 0.9)
+    k.open = mix(0.82, 0.55 + 0.45 * ramp(0.0, 0.16, clod.z), seen(s, 0.02))
+    k
+}
+
+// Blades of grass seen from above: short strokes that lie every way, in the
+// colours of the forest floor around.
+fn sward(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.153), vec2(0.0))
+    let mid = grain(rock, linear, s, vec2(0.84), vec2(0.4, 0.2))
+    let blade = grain(rock, linear, swung(s, 0.71), vec2(1.9, 4.7), bumps(mid) * 0.09)
+    let cross = grain(rock, linear, swung(s, -0.52), vec2(2.3, 5.9), bumps(mid) * -0.09)
+    let up = sat(0.42 * vivid(max(blade.x, cross.x) - 0.04) + 0.27 * vivid(mid.x) + 0.24 * vivid(slow.x) + 0.4 * (cross.y - 0.5) - 0.03)
+    let fresh = blend(vec3(0.034, 0.057, 0.017), vec3(0.176, 0.214, 0.054), up)
+    let straw = blend(fresh, vec3(0.235, 0.170, 0.075) * (0.4 + 0.8 * up), ramp(0.56, 0.72, mid.z * 0.4 + slow.z * 0.6 - 0.08) * 0.5)
+    let mut k = matte(straw, 0.92)
+    k.slope = (bumps(blade) + bumps(cross).yx) * (0.45 * seen(s, 0.02))
+    k.open = mix(0.84, 0.5 + 0.5 * up, seen(s, 0.02))
+    k.sheer = 0.22
+    // A daisy or a clover here and there.
+    let grid = s.at * 5.3
+    let h = hash3(floor(grid))
+    let r = ((fract(grid) - vec2(0.3) - h.xy * 0.4) / 5.3).len()
+    if h.z > 0.84 {
+        let petal = ramp(0.0085 + s.wide * 0.4, 0.0065 - s.wide * 0.4, r) * seen(s, 0.03)
+        let heart = ramp(0.0034, 0.0024, r)
+        let hue = if h.z > 0.94 {
+            vec3(0.360, 0.160, 0.300)
+        } else {
+            vec3(0.600, 0.590, 0.540)
+        }
+        k.rgb = blend(k.rgb, blend(hue, vec3(0.560, 0.360, 0.035), heart), petal)
+        k.open = mix(k.open, 1.0, petal)
+    }
+    k
+}
+
+/// Sods: grass above, roots and soil at the sides.
+fn turf(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let grass = sward(s, rock, relief, linear)
+    if s.normal.y > 0.4 {
+        return grass
+    }
+    let soil = earth(s, rock, relief, linear)
+    if !has(s, HEAD) {
+        return soil
+    }
+    // Grass hangs over the edge of the sod.
+    let fall = grain(rock, linear, s, vec2(5.0, 0.4), vec2(0.0))
+    let clump = grain(rock, linear, s, vec2(0.9, 0.2), vec2(0.0))
+    let down = 1.0 - fract(s.at.y)
+    let edge = 0.05 + 0.12 * clump.x + 0.09 * (fall.y - 0.4)
+    let mut out = either(soil, grass, ramp(edge + 0.01, edge - 0.006, down))
+    out.open = out.open * mix(1.0, 0.7, ramp(edge + 0.05, edge, down) * ramp(edge - 0.01, edge, down))
+    out
+}
+
+/// Sand with ripples of the wind and a glint here and there.
+fn sand(s: Spot, rock: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.17), vec2(0.0))
+    let mid = grain(rock, linear, s, vec2(0.8), vec2(0.4, 0.2))
+    let grit = grain(rock, linear, s, vec2(7.0), vec2(0.1, 0.6))
+    let level = ramp(0.6, 0.9, s.normal.y)
+    let x = s.at.x * 0.55 + s.at.y * 0.9 + 0.32 * (slow.x - 0.5) + 0.05 * (mid.x - 0.5)
+    let wave = fract(x * 11.0)
+    let ripple = level * seen(s, 0.09)
+    let mut rgb = blend(vec3(0.500, 0.385, 0.215), vec3(0.610, 0.490, 0.300), mid.x) * (0.76 + 0.4 * grit.y)
+    let layers = grain(rock, linear, s, vec2(0.13, 0.9), vec2(0.0))
+    rgb = rgb * (1.0 + (1.0 - level) * 0.3 * (vivid(layers.x) - 0.5))
+    rgb = rgb * (1.0 - 0.14 * ripple * ramp(0.6, 0.95, wave))
+    let mut k = matte(rgb, 0.9)
+    let steep = if wave < 0.68 {
+        0.16
+    } else {
+        -0.34
+    }
+    k.slope = vec2(0.55, 0.9) * (steep * ripple * ramp(0.0, 0.12, wave) * ramp(1.0, 0.9, wave)) + bumps(grit).yx * 0.13
+    let glint = ramp(0.955, 0.985, grit.w) * seen(s, 0.004)
+    k.rough = mix(0.9, 0.25, glint)
+    k
+}
+
+/// Blocks sawn from a drift, blue where they meet.
+fn snow(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.31), vec2(0.0))
+    let fine = grain(rock, linear, s, vec2(5.0), vec2(0.1, 0.6))
+    let wave = grain(relief, linear, s, vec2(0.3), vec2(0.0))
+    let u = courses(s.at + (slow.xz - vec2(0.5)) * 0.02, vec2(0.58, 1.0 / 3.0), vec2(0.35, 0.0), 0.43)
+    let h = hash3(u.id)
+    let mut k = matte(vec3(0.690, 0.735, 0.790) * (0.93 + 0.07 * h.x) * (0.95 + 0.08 * fine.y), 0.72)
+    k.slope = bumps(wave) * 0.13 + bumps(fine).yx * 0.05 + (h.yz - vec2(0.5)) * 0.05
+    k.sheer = 0.35
+    let glint = ramp(0.95, 0.99, fine.w) * seen(s, 0.005)
+    k.rough = mix(0.72, 0.16, glint)
+    let r = rim(u, 0.003, 0.03, s.wide)
+    let mut out = laid(s, k, vec3(0.450, 0.580, 0.740), r, 0.008, 0.003)
+    out.open = mix(1.0, out.open, 0.5)
+    out.lit = mix(1.0, out.lit, 0.6)
+    out
+}
+
+// Where the eye looks when it goes `deep` into something clear.
+pub fn within(s: Spot, deep: f32) -> Spot {
+    let mut t = s
+    t.at = s.at - s.eye.xy / max(0.25, s.eye.z) * (deep * 0.68)
+    t
+}
+
+/// Old ice: blue the deeper one looks, with bubbles in strings and sheets of
+/// white where it once broke. Each break slants inward and fades below.
+fn ice(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.17), vec2(0.0))
+    let wave = grain(relief, linear, s, vec2(0.19), vec2(0.0))
+    let below = within(s, 0.55)
+    let cloud = grain(rock, linear, below, vec2(0.31, 0.45), vec2(0.6, 0.1))
+    let mut rgb = blend(vec3(0.020, 0.086, 0.140), vec3(0.130, 0.255, 0.315), vivid(cloud.x * 0.6 + slow.x * 0.4))
+    let mut white = 0.0
+    for i in 0..4 {
+        let n = i.to_f32()
+        let turn = 0.5 + 1.27 * n
+        let way = vec2(cos(turn), sin(turn))
+        let far = 0.95 + 0.31 * n
+        let bend = 0.09 * (slow.x - 0.5) + 0.02 * sin(dot(s.at, vec2(-way.y, way.x)) * (3.0 + n))
+        let x = (dot(s.at, way) + bend) / far + 0.37 * n
+        let c = floor(x)
+        let h = hash3(vec2(c, n))
+        let from = (x - c - 0.25 - 0.5 * h.x) * far
+        let reach = dot(below.at - s.at, way) + (h.y - 0.5) * 0.5
+        let t = -from / if abs(reach) < 0.001 {
+            0.001
+        } else {
+            reach
+        }
+        let there = vivid(grain(rock, linear, s, vec2(0.37), h.yz).x)
+        if t > 0.0 && t < 1.0 {
+            let veil = grain(rock, linear, s, vec2(1.1), h.xy + vec2(t * 0.3))
+            white = max(white, (1.0 - t) * (1.0 - t) * there * (0.25 + 0.75 * vivid(veil.x)) * 0.62)
+        }
+        white = max(white, ramp(0.002 + s.wide, 0.0, abs(from)) * there * 0.8 * seen(s, 0.02))
+    }
+    let deep = within(s, 0.09)
+    let line = deep.at * vec2(11.0, 31.0)
+    let h = hash3(floor(line))
+    let r = ((fract(line) - vec2(0.25) - h.xy * 0.5) / vec2(11.0, 31.0)).len()
+    let string = ramp(0.56, 0.68, grain(rock, linear, deep, vec2(1.3, 0.08), vec2(0.2)).x)
+    white = max(white, ramp(0.006 * h.z + 0.001, 0.003 * h.z, r) * string * 0.7 * seen(s, 0.012))
+    rgb = blend(rgb, vec3(0.500, 0.610, 0.650), white)
+    let mut k = matte(rgb, 0.06 + 0.24 * ramp(0.55, 0.8, slow.z))
+    k.slope = bumps(wave) * 0.1
+    k.sheer = 0.5
+    k
+}
+
+/// Cubes of crystal that grew with a corner outward, so each shows three
+/// faces. As they grew the colour changed, and its zones still show inside.
+fn fluorite(s: Spot, rock: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.21), vec2(0.0))
+    let size = vec2(0.34, 0.31)
+    let c = cells((s.at + (slow.xz - vec2(0.5)) * 0.1) / size, 0.85)
+    let h = hash3(c.id)
+    // The face is the one of three ways that the place lies farthest along.
+    let mut best = -1.0
+    let mut next = -1.0
+    let mut way = vec2(0.0)
+    let mut face = 0.0
+    for i in 0..3 {
+        let turn = 2.0944 * (i.to_f32() + h.x)
+        let to = vec2(cos(turn), sin(turn))
+        let far = dot(c.from, to)
+        if far > best {
+            next = best
+            best = far
+            way = to
+            face = i.to_f32()
+        } else {
+            next = max(next, far)
+        }
+    }
+    let near = seen(s, 0.3)
+    let deep = within(s, 0.12)
+    let veil = grain(rock, linear, deep, vec2(1.1), h.yz)
+    let zone = 0.5 + 0.5 * cos((best - 0.18 * dot(s.eye.xy, way)) * (17.0 + 9.0 * h.y) + h.z * 6.0)
+    let dark = blend(s.rgb * vec3(0.42, 0.36, 0.6), vec3(0.028, 0.125, 0.150), ramp(0.52, 0.8, h.z * 0.4 + slow.x * 0.75) * 0.8)
+    let hue = blend(dark, dark * 1.7 + vec3(0.050, 0.055, 0.085), sat(0.12 + 0.34 * zone * near + 0.7 * (vivid(veil.x) - 0.3) + 0.3 * ramp(0.25, 0.0, best)))
+    let mut k = matte(hue * (0.72 + 0.28 * face), 0.06 + 0.16 * ramp(0.5, 0.8, slow.z))
+    k.slope = way * (-0.5 * near) + (h.yz - vec2(0.5)) * 0.2
+    k.sheer = 0.45
+    k.glow = 0.06
+    // Edges between the faces catch the light.
+    let edge = ramp(0.03 + 1.5 * s.wide, 0.0, best - next) * seen(s, 0.03)
+    k.rgb = blend(k.rgb, dark + vec3(0.22, 0.2, 0.28), edge * 0.6)
+    let r = hem(c, size, 0.002, 0.016, s.wide)
+    laid(s, k, dark * 0.5, r, 0.01, 0.002)
+}
+
+/// Iron from the hammer: small dents, brighter on edges.
+fn iron(s: Spot, plate: bool, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.6), vec2(0.0))
+    let fine = grain(rock, linear, s, vec2(3.7), vec2(0.1, 0.6))
+    let dent = grain(relief, linear, s, vec2(0.41), vec2(0.0))
+    let small = grain(relief, linear, s, vec2(1.3), vec2(0.4, 0.0))
+    let mid = grain(rock, linear, s, vec2(1.7), vec2(0.7, 0.3))
+    let edge = min(0.5 - abs(fract(s.at.x) - 0.5), 0.5 - abs(fract(s.at.y) - 0.5))
+    let rust = ramp(0.62, 0.9, slow.z * 0.5 + fine.x * 0.34 + mid.x * 0.2 + 0.2 * ramp(0.1, 0.0, edge)) * 0.8
+    let mut k = matte(blend(vec3(0.135, 0.140, 0.147) * (0.75 + 0.5 * vivid(slow.x)), vec3(0.165, 0.070, 0.034) * (0.6 + 0.8 * fine.y), rust * 0.75), mix(0.36, 0.8, rust) + 0.12 * fine.y)
+    k.metal = 0.82 * (1.0 - rust)
+    k.slope = bumps(dent) * 0.11 + bumps(small) * 0.05 * seen(s, 0.02)
+    if !plate {
+        return k
+    }
+    // Riveted plates, one metre wide, no two quite in one plane.
+    let h = hash3(floor(s.at) + vec2(3.0, 19.0))
+    k.rgb = k.rgb * (0.8 + 0.4 * h.x)
+    k.slope = k.slope + (h.yz - vec2(0.5)) * 0.07
+    let e = vec2(0.5) - abs(fract(s.at) - vec2(0.5))
+    let along = if e.x < e.y {
+        s.at.y
+    } else {
+        s.at.x
+    }
+    let q = vec2(edge - 0.05, (fract(along * 7.0) - 0.5) / 7.0)
+    let r = q.len()
+    let head = ramp(0.0175 + s.wide * 0.5, 0.0165 - s.wide * 0.5, r) * seen(s, 0.05)
+    let shade = ramp(0.03, 0.016, r) * (1.0 - head) * seen(s, 0.05)
+    let way = if e.x < e.y {
+        vec2(q.x * sign(0.5 - fract(s.at.x)), q.y)
+    } else {
+        vec2(q.y, q.x * sign(0.5 - fract(s.at.y)))
+    }
+    k.slope = k.slope * (1.0 - head) - way * (head * 62.0)
+    let seam = ramp(0.0028 + s.wide * 0.5, 0.001, edge) * seen(s, 0.02)
+    k.open = (1.0 - 0.6 * shade) * (1.0 - 0.8 * seam)
+    k.lit = 1.0 - seam
+    k.rgb = k.rgb * (1.0 - 0.85 * seam) * (1.0 - 0.35 * shade)
+    k.metal = k.metal * (1.0 - seam)
+    k
+}
+
+/// Thick felt, sewn at every metre.
+fn felt(s: Spot, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.43), vec2(0.0))
+    let mid = grain(relief, linear, s, vec2(0.6), vec2(0.0))
+    let hair = grain(relief, linear, s, vec2(5.0, 3.3), bumps(mid) * 0.05)
+    let fuzz = grain(rock, linear, s, vec2(6.1), vec2(0.3, 0.1))
+    let rgb = s.rgb * (0.76 + 0.2 * slow.x + 0.15 * fuzz.y + 0.14 * ramp(0.12, 0.0, hair.z))
+    let mut k = matte(rgb, 1.0)
+    k.slope = bumps(mid) * 0.16 + bumps(hair) * 0.4 * seen(s, 0.005) + bumps(fuzz).yx * 0.1
+    let e = abs(fract(s.at + vec2(0.5)) - vec2(0.5))
+    let near = min(e.x, e.y)
+    let along = if e.x < e.y {
+        s.at.y
+    } else {
+        s.at.x
+    }
+    let pull = ramp(0.03, 0.0, near) * seen(s, 0.05)
+    let way = if e.x < e.y {
+        vec2(sign(fract(s.at.x + 0.5) - 0.5), 0.0)
+    } else {
+        vec2(0.0, sign(fract(s.at.y + 0.5) - 0.5))
+    }
+    k.slope += way * (0.8 * pull * ramp(0.0, 0.008, near))
+    k.open = 1.0 - 0.55 * pull * pull
+    let stitch = ramp(0.0035, 0.002, abs(near - 0.011)) * ramp(0.32, 0.26, abs(fract(along * 34.0) - 0.5)) * seen(s, 0.012)
+    k.rgb = blend(k.rgb, s.rgb * 0.42, stitch * 0.8)
+    k
+}
+
+/// A mass of leaves, some near, some deep in the shade behind them. `size` is
+/// the room one leaf has and `slim` how narrow it is, `turned` the colour of
+/// the few that are not like the rest.
+fn foliage(s: Spot, size: f32, slim: f32, dark: vec3, light: vec3, turned: vec3, rock: texture2d<f32>, linear: sampler) -> Skin {
+    let slow = grain(rock, linear, s, vec2(0.43), vec2(0.0))
+    let mid = grain(rock, linear, s, vec2(1.1), vec2(0.3, 0.7))
+    let near = seen(s, size)
+    // Boughs swell out of the mass and leave hollows between them.
+    let bough = vivid(slow.x * 0.55 + mid.x * 0.45)
+    let average = blend(dark, light, 0.2 + 0.4 * bough) * (0.42 + 0.45 * bough)
+    let mut k = matte(blend(average, dark * 0.45, near), 0.75)
+    k.open = mix(0.72, 0.34, near)
+    k.lit = mix(0.72, 0.2, near)
+    k.sheer = 0.32
+    k.slope = bumps(mid) * 0.8
+    if near <= 0.0 {
+        return k
+    }
+    for i in 0..6 {
+        let deep = 5.0 - i.to_f32()
+        let t = within(s, 0.012 * deep)
+        let turn = 1.93 * deep
+        let p = vec2(t.at.x * cos(turn) - t.at.y * sin(turn), t.at.x * sin(turn) + t.at.y * cos(turn)) / (size * (1.0 + 0.07 * deep))
+        let row = floor(p.y)
+        let x = p.x + 0.5 * fract(row * 0.37)
+        let id = vec2(floor(x), row) + vec2(17.0 * deep)
+        let h = hash3(id)
+        if h.x > 0.62 + 0.07 * deep + 0.3 * bough {
+            continue
+        }
+        let q = vec2(fract(x), fract(p.y)) - vec2(0.5) - (h.yz - vec2(0.5)) * 0.44
+        let a = h.y * 39.0
+        let l = vec2(q.x * cos(a) - q.y * sin(a), q.x * sin(a) + q.y * cos(a)) * (1.25 + 0.55 * h.z)
+        // Two arcs that meet in a point, wider at the stalk.
+        let body = slim * (1.0 - 4.6 * l.x * l.x) * (1.0 - 0.7 * l.x) - abs(l.y)
+        let blur = max(0.03, s.wide / size)
+        let cover = sat(body / blur + 0.5) * near
+        if cover <= 0.0 {
+            continue
+        }
+        let tilt = hash3(id + vec2(5.0, 71.0)) - vec3(0.5)
+        let rib = ramp(0.035, 0.0, abs(l.y)) * 0.3
+        let age = sat(0.12 * i.to_f32() + 0.75 * (h.z - 0.3) + 0.35 * bough)
+        let own = blend(blend(dark, light, age), turned, ramp(0.36, 0.46, tilt.y) * 0.7)
+        let mut leaf = matte(own * (0.8 + 0.5 * tilt.z + rib), 0.46)
+        leaf.slope = tilt.xy * 1.5 + vec2(sin(a), cos(a)) * (sign(l.y) * 0.22) + bumps(mid) * 0.5
+        let up = (0.4 + 0.12 * i.to_f32()) * (0.6 + 0.4 * bough)
+        leaf.open = up
+        leaf.lit = up * up
+        leaf.sheer = 0.34
+        k = either(k, leaf, cover)
+    }
+    k
+}
+
+/// Clipped yew, or the crown of an aspen in its gold, its copper or in blossom.
+fn leaves(s: Spot, m: i32, rock: texture2d<f32>, linear: sampler) -> Skin {
+    if m == 35 {
+        return foliage(s, 0.06, 0.17, vec3(0.030, 0.066, 0.020), vec3(0.130, 0.200, 0.055), vec3(0.190, 0.190, 0.060), rock, linear)
+    }
+    if s.dyed < 0.5 {
+        return foliage(s, 0.1, 0.3, vec3(0.200, 0.098, 0.010), vec3(0.620, 0.370, 0.040), vec3(0.235, 0.245, 0.045), rock, linear)
+    }
+    if s.rgb.x > 0.5 {
+        return foliage(s, 0.075, 0.3, vec3(0.400, 0.180, 0.235), vec3(0.690, 0.480, 0.525), vec3(0.720, 0.640, 0.640), rock, linear)
+    }
+    foliage(s, 0.09, 0.27, vec3(0.140, 0.032, 0.013), vec3(0.420, 0.145, 0.045), vec3(0.480, 0.260, 0.045), rock, linear)
+}
+
+/// The other materials from 25 on.
+pub fn soft(s: Spot, m: i32, rock: texture2d<f32>, relief: texture2d<f32>, linear: sampler) -> Skin {
+    if m == 25 {
+        return earth(s, rock, relief, linear)
+    }
+    if m == 26 {
+        return turf(s, rock, relief, linear)
+    }
+    if m == 27 {
+        return sand(s, rock, linear)
+    }
+    if m == 29 {
+        return snow(s, rock, relief, linear)
+    }
+    if m == 30 {
+        return ice(s, rock, relief, linear)
+    }
+    if m == 32 {
+        return fluorite(s, rock, linear)
+    }
+    if m == 33 {
+        return iron(s, !has(s, WHOLE), rock, relief, linear)
+    }
+    if m == 34 {
+        return felt(s, rock, relief, linear)
+    }
+    leaves(s, m, rock, linear)
+}
