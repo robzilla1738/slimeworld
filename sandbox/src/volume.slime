@@ -209,7 +209,7 @@ pub fn local(g: Volume, h: [f32], p: vec2) -> bool {
 pub fn opening(g: Volume, h: [f32], p: vec3) -> vec2 {
     let y = ground(h, p.x, p.z)
     if p.y > y + 3.25 || !local(g, h, p.xz) {
-        return vec2(y, 385.8)
+        return vec2(y, 500.0)
     }
     if density(g, h, p) <= 0.0 {
         return vec2(400.0, -400.0)

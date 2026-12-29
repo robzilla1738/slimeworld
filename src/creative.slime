@@ -1,0 +1,220 @@
+//! What only a builder in Creative has: the building tools, the sky, the
+//! shapes at hand and the memory of the palette.
+
+use sandbox.{in_hand, Game, Input, Tree}
+
+use crate.mesh.{Mesh}
+
+use crate.moment.{Moment}
+
+use crate.paint.{phrase, rect, text, INK, WHITE}
+
+use crate.panels.{rack, Hud}
+
+use crate.sound.{Sound}
+
+pub mod shelf
+
+pub mod tools
+
+pub mod sky
+
+mod plan
+
+mod ribbon
+
+mod strip
+
+mod thumbs
+
+use shelf.{Shelf}
+
+use sky.{Sky}
+
+use strip.{Strip}
+
+use tools.{Tools}
+
+pub struct Studio {
+    pub shelf: Shelf,
+    pub tools: Tools,
+    pub sky: Sky,
+    strip: Strip,
+    /// Seconds the first words of the Creative world are still shown, or -1
+    /// when they have been said.
+    greeting: f32,
+}
+
+const GREETING: f32 = 8.0
+
+/// Runs once a frame before the world moves. It may change the land and the
+/// pieces, and take buttons away from `input`. Returns a notice, or zero.
+pub fn step(mut s: Studio, mut g: Game, h: [f32], trees: [Tree], mut input: Input, keys: [f32], now: Moment, mut sound: Sound) -> i32 {
+    shelf.watch(mut s.shelf, g, in_hand(g))
+    thumbs.step(mut input, now.cmd, tools.boxed(s.tools))
+    if g.creative && s.greeting >= 0.0 {
+        s.greeting += now.dt
+        if s.greeting > GREETING {
+            s.greeting = -1.0
+        }
+    }
+    let was = s.tools.open
+    tools.step(mut s.tools, mut g, h, trees, mut input, keys, now, mut sound)
+    if s.tools.open || was {
+        strip.close(mut s.strip)
+    } else {
+        strip.step(mut s.strip, mut g, mut input, keys, now, mut sound)
+    }
+    0
+}
+
+/// What the palette and the sky panel changed. Runs in every frame, also while
+/// the world stands still.
+pub fn settle(mut s: Studio, mut g: Game, mut hour: f32, dt: f32, mut sound: Sound) {
+    shelf.settle(mut s.shelf, mut g, mut sound)
+    if g.creative {
+        sky.drift(mut s.sky, mut hour, dt)
+    }
+}
+
+/// Whether the hour stands still by the will of the player.
+pub fn still(s: Studio, g: Game) -> bool {
+    g.creative && s.sky.still
+}
+
+/// How much of the weather is set by hand, and what storm that is.
+pub fn mood(s: Studio, g: Game) -> vec2 {
+    if g.creative {
+        sky.mood(s.sky)
+    } else {
+        vec2(0.0)
+    }
+}
+
+/// What its notices say. Its own numbers are 3600 to 3699.
+pub fn says(id: i32) -> str {
+    ""
+}
+
+/// Drawn over the world, below the hotbar.
+pub fn overlay(mut p: Hud, mut q: [f32], s: Studio, g: Game) {
+    if p.touch {
+        thumbs.draw(mut p, mut q, g, s.tools.open, tools.boxed(s.tools))
+    }
+    if s.tools.open {
+        ribbon.draw(mut p, mut q, s.tools)
+    } else if strip.shown(s.strip, g) {
+        strip.draw(mut p, mut q, g)
+    } else if g.creative && s.greeting >= 0.0 && s.greeting < GREETING {
+        greet(mut q, p, g.flying)
+    }
+}
+
+fn greet(mut q: [f32], p: Hud, flying: bool) {
+    let narrow = p.w < 640.0
+    let y = rack(p).y - if narrow {
+        if p.touch && p.w < 480.0 {
+            330.0
+        } else {
+            98.0
+        }
+    } else {
+        78.0
+    }
+    let first = if p.touch {
+        "Jump twice to fly"
+    } else if flying {
+        "Space rises, C sinks"
+    } else {
+        "Space twice to fly"
+    }
+    let words = [first, if p.touch {
+        "Backpack for everything"
+    } else {
+        "E for everything"
+    }, if p.touch {
+        "Copy takes the piece you see"
+    } else {
+        "Middle click copies a piece"
+    }]
+    if narrow {
+        rect(mut q, p.w * 0.5 - 122.0, y - 17.0, 244.0, 76.0, 12.0, INK, 0.78, 0.0)
+        for i in 0usize..3usize {
+            text(mut q, p.w * 0.5, y + 21.0 * i.to_f32(), 14.0, 600, 0, WHITE, words[i])
+        }
+        return
+    }
+    rect(mut q, p.w * 0.5 - 262.0, y - 18.0, 524.0, 36.0, 12.0, INK, 0.78, 0.0)
+    phrase(mut q, p.w * 0.5, y, 14.0, 0, WHITE, [words[0], "   ·   ", words[1], "   ·   ", words[2]])
+}
+
+/// Whether a work is laid out, so that the game shows no single piece.
+pub fn planning(s: Studio, g: Game) -> bool {
+    g.creative && s.tools.open
+}
+
+/// Whether something of it lies where the hotbar names what is held.
+pub fn covers(s: Studio, g: Game) -> bool {
+    planning(s, g) || strip.shown(s.strip, g)
+}
+
+/// The number of the plan. It changes with everything in it.
+pub fn stamp(s: Studio) -> i32 {
+    s.tools.stamp + if s.tools.open {
+        1
+    } else {
+        0
+    }
+}
+
+/// The pieces of the plan, in the mesh that otherwise holds a single one.
+pub fn draft(mut v: [f32], mut ids: [u32], s: Studio, g: Game, h: [f32]) -> i32 {
+    plan.draw(mut v, mut ids, s.tools, g, h)
+}
+
+/// Added to the meshes that are built anew each frame.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Studio, g: Game, h: [f32], time: f32) {
+    if planning(s, g) {
+        plan.lines(mut v, mut ids, mut m, s.tools, g, h)
+    }
+}
+
+/// Whether it wants a key or the wheel for itself in this frame, by its code.
+/// The game then leaves it alone. Asked only while the world is shown.
+pub fn claims(s: Studio, g: Game, key: i32) -> bool {
+    if s.tools.open && g.creative {
+        return key >= 49 && key < 49 + tools.TOOLS || key == 11 && tools.wheeled(s.tools)
+    }
+    strip.shown(s.strip, g) && (key == 11 || key >= 49 && key < 58)
+}
+
+/// The player has come to another region: let go of everything that belongs to
+/// a place.
+pub fn leave(mut s: Studio) {
+    tools.drop(mut s.tools)
+    s.tools.open = false
+    strip.close(mut s.strip)
+}
+
+/// Sixty-four words of the save. Whatever they hold, `restore` must cope.
+pub fn keep(s: Studio, mut words: [u32]) {
+    shelf.keep(s.shelf, mut words[0usize..19usize])
+    words[19] = sky.keep(s.sky)
+    words[20] = tools.keep(s.tools)
+    words[21] = if s.greeting < 0.0 {
+        1u32
+    } else {
+        0u32
+    }
+}
+
+pub fn restore(mut s: Studio, words: [u32]) {
+    shelf.restore(mut s.shelf, words[0usize..19usize])
+    sky.restore(mut s.sky, words[19])
+    tools.restore(mut s.tools, words[20])
+    s.greeting = if words[21] == 1u32 {
+        -1.0
+    } else {
+        0.0
+    }
+}

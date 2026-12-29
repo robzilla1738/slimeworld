@@ -1,0 +1,223 @@
+//! Sculpt every animal when the game opens: muscle and bone first, then a
+//! continuous hide with its coat, then the hard parts that grow through it.
+
+use anatomy.{plan, Plan, STAG, HIND, CALF, WOLF, BOAR, BEAR, FOX, HARE, SPIDER}
+
+mod reduce
+
+mod pack
+
+mod flesh
+
+mod hull
+
+mod growth
+
+mod loft
+
+mod mottle
+
+mod antler
+
+mod canid
+
+mod muscle
+
+mod pelage
+
+mod trim
+
+mod deer
+
+mod wolf
+
+mod boar
+
+mod bear
+
+mod fox
+
+mod hare
+
+mod spider
+
+use flesh.{Flesh, Lobe, lobe}
+
+/// Floats per vertex: position, normal, four bones, three weights and
+/// occlusion, colour and fur length, lie of the fur and kind of surface.
+pub const STRIDE: usize = 22
+
+// Kinds of surface, matched by shaders/src/creature.slime.
+pub const COAT: f32 = 0.0
+
+pub const SKIN: f32 = 1.0
+
+pub const EYE: f32 = 2.0
+
+pub const HORN: f32 = 3.0
+
+pub const MOUTH: f32 = 4.0
+
+pub const SHELL: f32 = 5.0
+
+pub const IVORY: f32 = 6.0
+
+@copy
+pub struct Paint {
+    /// Linear albedo at the tips of the fur, or of the bare surface.
+    pub color: vec3,
+    /// Fur length in metres. Zero leaves the surface bare.
+    pub length: f32,
+    /// Direction the fur lies in, or the gaze of an eye. Any length.
+    pub lay: vec3,
+    pub kind: f32,
+}
+
+pub struct Model {
+    pub form: i32,
+    pub vertices: usize,
+    pub indices: usize,
+    /// First index of the triangles that carry fur.
+    pub furred: usize,
+    pub vertex: [f32; 1980000],
+    pub index: [u32; 540000],
+}
+
+pub struct Studio {
+    model: Model,
+    body: Flesh,
+    field: [f32; 6000000],
+    seats: [u32; 160000],
+    order: [u32; 540000],
+    reducer: reduce.Reducer,
+    // What the renderer takes away: the levels of detail, their triangles,
+    // the vertices they share and the roots of the guard hairs.
+    levels: [reduce.Level; 4],
+    chain: [u32; 800000],
+    used: usize,
+    skin: [u32; 810000],
+    hairs: [u32; 589824],
+    // Average length of the fur in metres.
+    coat: f32,
+}
+
+/// Append a vertex and return its number.
+pub fn put(mut m: Model, p: vec3, n: vec3, bone: vec4, weight: vec4, open: f32, coat: Paint) -> u32 {
+    let at = m.vertices * STRIDE
+    let lay = coat.lay - n * dot(coat.lay, n)
+    let comb = if coat.kind == EYE {
+        coat.lay
+    } else {
+        lay / max(0.0001, lay.len())
+    }
+    let row = [p.x, p.y, p.z, n.x, n.y, n.z, bone.x, bone.y, bone.z, bone.w, weight.x, weight.y, weight.z, open, coat.color.x, coat.color.y, coat.color.z, coat.length, comb.x, comb.y, comb.z, coat.kind]
+    for i in 0usize..STRIDE {
+        m.vertex[at + i] = row[i]
+    }
+    m.vertices += 1usize
+    (m.vertices - 1usize).to_u32()
+}
+
+pub fn triangle(mut m: Model, a: u32, b: u32, c: u32) {
+    m.index[m.indices] = a
+    m.index[m.indices + 1usize] = b
+    m.index[m.indices + 2usize] = c
+    m.indices += 3usize
+}
+
+/// The coat at a point of the hide. `tag` names the nearest lobe.
+pub fn paint(form: i32, p: vec3, n: vec3, tag: i32) -> Paint {
+    match form {
+        STAG | HIND | CALF => deer.coat(form, p, n, tag),
+        WOLF => wolf.coat(p, n, tag),
+        BOAR => boar.coat(p, n, tag),
+        BEAR => bear.coat(p, n, tag),
+        FOX => fox.coat(p, n, tag),
+        HARE => hare.coat(p, n, tag),
+        _ => spider.coat(p, n, tag),
+    }
+}
+
+fn clear(mut f: Flesh) {
+    f.count = 0usize
+    f.focuses = 0usize
+    f.lo = vec3(-1.0, -0.02, -0.4)
+    f.hi = vec3(1.4, 1.8, 0.4)
+    f.step = 0.013
+    f.yield_ = 0.02
+}
+
+// Draw bare parts once and furred parts again for every shell, so keep the
+// two in separate runs of the index list.
+fn sort(mut m: Model, mut order: [u32]) {
+    let mut n = 0usize
+    for pass in 0usize..2usize {
+        if pass == 1usize {
+            m.furred = n
+        }
+        let mut i = 0usize
+        while i < m.indices {
+            let mut longest = 0.0
+            for k in 0usize..3usize {
+                longest = max(longest, m.vertex[m.index[i + k].to_usize() * STRIDE + 17usize])
+            }
+            if (longest > 0.0015) == (pass == 1usize) {
+                for k in 0usize..3usize {
+                    order[n + k] = m.index[i + k]
+                }
+                n += 3usize
+            }
+            i += 3usize
+        }
+    }
+    for i in 0usize..n {
+        m.index[i] = order[i]
+    }
+}
+
+/// Build one form. `coarse` scales every triangle edge: 1 is full detail.
+/// Read the finished vertices and indices out of the studio's model.
+@export("sculpt")
+pub fn sculpt(mut s: Studio, form: i32, coarse: f32) {
+    s.model.form = form
+    s.model.vertices = 0usize
+    s.model.indices = 0usize
+    s.model.furred = 0usize
+    clear(mut s.body)
+    let p = plan(form)
+    match form {
+        STAG | HIND | CALF => deer.build(mut s.body, form),
+        WOLF => wolf.build(mut s.body, p),
+        BOAR => boar.build(mut s.body, p),
+        BEAR => bear.build(mut s.body, p),
+        FOX => fox.build(mut s.body, p),
+        HARE => hare.build(mut s.body, p),
+        _ => spider.build(mut s.body, p),
+    }
+    hull.wrap(s.body, mut s.model, mut s.field, mut s.seats, coarse)
+    match form {
+        STAG | HIND | CALF => deer.finish(mut s.model, form, p),
+        WOLF => wolf.finish(mut s.model, p),
+        BOAR => boar.finish(mut s.model, p),
+        BEAR => bear.finish(mut s.model, p),
+        FOX => fox.finish(mut s.model, p),
+        HARE => hare.finish(mut s.model, p),
+        _ => spider.finish(mut s.model, p),
+    }
+    sort(mut s.model, mut s.order)
+}
+
+/// Prepare a sculpted model for drawing: thin it out, pack it and root its
+/// guard hairs.
+@export("groom")
+pub fn groom(mut s: Studio) {
+    reduce.reduce(mut s.reducer, s.model, mut s.levels, mut s.chain)
+    s.used = reduce.rank(mut s.reducer, s.model, s.levels, mut s.chain)
+    for i in 0usize..s.model.vertices {
+        let to = reduce.place(s.reducer, i)
+        if to < s.used.to_u32() {
+            pack.skin(s.model, i, to.to_usize(), mut s.skin)
+        }
+    }
+    s.coat = pack.roots(s.model, mut s.field, mut s.hairs)
+}

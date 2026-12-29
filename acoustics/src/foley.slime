@@ -1,0 +1,979 @@
+//! Recipes for everything that is trodden, struck, torn, poured or burnt,
+//! and for the player's own breath and pulse. Nothing is a recording. Every
+//! event draws fresh numbers, so no two are equal.
+
+use cues.{
+    Cue,
+    STEP,
+    CHOP,
+    STONE,
+    SOIL,
+    PLACE,
+    SPLASH,
+    CRAFT,
+    SELECT,
+    LAND,
+    BOARD,
+    BRICK,
+    LANTERN,
+    SWING,
+    HINGE,
+    CRASH,
+    SPLINTER,
+    GRAVEL,
+    CLAY,
+    CLOD,
+    SHARD,
+    NEEDLES,
+    WOUND,
+    HURT,
+    EAT,
+    DRAW,
+    PARRY,
+    HOOF,
+    PAW,
+    COLLAPSE,
+    RUSTLE,
+    BUTCHER,
+    THUNDER,
+    BRANCH,
+    GRASS,
+    DIRT,
+    ROCK,
+    SAND,
+    SNOW,
+    WOOD,
+    SHALLOWS,
+    LITTER,
+    MASONRY,
+}
+
+use crate.signal.{BLOCK, chance, noise, ramp, scramble, vary, wave}
+
+use crate.matter.{
+    Grit,
+    Layer,
+    Mode,
+    Voice,
+    blank,
+    body,
+    bubble,
+    crackle,
+    drag,
+    hiss,
+    resonance,
+    ring,
+    silent,
+    sound,
+    stir,
+    touch,
+    tune,
+}
+
+const STEMS: Grit = Grit { tone: 3100.0, spread: 1.1, ring: 2.2, grain: 0.0011 }
+
+const LEAVES: Grit = Grit { tone: 3400.0, spread: 1.5, ring: 1.3, grain: 0.0019 }
+
+const EARTH: Grit = Grit { tone: 1250.0, spread: 1.1, ring: 1.0, grain: 0.0024 }
+
+const GRAINS: Grit = Grit { tone: 3600.0, spread: 0.9, ring: 0.8, grain: 0.0009 }
+
+const PEBBLES: Grit = Grit { tone: 2300.0, spread: 1.0, ring: 7.0, grain: 0.0012 }
+
+const CRYSTALS: Grit = Grit { tone: 1750.0, spread: 1.3, ring: 1.5, grain: 0.0021 }
+
+const FIBRES: Grit = Grit { tone: 1500.0, spread: 1.4, ring: 2.6, grain: 0.0023 }
+
+const CERAMIC: Grit = Grit { tone: 2700.0, spread: 0.8, ring: 9.0, grain: 0.0015 }
+
+const GLASS: Grit = Grit { tone: 5600.0, spread: 0.7, ring: 38.0, grain: 0.0007 }
+
+const FLESH: Grit = Grit { tone: 720.0, spread: 1.0, ring: 1.1, grain: 0.006 }
+
+// What the ground adds under any foot, hoof or falling body: the thud of its
+// own mass, then the loose material on top. `toe` is when the weight rolls
+// off, `load` how hard it bears down and `span` how long the contact lasts.
+fn bed(mut v: Voice, mut r: u32, surface: i32, load: f32) {
+    match surface {
+        ROCK => {
+            body(mut v, [vec3(121.0, 0.012, 0.3), vec3(268.0, 0.0095, 0.42), vec3(615.0, 0.0065, 0.56), vec3(1340.0, 0.0046, 0.72), vec3(2790.0, 0.0032, 0.7)], 1.0, 1.0)
+        },
+        WOOD => {
+            body(mut v, [vec3(94.0, 0.042, 0.23), vec3(161.0, 0.041, 0.36), vec3(238.0, 0.034, 0.42), vec3(397.0, 0.024, 0.46), vec3(655.0, 0.016, 0.47), vec3(1080.0, 0.01, 0.44), vec3(1910.0, 0.006, 0.38)], vary(mut r, 0.11), 1.0)
+        },
+        SNOW => {
+            body(mut v, [vec3(71.0, 0.021, 0.5), vec3(132.0, 0.014, 0.24)], 1.0, 1.0)
+        },
+        SAND => {
+            body(mut v, [vec3(63.0, 0.02, 0.46), vec3(117.0, 0.012, 0.2)], 1.0, 1.0)
+        },
+        MASONRY => {
+            body(mut v, [vec3(98.0, 0.014, 0.28), vec3(332.0, 0.0085, 0.5), vec3(790.0, 0.0063, 0.62), vec3(1720.0, 0.0043, 0.76), vec3(3180.0, 0.0028, 0.72)], 1.0, 1.0)
+        },
+        SHALLOWS => {
+            body(mut v, [vec3(82.0, 0.026, 0.4)], 1.0, 1.0)
+        },
+        _ => {
+            let stiff = if surface == DIRT {
+                0.55
+            } else {
+                0.24
+            }
+            body(mut v, [vec3(69.0, 0.021, 0.4), vec3(112.0, 0.016, 0.44), vec3(187.0, 0.011, stiff), vec3(330.0, 0.007, stiff)], 1.0, 1.0)
+        },
+    }
+    v.level *= load
+}
+
+fn cover(mut v: Voice, mut r: u32, surface: i32, toe: f32, span: f32) {
+    let first = vary(mut r, 0.22)
+    let second = vary(mut r, 0.3)
+    match surface {
+        GRASS => {
+            hiss(mut v, 0.004, 0.032 * span, 0.034 * span, 0.3 * first, 3500.0, 0.75, 0.7)
+            crackle(mut v, 0.01, 0.03 * span, 0.055 * span, 0.95 * first, 120.0, STEMS)
+            hiss(mut v, toe, 0.05 * span, 0.042 * span, 0.36 * second, 4600.0, 0.8, 0.9)
+        },
+        DIRT => {
+            crackle(mut v, 0.002, 0.012, 0.035 * span, 0.8 * first, 480.0, EARTH)
+            crackle(mut v, toe, 0.03 * span, 0.04 * span, 0.62 * second, 260.0, GRAINS)
+            hiss(mut v, toe, 0.036 * span, 0.026 * span, 0.16 * second, 1500.0, 0.7, 0.5)
+        },
+        ROCK => {
+            crackle(mut v, 0.001, 0.004, 0.016 * span, 0.8 * first, 520.0, GRAINS)
+            crackle(mut v, toe, 0.022 * span, 0.03 * span, 0.7 * second, 330.0, GRAINS)
+            crackle(mut v, 0.02, 0.02, 0.05 * span, 0.4 * second, 24.0, PEBBLES)
+        },
+        SAND => {
+            hiss(mut v, 0.0, 0.048 * span, 0.05 * span, 0.27 * first, 830.0, 0.55, 0.8)
+            crackle(mut v, 0.004, 0.05 * span, 0.06 * span, 0.34 * first, 1700.0, GRAINS)
+            crackle(mut v, toe, 0.05 * span, 0.05 * span, 0.4 * second, 1900.0, GRAINS)
+        },
+        SNOW => {
+            // Grain necks shear in bursts while the slab packs down. The
+            // packed snow then squeaks near 850 Hz with a few harmonics.
+            crackle(mut v, 0.0, 0.03 * span, 0.042 * span, 0.8 * first, 620.0, CRYSTALS)
+            crackle(mut v, toe, 0.036 * span, 0.04 * span, 0.7 * second, 700.0, CRYSTALS)
+            hiss(mut v, 0.01, 0.05 * span, 0.06 * span, 0.2 * first, 3900.0, 0.6, 0.8)
+            let hz = 850.0 * vary(mut r, 0.13)
+            let creak = ramp(-0.5, 0.9, noise(mut r))
+            body(mut v, [vec3(hz, 0.008, 0.05), vec3(hz * 2.0, 0.006, 0.04), vec3(hz * 3.0, 0.004, 0.026), vec3(hz * 4.1, 0.003, 0.015)], 1.0, 1.0)
+            drag(mut v, 0.03 * span, 0.11 * span + 0.7 * toe, hz * 0.94, hz * 1.09, 0.3 * creak, 0.16)
+        },
+        SHALLOWS => {
+            hiss(mut v, 0.0, 0.014, 0.036 * span, 0.42 * first, 1150.0, 0.55, 0.9)
+            hiss(mut v, 0.6 * toe, 0.05 * span, 0.09 * span, 0.17 * second, 3300.0, 0.6, 0.8)
+            crackle(mut v, 0.09, 0.05, 0.12 * span, 0.22 * second, 90.0, GRAINS)
+            bubble(mut v, 0.018, 0.11 * span, 240.0, 0.0008, 0.0062, 0.3)
+        },
+        LITTER => {
+            crackle(mut v, 0.0, 0.018 * span, 0.05 * span, 1.5 * first, 290.0, LEAVES)
+            crackle(mut v, toe, 0.04 * span, 0.055 * span, 1.3 * second, 210.0, LEAVES)
+            hiss(mut v, 0.6 * toe, 0.05 * span, 0.05 * span, 0.2 * second, 5200.0, 0.7, 0.6)
+        },
+        WOOD => {
+            crackle(mut v, 0.001, 0.003, 0.013, 0.4 * first, 260.0, FIBRES)
+            crackle(mut v, toe, 0.02 * span, 0.03 * span, 0.4 * second, 150.0, GRAINS)
+            // Now and then a board shifts on its nails.
+            if noise(mut r) > 0.45 {
+                drag(mut v, 0.05, 0.13, 74.0, 118.0, 0.23, 0.12)
+            }
+        },
+        _ => {
+            crackle(mut v, 0.001, 0.003, 0.014 * span, 0.75 * first, 430.0, GRAINS)
+            crackle(mut v, toe, 0.018 * span, 0.026 * span, 0.6 * second, 420.0, GRAINS)
+        },
+    }
+}
+
+fn hardness(surface: i32) -> f32 {
+    match surface {
+        ROCK => 1.0,
+        WOOD => 0.72,
+        DIRT => 0.4,
+        SNOW => 0.12,
+        SAND => 0.08,
+        SHALLOWS => 0.16,
+        LITTER => 0.18,
+        GRASS => 0.22,
+        _ => 0.94,
+    }
+}
+
+// A walker rolls from heel to toe in about a sixth of a second. At a run the
+// two land almost together. Louder steps are quicker steps.
+fn step(mut v: Voice, mut r: u32, surface: i32, effort: f32) {
+    let haste = ramp(0.5, 1.5, effort)
+    let hard = hardness(surface)
+    let toe = mix(0.165, 0.062, haste) * vary(mut r, 0.16)
+    let width = mix(0.019, 0.0024, hard) * mix(1.35, 0.8, haste)
+    // Stiff ground takes little of the weight and answers the edges.
+    let weight = mix(1.0, 0.42, hard)
+    v.level = mix(0.33, 0.22, hard)
+    bed(mut v, mut r, surface, 1.0)
+    touch(mut v, 0.0, width * vary(mut r, 0.2), weight, 0.35)
+    // The edge of the heel ticks before the sole bears down.
+    touch(mut v, 0.0004, 0.00021 / max(hard, 0.3), 0.95 * hard * hard * vary(mut r, 0.4), 0.6)
+    touch(mut v, 0.014 * vary(mut r, 0.4), width * 1.4, 0.36 * weight, 0.5)
+    touch(mut v, toe, width * 1.6, 0.46 * weight * vary(mut r, 0.3), 0.55)
+    cover(mut v, mut r, surface, toe, mix(1.35, 0.85, haste))
+}
+
+fn landing(mut v: Voice, mut r: u32, surface: i32) {
+    let hard = hardness(surface)
+    let width = mix(0.026, 0.0034, hard)
+    v.level = 0.56
+    bed(mut v, mut r, surface, 1.0)
+    touch(mut v, 0.0, width, 1.0, 0.4)
+    touch(mut v, 0.0006, 0.0005 / max(hard, 0.3), 1.1 * hard * hard, 0.6)
+    touch(mut v, 0.021 * vary(mut r, 0.5), width, 0.83, 0.4)
+    touch(mut v, 0.074, width * 2.1, 0.5, 0.6)
+    cover(mut v, mut r, surface, 0.062, 1.9)
+}
+
+// Two hard keratin toes strike a few milliseconds apart, and soft ground
+// gives way beneath them.
+fn hoof(mut v: Voice, mut r: u32, surface: i32, size: f32) {
+    let hard = hardness(surface)
+    let mass = sqrt(clamp(size, 0.3, 4.0))
+    v.level = 0.3 * mass
+    bed(mut v, mut r, surface, 1.0)
+    let width = mix(0.011, 0.0006, hard) * mass
+    touch(mut v, 0.0, width, 1.0, 0.25)
+    touch(mut v, 0.006 * vary(mut r, 0.6), width * 0.9, 0.62, 0.3)
+    touch(mut v, 0.055 * mass, width * 1.7, 0.3, 0.5)
+    if hard > 0.3 {
+        body(mut v, [vec3(910.0, 0.0072, 0.7), vec3(1630.0, 0.0052, 0.75), vec3(2620.0, 0.0034, 0.6)], 1.0 / mass, hard)
+    }
+    cover(mut v, mut r, surface, 0.05 * mass, 0.7 * mass)
+}
+
+// Pads spread the load and damp it. Only claws tick on hard ground.
+fn paw(mut v: Voice, mut r: u32, surface: i32, size: f32) {
+    let mass = sqrt(clamp(size, 0.1, 6.0))
+    v.level = 0.15 * mass
+    bed(mut v, mut r, surface, 1.0)
+    let width = mix(0.021, 0.0085, hardness(surface)) * (0.6 + 0.4 * mass)
+    touch(mut v, 0.0, width, 1.0, 0.3)
+    touch(mut v, 0.041 * mass, width * 1.3, 0.37, 0.5)
+    cover(mut v, mut r, surface, 0.045 * mass, 0.75 * mass)
+}
+
+// Knees, shoulder, then the head: one long, heavily damped fall.
+fn collapse(mut v: Voice, mut r: u32, surface: i32, size: f32) {
+    let mass = clamp(size, 0.1, 6.0)
+    let deep = 1.0 / pow(mass, 0.33)
+    v.level = 0.36 * sqrt(mass)
+    body(mut v, [vec3(47.0, 0.047, 1.7), vec3(78.0, 0.036, 1.5), vec3(121.0, 0.022, 1.1), vec3(205.0, 0.012, 0.7)], deep, 1.0)
+    let pace = pow(mass, 0.25)
+    touch(mut v, 0.0, 0.021 * pace, 0.44, 0.5)
+    touch(mut v, 0.17 * pace * vary(mut r, 0.2), 0.034 * pace, 1.0, 0.5)
+    touch(mut v, 0.31 * pace * vary(mut r, 0.2), 0.026 * pace, 0.63, 0.5)
+    touch(mut v, 0.52 * pace * vary(mut r, 0.2), 0.018, 0.29, 0.5)
+    hiss(mut v, 0.16 * pace, 0.02, 0.06 * pace, 0.6, 210.0, 0.6, 0.6)
+    cover(mut v, mut r, surface, 0.33 * pace, 2.6 * pace)
+}
+
+// Handfuls of leaves drag across a passing body and twigs flick back.
+fn rustle(mut v: Voice, size: f32) {
+    let mass = clamp(size, 0.2, 4.0)
+    let long = 0.11 + 0.05 * mass
+    v.level = 0.36 * sqrt(mass)
+    crackle(mut v, 0.0, long, long * 0.9, 0.7, 190.0, LEAVES)
+    crackle(mut v, long * 1.7, long * 0.8, long, 0.55, 150.0, LEAVES)
+    hiss(mut v, 0.02, long * 1.3, long, 0.17, 4300.0, 0.6, 0.9)
+    crackle(mut v, 0.05, long, long * 1.4, 0.34, 11.0, FIBRES)
+}
+
+fn branch(mut v: Voice, mut r: u32, size: f32) {
+    let thick = clamp(size, 0.2, 5.0)
+    let pitch = 1.0 / sqrt(thick)
+    v.level = 0.62 * sqrt(thick)
+    crackle(mut v, 0.0, 0.05, 0.02, 0.2, 70.0, FIBRES)
+    body(mut v, [vec3(415.0, 0.016, 0.42), vec3(870.0, 0.012, 0.6), vec3(1510.0, 0.0085, 0.55), vec3(2480.0, 0.0055, 0.45), vec3(4020.0, 0.0034, 0.32)], pitch, 1.0)
+    let snap = 0.062 * vary(mut r, 0.3)
+    touch(mut v, snap, 0.00042 * thick, 1.0, 0.7)
+    touch(mut v, snap + 0.007 * vary(mut r, 0.5), 0.0006 * thick, 0.55, 0.7)
+    crackle(mut v, snap, 0.001, 0.021, 0.9, 900.0, FIBRES)
+    crackle(mut v, snap + 0.06, 0.06, 0.13, 0.26, 60.0, LEAVES)
+}
+
+// A sound log rings low and short. A lighter stroke lifts a chip only.
+fn chop(mut v: Voice, mut r: u32, finish: f32) {
+    v.level = 0.6 * mix(0.72, 1.0, finish)
+    body(mut v, [vec3(98.0, 0.034, 0.52), vec3(187.0, 0.029, 0.56), vec3(338.0, 0.019, 0.47), vec3(572.0, 0.013, 0.36), vec3(1010.0, 0.0084, 0.3), vec3(1760.0, 0.0052, 0.22)], vary(mut r, 0.06), 1.0)
+    // The poll of the steel head answers faintly.
+    body(mut v, [vec3(2890.0, 0.031, 0.024), vec3(4310.0, 0.022, 0.017)], 1.0, 1.0)
+    touch(mut v, 0.0, 0.0013, 1.0, 0.7)
+    touch(mut v, 0.0031, 0.0034, 0.7, 0.6)
+    crackle(mut v, 0.0, 0.0006, 0.009, 1.5, 1500.0, FIBRES)
+    crackle(mut v, 0.012, 0.012, 0.045, 0.46, 170.0, FIBRES)
+    if finish > 0.0 {
+        crackle(mut v, 0.09, 0.07, 0.12, 0.4, 34.0, FIBRES)
+    }
+}
+
+fn board(mut v: Voice, mut r: u32, finish: f32) {
+    v.level = 0.4 * mix(0.7, 1.0, finish)
+    body(mut v, [vec3(142.0, 0.047, 0.5), vec3(236.0, 0.041, 0.55), vec3(371.0, 0.029, 0.42), vec3(616.0, 0.019, 0.33), vec3(1112.0, 0.011, 0.26), vec3(1980.0, 0.0065, 0.18)], vary(mut r, 0.08), 1.0)
+    touch(mut v, 0.0, 0.0011, 1.0, 0.7)
+    touch(mut v, 0.019, 0.0017, 0.52 * finish, 0.7)
+    touch(mut v, 0.142 * vary(mut r, 0.2), 0.0024, 0.33 * finish, 0.4)
+    touch(mut v, 0.224 * vary(mut r, 0.2), 0.0024, 0.2 * finish, 0.4)
+    crackle(mut v, 0.0, 0.001, 0.016, 1.3, 1300.0, FIBRES)
+    crackle(mut v, 0.014, 0.018, 0.06, 0.5 * finish, 210.0, FIBRES)
+}
+
+// The pick head rings, the boulder thuds, and grit sprays off the face.
+fn stone(mut v: Voice, mut r: u32, finish: f32) {
+    v.level = 0.55 * mix(0.74, 1.0, finish)
+    let ring = vary(mut r, 0.02)
+    body(mut v, [vec3(1519.0, 0.052, 0.36), vec3(2235.0, 0.041, 0.4), vec3(3630.0, 0.03, 0.42), vec3(5480.0, 0.017, 0.34)], ring, 1.0)
+    body(mut v, [vec3(171.0, 0.017, 0.4), vec3(412.0, 0.011, 0.5), vec3(905.0, 0.007, 0.42), vec3(1830.0, 0.0042, 0.36)], vary(mut r, 0.09), 1.0)
+    touch(mut v, 0.0, 0.00031, 1.0, 0.5)
+    touch(mut v, 0.0047 * vary(mut r, 0.3), 0.0008, 0.34, 0.5)
+    touch(mut v, 0.031 * vary(mut r, 0.3), 0.0007, 0.13, 0.5)
+    crackle(mut v, 0.0, 0.0006, 0.013, 1.0, 2100.0, GRAINS)
+    crackle(mut v, 0.01, 0.02, 0.07, 0.42, 190.0, GRAINS)
+}
+
+fn soil(mut v: Voice, finish: f32) {
+    v.level = 0.46 * mix(0.64, 1.0, finish)
+    body(mut v, [vec3(61.0, 0.032, 0.8), vec3(109.0, 0.023, 0.58), vec3(196.0, 0.013, 0.3)], 1.0, 1.0)
+    // The blade itself barely sounds, smothered by earth.
+    body(mut v, [vec3(1290.0, 0.019, 0.03), vec3(2840.0, 0.012, 0.02)], 1.0, 1.0)
+    touch(mut v, 0.0, 0.0085, 1.0, 0.6)
+    touch(mut v, 0.024, 0.014, 0.4, 0.8)
+    hiss(mut v, 0.0, 0.016, 0.04, 0.33, 1750.0, 0.6, 0.8)
+    crackle(mut v, 0.002, 0.02, 0.06, 0.62, 700.0, EARTH)
+    crackle(mut v, 0.11, 0.05, 0.1, 0.4 * finish, 130.0, EARTH)
+}
+
+fn brick(mut v: Voice, mut r: u32, finish: f32) {
+    v.level = 0.58 * mix(0.7, 1.0, finish)
+    body(mut v, [vec3(446.0, 0.014, 0.44), vec3(774.0, 0.018, 0.4), vec3(1295.0, 0.015, 0.36), vec3(2110.0, 0.0095, 0.28), vec3(3420.0, 0.0056, 0.2)], vary(mut r, 0.08), 1.0)
+    body(mut v, [vec3(1519.0, 0.043, 0.05), vec3(2235.0, 0.034, 0.045)], 1.0, 1.0)
+    touch(mut v, 0.0, 0.00045, 1.0, 0.6)
+    touch(mut v, 0.017 * vary(mut r, 0.3), 0.0009, 0.48, 0.6)
+    crackle(mut v, 0.0, 0.0008, 0.017, 0.9, 1300.0, EARTH)
+    crackle(mut v, 0.012, 0.02, 0.08, 0.6 * finish, 120.0, CERAMIC)
+}
+
+fn lantern(mut v: Voice, mut r: u32, finish: f32) {
+    v.level = 0.62 * mix(0.7, 1.0, finish)
+    body(mut v, [vec3(724.0, 0.11, 0.24), vec3(1187.0, 0.093, 0.2), vec3(1861.0, 0.081, 0.17), vec3(2743.0, 0.057, 0.13), vec3(4105.0, 0.035, 0.09)], vary(mut r, 0.04), 1.0)
+    touch(mut v, 0.0, 0.00036, 1.0, 0.4)
+    touch(mut v, 0.131 * vary(mut r, 0.15), 0.0011, 0.36, 0.4)
+    touch(mut v, 0.236 * vary(mut r, 0.15), 0.0012, 0.19, 0.4)
+    crackle(mut v, 0.001, 0.001, 0.012, 2.2 * finish, 2600.0, GLASS)
+    crackle(mut v, 0.02, 0.03, 0.12, 1.0 * finish, 105.0, GLASS)
+}
+
+// Air tears around a moving edge. Its pitch and strength rise with speed.
+fn swing(mut v: Voice, weight: f32) {
+    v.level = 0.2 * weight
+    hiss(mut v, 0.0, 0.105, 0.032, 0.62, 560.0, 1.1, 1.9)
+    hiss(mut v, 0.03, 0.09, 0.024, 0.2, 2100.0, 0.8, 1.7)
+    hiss(mut v, 0.0, 0.1, 0.04, 0.44, 150.0, 1.4, 1.2)
+}
+
+// The hinge of a cut trunk creaks slowly, then faster, while fibres part.
+// `fall` is how long the crown takes to come down.
+fn hinge(mut v: Voice, fall: f32) {
+    v.level = 0.78
+    body(mut v, [vec3(83.0, 0.05, 0.22), vec3(148.0, 0.041, 0.34), vec3(263.0, 0.031, 0.44), vec3(447.0, 0.021, 0.42), vec3(781.0, 0.014, 0.34), vec3(1340.0, 0.0085, 0.22)], 0.92, 1.0)
+    drag(mut v, 0.0, 0.84 * fall, 9.0, 58.0, 0.62, 0.44)
+    crackle(mut v, 0.0, 0.3 * fall, 0.16 * fall, 1.2, 15.0, FIBRES)
+    crackle(mut v, 0.1 * fall, 0.42 * fall, 0.1 * fall, 0.6, 130.0, FIBRES)
+    // The crown gathers wind as it comes over.
+    hiss(mut v, 0.24 * fall, 0.7 * fall, 0.05, 0.5, 780.0, 0.5, 2.2)
+}
+
+fn trunk(mut v: Voice, mut r: u32, size: f32) {
+    let mass = clamp(size, 0.3, 3.0)
+    let deep = 1.0 / sqrt(mass)
+    v.level = 2.6 * sqrt(mass)
+    body(mut v, [vec3(36.0, 0.17, 0.8), vec3(54.0, 0.13, 0.85), vec3(83.0, 0.09, 0.62), vec3(131.0, 0.062, 0.42), vec3(214.0, 0.038, 0.27), vec3(368.0, 0.021, 0.16)], deep, 1.0)
+    touch(mut v, 0.0, 0.016, 1.0, 0.7)
+    touch(mut v, 0.034, 0.011, 0.45, 0.8)
+    touch(mut v, 0.24 * vary(mut r, 0.2), 0.02, 0.42, 0.7)
+    touch(mut v, 0.47 * vary(mut r, 0.2), 0.024, 0.19, 0.7)
+    hiss(mut v, 0.0, 0.012, 0.11, 0.34, 320.0, 0.5, 0.8)
+    crackle(mut v, 0.0, 0.012, 0.14, 0.4, 210.0, EARTH)
+}
+
+fn limbs(mut v: Voice, mut r: u32) {
+    v.level = 1.5
+    body(mut v, [vec3(385.0, 0.018, 0.4), vec3(720.0, 0.013, 0.5), vec3(1290.0, 0.009, 0.45), vec3(2260.0, 0.0056, 0.34)], 1.0, 1.0)
+    for i in 0usize..4usize {
+        let at = i.to_f32() * 0.085 * vary(mut r, 0.6)
+        touch(mut v, at, 0.0008, 0.62 * vary(mut r, 0.5), 0.7)
+    }
+    crackle(mut v, 0.0, 0.004, 0.17, 1.0, 190.0, FIBRES)
+    crackle(mut v, 0.05, 0.09, 0.3, 0.55, 34.0, FIBRES)
+}
+
+fn needles(mut v: Voice, span: f32) {
+    v.level = 0.75
+    hiss(mut v, 0.0, 0.035, 0.16 * span, 0.5, 2700.0, 0.5, 0.8)
+    crackle(mut v, 0.0, 0.03, 0.2 * span, 0.62, 900.0, LEAVES)
+    crackle(mut v, 0.2, 0.2, 0.34 * span, 0.26, 70.0, STEMS)
+}
+
+fn debris(mut v: Voice, grit: Grit, density: f32, level: f32, fall: f32) {
+    v.level = level
+    crackle(mut v, 0.0, 0.01, fall, 0.8, density, grit)
+    crackle(mut v, 0.06, 0.05, fall * 1.7, 0.45, density * 0.4, grit)
+}
+
+fn bury(mut v: Voice, mut r: u32) {
+    v.level = 0.5
+    body(mut v, [vec3(74.0, 0.021, 0.6), vec3(137.0, 0.014, 0.35)], vary(mut r, 0.2), 1.0)
+    for i in 0usize..4usize {
+        touch(mut v, i.to_f32() * 0.11 * vary(mut r, 0.5), 0.011, 0.6 * chance(mut r), 0.7)
+    }
+    crackle(mut v, 0.0, 0.02, 0.17, 0.5, 260.0, EARTH)
+}
+
+// A swimmer pushes a hollow into the water. It closes over a cushion of
+// air, and the bubbles ring down as they rise.
+fn splash(mut v: Voice, size: f32, stroke: bool) {
+    let mass = clamp(size, 0.2, 5.0)
+    if stroke {
+        v.level = 0.28 * sqrt(mass)
+        body(mut v, [vec3(96.0, 0.05, 0.3)], 1.0, 1.0)
+        touch(mut v, 0.02, 0.05, 0.7, 0.3)
+        hiss(mut v, 0.0, 0.12, 0.13, 0.36, 620.0, 0.55, 1.2)
+        hiss(mut v, 0.1, 0.1, 0.16, 0.14, 2900.0, 0.6, 0.9)
+        crackle(mut v, 0.24, 0.12, 0.17, 0.2, 60.0, GRAINS)
+        bubble(mut v, 0.05, 0.2, 170.0, 0.0009, 0.0085, 0.16)
+        return
+    }
+    v.level = 0.78 * sqrt(mass)
+    body(mut v, [vec3(58.0, 0.06, 0.75), vec3(97.0, 0.046, 0.55)], 1.0 / pow(mass, 0.3), 1.0)
+    touch(mut v, 0.0, 0.011, 0.75, 0.8)
+    touch(mut v, 0.13, 0.05, 1.0, 0.4)
+    hiss(mut v, 0.0, 0.007, 0.1, 0.72, 1050.0, 0.5, 1.0)
+    hiss(mut v, 0.05, 0.08, 0.24, 0.3, 3700.0, 0.5, 0.8)
+    crackle(mut v, 0.3, 0.22, 0.3, 0.3, 130.0, GRAINS)
+    bubble(mut v, 0.09, 0.3, 330.0, 0.0008, 0.0095, 0.3)
+}
+
+// The thing itself decides how it sounds when set down. Numbers follow the
+// belt: log, board, granite, earth, brick, lantern and hearth.
+fn place(mut v: Voice, mut r: u32, material: i32) {
+    v.level = 0.42
+    match material {
+        2 => {
+            body(mut v, [vec3(91.0, 0.036, 0.4), vec3(172.0, 0.03, 0.5), vec3(305.0, 0.019, 0.55), vec3(548.0, 0.012, 0.5), vec3(1130.0, 0.007, 0.45)], 1.0, 1.0)
+            touch(mut v, 0.0, 0.0018, 1.0, 0.5)
+        },
+        4 => {
+            body(mut v, [vec3(134.0, 0.016, 0.7), vec3(386.0, 0.011, 0.52), vec3(870.0, 0.0066, 0.38), vec3(1910.0, 0.0038, 0.26)], 1.0, 1.0)
+            touch(mut v, 0.0, 0.0009, 1.0, 0.6)
+            crackle(mut v, 0.002, 0.012, 0.05, 0.5, 360.0, GRAINS)
+        },
+        5 => {
+            body(mut v, [vec3(64.0, 0.03, 0.9), vec3(112.0, 0.021, 0.6)], 1.0, 1.0)
+            touch(mut v, 0.0, 0.013, 1.0, 0.6)
+            crackle(mut v, 0.0, 0.02, 0.07, 0.6, 520.0, EARTH)
+        },
+        6 => {
+            body(mut v, [vec3(448.0, 0.013, 0.5), vec3(790.0, 0.014, 0.4), vec3(1335.0, 0.01, 0.32), vec3(2240.0, 0.006, 0.2)], 1.0, 1.0)
+            touch(mut v, 0.0, 0.0007, 1.0, 0.5)
+            crackle(mut v, 0.004, 0.02, 0.04, 0.3, 280.0, GRAINS)
+        },
+        7 => {
+            body(mut v, [vec3(724.0, 0.08, 0.3), vec3(1187.0, 0.07, 0.28), vec3(1861.0, 0.05, 0.22), vec3(3260.0, 0.03, 0.16)], 1.0, 1.0)
+            touch(mut v, 0.0, 0.0005, 1.0, 0.3)
+        },
+        _ => {
+            body(mut v, [vec3(151.0, 0.041, 0.4), vec3(243.0, 0.035, 0.5), vec3(402.0, 0.022, 0.5), vec3(690.0, 0.013, 0.5), vec3(1460.0, 0.0065, 0.45)], 1.0, 1.0)
+            touch(mut v, 0.0, 0.0012, 1.0, 0.5)
+        },
+    }
+    touch(mut v, 0.052 * vary(mut r, 0.4), 0.0016, 0.31, 0.5)
+}
+
+// Three knocks of a mallet and the rasp of a joint pushed home.
+fn craft(mut v: Voice, mut r: u32) {
+    v.level = 0.42
+    body(mut v, [vec3(187.0, 0.031, 0.5), vec3(312.0, 0.026, 0.5), vec3(538.0, 0.018, 0.36), vec3(942.0, 0.011, 0.22), vec3(2310.0, 0.026, 0.035), vec3(3520.0, 0.018, 0.022)], 1.0, 1.0)
+    touch(mut v, 0.0, 0.0009, 0.62, 0.4)
+    touch(mut v, 0.158 * vary(mut r, 0.07), 0.0007, 1.0, 0.4)
+    touch(mut v, 0.302 * vary(mut r, 0.05), 0.0007, 0.86, 0.4)
+    crackle(mut v, 0.0, 0.05, 0.1, 0.24, 90.0, FIBRES)
+    hiss(mut v, 0.36, 0.05, 0.03, 0.18, 1900.0, 1.2, 0.7)
+}
+
+fn select(mut v: Voice) {
+    v.level = 0.085
+    body(mut v, [vec3(596.0, 0.0085, 0.7), vec3(1240.0, 0.0061, 0.55), vec3(2630.0, 0.0028, 0.2)], 1.0, 1.0)
+    touch(mut v, 0.0, 0.0011, 1.0, 0.1)
+}
+
+// Breath is knocked out through a half-closed throat. The glottis chatters
+// between 150 and 100 Hz and the open mouth shapes it.
+fn hurt(mut v: Voice, mut r: u32) {
+    v.level = 0.3
+    let tract = vary(mut r, 0.05)
+    body(mut v, [vec3(565.0, 0.0044, 0.6), vec3(1130.0, 0.0037, 0.36), vec3(2380.0, 0.0025, 0.12), vec3(3350.0, 0.002, 0.06), vec3(74.0, 0.03, 0.2), vec3(141.0, 0.013, 0.13)], tract, 1.0)
+    touch(mut v, 0.0, 0.009, 0.8, 0.6)
+    drag(mut v, 0.028, 0.21, 156.0 * vary(mut r, 0.1), 98.0, 0.78, 0.045)
+    hiss(mut v, 0.0, 0.004, 0.02, 0.32, 380.0, 0.6, 0.8)
+    hiss(mut v, 0.03, 0.03, 0.07, 0.12, 1250.0, 1.1, 0.5)
+    hiss(mut v, 0.2, 0.06, 0.07, 0.07, 2100.0, 0.8, 0.5)
+}
+
+fn eat(mut v: Voice, mut r: u32) {
+    v.level = 0.085
+    body(mut v, [vec3(168.0, 0.012, 0.5), vec3(410.0, 0.009, 0.3)], 1.0, 1.0)
+    for i in 0usize..4usize {
+        let at = i.to_f32() * 0.29 * vary(mut r, 0.08)
+        let bite = 1.0 - 0.19 * i.to_f32()
+        crackle(mut v, at, 0.035, 0.034, 0.95 * bite, mix(420.0, 160.0, i.to_f32() / 3.0), if i == 0usize {
+            CRYSTALS
+        } else {
+            FLESH
+        })
+        touch(mut v, at + 0.05, 0.012, 0.4 * bite, 0.6)
+    }
+}
+
+fn draw(mut v: Voice) {
+    v.level = 0.21
+    hiss(mut v, 0.0, 0.07, 0.035, 0.42, 740.0, 0.9, 1.3)
+    crackle(mut v, 0.01, 0.05, 0.04, 0.42, 420.0, FIBRES)
+    body(mut v, [vec3(243.0, 0.022, 0.4), vec3(588.0, 0.014, 0.26), vec3(2290.0, 0.05, 0.045), vec3(3710.0, 0.036, 0.03)], 1.0, 1.0)
+    touch(mut v, 0.094, 0.003, 1.0, 0.4)
+}
+
+// Teeth meet a steel head on a wooden haft.
+fn parry(mut v: Voice, mut r: u32) {
+    v.level = 0.6
+    body(mut v, [vec3(1049.0, 0.17, 0.33), vec3(1764.0, 0.13, 0.36), vec3(2536.0, 0.11, 0.34), vec3(3870.0, 0.071, 0.3), vec3(5520.0, 0.04, 0.22), vec3(158.0, 0.03, 0.36), vec3(366.0, 0.022, 0.32)], vary(mut r, 0.03), 1.0)
+    touch(mut v, 0.0, 0.00032, 1.0, 0.4)
+    touch(mut v, 0.0083, 0.0011, 0.4, 0.4)
+    touch(mut v, 0.052, 0.0016, 0.24, 0.5)
+    crackle(mut v, 0.0, 0.001, 0.011, 0.6, 900.0, CERAMIC)
+    hiss(mut v, 0.0, 0.002, 0.03, 0.24, 420.0, 0.6, 0.6)
+}
+
+fn wound(mut v: Voice, mut r: u32) {
+    v.level = 0.5
+    body(mut v, [vec3(87.0, 0.027, 0.8), vec3(154.0, 0.017, 0.5), vec3(288.0, 0.009, 0.25)], vary(mut r, 0.1), 1.0)
+    touch(mut v, 0.0, 0.0062, 1.0, 0.7)
+    touch(mut v, 0.017, 0.011, 0.4, 0.8)
+    hiss(mut v, 0.0, 0.003, 0.018, 0.46, 1150.0, 0.7, 0.8)
+    crackle(mut v, 0.004, 0.012, 0.045, 0.5, 260.0, FLESH)
+}
+
+// Hide parts from muscle in short pulls, wet and close.
+fn butcher(mut v: Voice) {
+    v.level = 0.12
+    body(mut v, [vec3(940.0, 0.0032, 0.3), vec3(1720.0, 0.0024, 0.24), vec3(2890.0, 0.0017, 0.15)], 1.0, 1.0)
+    drag(mut v, 0.06, 0.34, 64.0, 172.0, 0.44, 0.5)
+    crackle(mut v, 0.0, 0.05, 0.07, 0.75, 380.0, FLESH)
+    crackle(mut v, 0.2, 0.09, 0.1, 0.6, 520.0, FLESH)
+    hiss(mut v, 0.05, 0.18, 0.09, 0.2, 2600.0, 0.8, 0.9)
+    bubble(mut v, 0.12, 0.15, 34.0, 0.004, 0.011, 0.2)
+}
+
+// A lightning channel is kilometres long, so its shock waves arrive over
+// many seconds. The engine places the parts along it, near end first.
+fn thunder(mut v: Voice, mut r: u32, part: usize) {
+    if part == 0usize {
+        v.level = 3.0
+        body(mut v, [vec3(31.0, 0.12, 0.7), vec3(47.0, 0.1, 0.6), vec3(76.0, 0.06, 0.4), vec3(128.0, 0.034, 0.2)], 1.0, 1.0)
+        touch(mut v, 0.012, 0.006, 1.0, 0.8)
+        touch(mut v, 0.09 * vary(mut r, 0.5), 0.008, 0.62, 0.8)
+        touch(mut v, 0.21 * vary(mut r, 0.4), 0.012, 0.7, 0.8)
+        crackle(mut v, 0.0, 0.012, 0.11, 0.9, 1300.0, Grit {
+            tone: 1900.0,
+            spread: 1.6,
+            ring: 0.7,
+            grain: 0.0014,
+        })
+        rumble(mut v, 0.0, 0.03, 0.8, 0.9, 26.0, 150.0)
+        rumble(mut v, 0.1, 0.4, 2.1, 0.8, 11.0, 58.0)
+        return
+    }
+    v.level = 1.9 * vary(mut r, 0.25)
+    let slow = part.to_f32()
+    rumble(mut v, 0.0, 0.35 * slow, 1.3 + 0.5 * slow, 1.0, 9.0, 52.0)
+    rumble(mut v, 0.3 * chance(mut r), 0.2 * slow, 0.7 + 0.3 * slow, 0.75, 15.0, 118.0)
+    rumble(mut v, 0.9 * chance(mut r), 0.6, 1.9, 0.6, 6.0, 37.0)
+}
+
+fn rumble(mut v: Voice, at: f32, rise: f32, fall: f32, level: f32, density: f32, hz: f32) {
+    crackle(mut v, at, rise, fall, level, density, Grit {
+        tone: hz,
+        spread: 0.7,
+        ring: 0.8,
+        grain: 2.6 / hz,
+    })
+}
+
+/// How many voices one cue needs.
+pub fn parts(id: i32) -> usize {
+    match id {
+        THUNDER => 4usize,
+        CRASH => 4usize,
+        CHOP | STONE | BRICK | LANTERN | BOARD | SOIL => 2usize,
+        _ => 1usize,
+    }
+}
+
+/// Seconds a part follows the first, and its offset in metres.
+pub fn scatter(c: Cue, part: usize, mut seed: u32) -> vec4 {
+    if part == 0usize {
+        return vec4(0.0)
+    }
+    let near = vec3(noise(mut seed), 0.2 * noise(mut seed), noise(mut seed))
+    match c.id {
+        THUNDER => vec4(near * vec3(900.0, 300.0, 900.0) * part.to_f32(), 0.0),
+        CRASH => vec4(near * 3.6, 0.03 + 0.05 * part.to_f32()),
+        _ => vec4(near * 0.5, 0.035),
+    }
+}
+
+pub fn begin(c: Cue, part: usize, key: u32, dt: f32) -> Voice {
+    let mut v = silent(scramble(key), dt)
+    let mut r = scramble(key ^ 0x5bd1e995u32)
+    let whole = c.detail.trunc_i32()
+    if part > 0usize {
+        fallout(mut v, mut r, c, part)
+        return v
+    }
+    match c.id {
+        STEP => {
+            step(mut v, mut r, whole, c.gain)
+        },
+        LAND => {
+            landing(mut v, mut r, whole)
+        },
+        HOOF => {
+            hoof(mut v, mut r, whole, c.size)
+        },
+        PAW => {
+            paw(mut v, mut r, whole, c.size)
+        },
+        COLLAPSE => {
+            collapse(mut v, mut r, whole, c.size)
+        },
+        RUSTLE => {
+            rustle(mut v, c.size)
+        },
+        BRANCH => {
+            branch(mut v, mut r, c.size)
+        },
+        BUTCHER => {
+            butcher(mut v)
+        },
+        CHOP => {
+            chop(mut v, mut r, c.detail)
+        },
+        BOARD => {
+            board(mut v, mut r, c.detail)
+        },
+        STONE => {
+            stone(mut v, mut r, c.detail)
+        },
+        SOIL => {
+            soil(mut v, c.detail)
+        },
+        BRICK => {
+            brick(mut v, mut r, c.detail)
+        },
+        LANTERN => {
+            lantern(mut v, mut r, c.detail)
+        },
+        SWING => {
+            swing(mut v, c.size)
+        },
+        HINGE => {
+            hinge(mut v, clamp(c.detail, 0.8, 5.0))
+        },
+        CRASH => {
+            trunk(mut v, mut r, c.size)
+        },
+        SPLINTER => {
+            debris(mut v, FIBRES, 46.0, 0.7, 0.11)
+        },
+        GRAVEL => {
+            debris(mut v, PEBBLES, 62.0, 0.8, 0.14)
+        },
+        CLAY => {
+            debris(mut v, CERAMIC, 44.0, 0.7, 0.11)
+        },
+        CLOD => {
+            bury(mut v, mut r)
+        },
+        SHARD => {
+            debris(mut v, GLASS, 48.0, 0.5, 0.16)
+        },
+        NEEDLES => {
+            needles(mut v, 1.0)
+        },
+        SPLASH => {
+            splash(mut v, c.size, c.detail > 0.5)
+        },
+        PLACE => {
+            place(mut v, mut r, whole)
+        },
+        CRAFT => {
+            craft(mut v, mut r)
+        },
+        SELECT => {
+            select(mut v)
+        },
+        HURT => {
+            hurt(mut v, mut r)
+        },
+        EAT => {
+            eat(mut v, mut r)
+        },
+        DRAW => {
+            draw(mut v)
+        },
+        PARRY => {
+            parry(mut v, mut r)
+        },
+        WOUND => {
+            wound(mut v, mut r)
+        },
+        THUNDER => {
+            thunder(mut v, mut r, 0usize)
+        },
+        _ => {},
+    }
+    v
+}
+
+// What flies off, tumbles and settles after the blow itself.
+fn fallout(mut v: Voice, mut r: u32, c: Cue, part: usize) {
+    let finish = 0.25 + 0.75 * c.detail
+    match c.id {
+        THUNDER => {
+            thunder(mut v, mut r, part)
+        },
+        CRASH => if part == 1usize {
+            limbs(mut v, mut r)
+        } else if part == 2usize {
+            needles(mut v, 1.7)
+        } else {
+            bury(mut v, mut r)
+            v.level *= 1.6
+        },
+        STONE => {
+            debris(mut v, PEBBLES, 74.0, 0.4 * finish, 0.13)
+        },
+        BRICK => {
+            debris(mut v, CERAMIC, 52.0, 0.36 * finish, 0.12)
+        },
+        LANTERN => {
+            debris(mut v, GLASS, 60.0, 0.42 * finish, 0.17)
+        },
+        SOIL => {
+            debris(mut v, EARTH, 120.0, 0.26 * finish, 0.13)
+        },
+        _ => {
+            debris(mut v, FIBRES, 40.0, 0.32 * finish, 0.12)
+        },
+    }
+}
+
+/// The player's own chest and temples, heard from inside.
+pub struct Pulse {
+    seed: u32,
+    effort: f32,
+    fear: f32,
+    breath: f32,
+    beat: f32,
+    chest: [Mode; 3],
+    throat: [Layer; 2],
+    knock: f32,
+    second: bool,
+    out: bool,
+    air: Voice,
+}
+
+fn panting(mut p: Pulse, submerged: f32, mut data: [f32], dt: f32) {
+    let span = data.len().to_f32() * dt
+    let effort = max(p.effort, 0.5 * p.fear)
+    p.breath += span * if submerged > 0.5 {
+        0.31
+    } else {
+        mix(0.24, 0.92, effort)
+    }
+    let turned = p.breath >= 1.0
+    if turned {
+        p.breath -= 1.0
+        p.breath += 0.06 * noise(mut p.seed)
+        p.breath = max(p.breath, 0.0)
+    }
+    let inward = p.breath < 0.44
+    if inward == p.out {
+        p.out = !inward
+        if p.out && submerged > 0.5 {
+            // Held breath leaves in a chain of bubbles past the ears.
+            p.air = silent(scramble(p.seed), dt)
+            p.air.level = 0.3
+            bubble(mut p.air, 0.0, 0.42, 58.0, 0.0034, 0.014, 0.4)
+            hiss(mut p.air, 0.0, 0.1, 0.24, 0.05, 420.0, 0.8, 0.6)
+        }
+    }
+    if p.air.age < p.air.seconds {
+        let _ = sound(mut p.air, mut data)
+    }
+    let u = if inward {
+        p.breath / 0.44
+    } else {
+        (p.breath - 0.47) / 0.47
+    }
+    let shape = if u > 0.0 && u < 1.0 {
+        let lead = min(1.0, u * 3.4)
+        lead * (1.0 - u) * (1.0 + u) * (1.0 - submerged)
+    } else {
+        0.0
+    }
+    let strength = 0.0014 + 0.05 * effort * sqrt(effort)
+    // Air drawn in hisses at the lips. Air let go is shaped by the chest.
+    let low = if inward {
+        mix(1450.0, 1980.0, u)
+    } else {
+        mix(1080.0, 720.0, u)
+    }
+    let ratio = if inward {
+        2.3
+    } else {
+        2.9
+    }
+    for i in 0usize..2usize {
+        let up = i.to_f32()
+        p.throat[i].grit.ring = 2.1
+        tune(mut p.throat[i], low * mix(1.0, ratio, up), dt)
+        p.throat[i].fade = 1.0
+        p.throat[i].swell += (shape - p.throat[i].swell) * 0.22
+        p.throat[i].level = strength * mix(1.0, 0.42, up)
+        stir(mut p.throat[i], 1.0, dt, mut p.seed, mut data, 1.0)
+    }
+}
+
+/// Add breath and heartbeat to a mono block close to the head.
+pub fn live(mut p: Pulse, health: f32, exertion: f32, threat: f32, submerged: f32, mut data: [f32], dt: f32) {
+    let span = data.len().to_f32() * dt
+    if p.seed == 0u32 {
+        p.seed = 9176263u32
+        p.chest = [resonance(41.0, 0.05, 0.75, dt), resonance(66.0, 0.036, 0.62, dt), resonance(118.0, 0.019, 0.26, dt)]
+        p.throat = [blank(Grit { tone: 1100.0, spread: 0.0, ring: 2.1, grain: 0.001 }, 0.0); 2]
+    }
+    p.effort += (exertion - p.effort) * min(1.0, span * if exertion > p.effort {
+        1.6
+    } else {
+        0.35
+    })
+    p.fear += (threat - p.fear) * min(1.0, span * if threat > p.fear {
+        2.4
+    } else {
+        0.3
+    })
+    panting(mut p, submerged, mut data, dt)
+    let weak = ramp(0.46, 0.1, health)
+    let strength = 0.19 * max(weak, ramp(0.25, 1.0, p.fear))
+    let rate = (61.0 + 52.0 * p.effort + 48.0 * p.fear + 34.0 * weak) / 60.0
+    p.beat += span * rate
+    let gap = 0.29 / sqrt(rate) * rate
+    if p.beat >= 1.0 {
+        p.beat -= 1.0
+        p.second = false
+        p.knock = strength
+    } else if p.beat >= gap && !p.second {
+        p.second = true
+        p.knock = strength * 0.62
+    }
+    let mut push = [0.0; BLOCK]
+    let n = data.len()
+    let fade = exp(-580.0 * dt)
+    for i in 0usize..n {
+        push[i] = p.knock * 0.012
+        p.knock *= fade
+    }
+    for i in 0usize..3usize {
+        ring(mut p.chest[i], push[0usize..n], mut data, 1.0)
+    }
+}
+
+const EMBERS: Grit = Grit { tone: 2500.0, spread: 1.4, ring: 1.5, grain: 0.0011 }
+
+const RESIN: Grit = Grit { tone: 960.0, spread: 0.9, ring: 2.4, grain: 0.0043 }
+
+/// A wood fire, heard as two sides of one hearth.
+pub struct Hearth {
+    seed: u32,
+    draft: f32,
+    flicker: f32,
+    flare: f32,
+    sides: [Side; 2],
+}
+
+@copy
+struct Side {
+    roar: Layer,
+    rush: Layer,
+    fizz: Layer,
+    embers: Layer,
+    resin: Layer,
+}
+
+fn steady(grit: Grit, level: f32, density: f32, dt: f32) -> Layer {
+    let mut l = Layer {
+        density,
+        fade: 1.0,
+        swell: 1.0,
+        dwell: exp(-dt / grit.grain),
+        ..blank(grit, level),
+    }
+    tune(mut l, grit.tone, dt)
+    l
+}
+
+/// Advance the draught that both sides share.
+pub fn fan(mut h: Hearth, span: f32, dt: f32) {
+    if h.seed == 0u32 {
+        h.seed = 5540311u32
+        let side = Side {
+            roar: steady(Grit { tone: 155.0, spread: 0.0, ring: 0.6, grain: 0.001 }, 0.0, 0.0, dt),
+            rush: steady(Grit { tone: 640.0, spread: 0.0, ring: 0.5, grain: 0.001 }, 0.0, 0.0, dt),
+            fizz: steady(Grit { tone: 6100.0, spread: 0.0, ring: 0.5, grain: 0.001 }, 0.0, 0.0, dt),
+            embers: steady(EMBERS, 0.0, 9.0, dt),
+            resin: steady(RESIN, 0.0, 1.0, dt),
+        }
+        h.sides = [side; 2]
+    }
+    h.draft += (noise(mut h.seed) * 2.4 - h.draft) * min(1.0, span * 1.1)
+    h.flicker += (noise(mut h.seed) * 1.9 - h.flicker) * min(1.0, span * 31.0)
+    // A pocket of resin opens and sets off a run of sparks.
+    if chance(mut h.seed) < 0.42 * span {
+        h.flare = 0.5 + 0.5 * chance(mut h.seed)
+    }
+    h.flare *= exp(-span / 0.55)
+}
+
+pub fn burn(mut h: Hearth, side: usize, mut data: [f32], dt: f32) {
+    let breath = clamp(1.0 + 0.5 * h.draft + 0.34 * h.flicker, 0.35, 1.9)
+    let mut s = h.sides[side]
+    s.roar.level = 0.052 * breath
+    s.rush.level = 0.019 * breath * breath
+    s.fizz.level = 0.0052 * breath
+    s.embers.level = 0.2
+    s.embers.density = 6.5 * breath + 46.0 * h.flare
+    s.resin.level = 0.34
+    s.resin.density = 0.42 * breath + 2.6 * h.flare
+    stir(mut s.roar, 1.0, dt, mut h.seed, mut data, 1.0)
+    stir(mut s.rush, 1.0, dt, mut h.seed, mut data, 1.0)
+    stir(mut s.fizz, 1.0, dt, mut h.seed, mut data, 1.0)
+    stir(mut s.embers, 1.0, dt, mut h.seed, mut data, 1.0)
+    stir(mut s.resin, 1.0, dt, mut h.seed, mut data, 1.0)
+    h.sides[side] = s
+}

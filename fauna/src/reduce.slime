@@ -1,0 +1,483 @@
+//! Lighter versions of a finished hide for animals further away. An edge
+//! collapses onto one of its own ends, cheapest first, so every level reuses
+//! vertices of the full model and fur grown on one level fits the skin of
+//! another.
+
+use crate.{Model, STRIDE}
+
+const LEVELS: usize = 4
+
+// Share of the full triangle count that each level keeps.
+const SHARE: [f32; 4] = [1.0, 0.33, 0.1, 0.025]
+
+const NONE: u32 = 0xffffffffu32
+
+/// One run of the index chain. Bare triangles come before `furred`.
+@copy
+pub struct Level {
+    pub first: u32,
+    pub furred: u32,
+    pub count: u32,
+    /// Greatest distance, in metres, between this level and the full hide.
+    pub error: f32,
+}
+
+// Sum of squared distances to the planes a vertex stands for. Double
+// precision, because the interesting errors are a millionth of the terms.
+@copy
+struct Quadric {
+    xx: f64,
+    xy: f64,
+    xz: f64,
+    yy: f64,
+    yz: f64,
+    zz: f64,
+    x: f64,
+    y: f64,
+    z: f64,
+    w: f64,
+    mass: f64,
+}
+
+@copy
+struct Edge {
+    from: u32,
+    to: u32,
+    cost: f32,
+}
+
+/// Working memory.
+pub struct Reducer {
+    count: usize,
+    furred: usize,
+    tri: [u32; 540000],
+    shape: [Quadric; 90000],
+    // Squared length of the edges that meet at each vertex of the full hide.
+    // The sculptor cut the face finer than the flank, so judge it more finely.
+    grain: [f32; 90000],
+    start: [u32; 90001],
+    ring: [u32; 540000],
+    rim: [bool; 90000],
+    seam: [bool; 90000],
+    seen: [u32; 90000],
+    free: [bool; 90000],
+    edges: usize,
+    edge: [Edge; 540000],
+    order: [u32; 540000],
+    goal: [u32; 90000],
+}
+
+fn point(m: Model, i: u32) -> vec3 {
+    let at = i.to_usize() * STRIDE
+    vec3(m.vertex[at], m.vertex[at + 1usize], m.vertex[at + 2usize])
+}
+
+fn kind(m: Model, i: u32) -> f32 {
+    m.vertex[i.to_usize() * STRIDE + 21usize]
+}
+
+fn plane(n: vec3, p: vec3, mass: f32) -> Quadric {
+    let k = mass.to_f64()
+    let x = n.x.to_f64()
+    let y = n.y.to_f64()
+    let z = n.z.to_f64()
+    let d = -(x * p.x.to_f64() + y * p.y.to_f64() + z * p.z.to_f64())
+    Quadric {
+        xx: k * x * x,
+        xy: k * x * y,
+        xz: k * x * z,
+        yy: k * y * y,
+        yz: k * y * z,
+        zz: k * z * z,
+        x: k * x * d,
+        y: k * y * d,
+        z: k * z * d,
+        w: k * d * d,
+        mass: k,
+    }
+}
+
+fn sum(a: Quadric, b: Quadric) -> Quadric {
+    Quadric {
+        xx: a.xx + b.xx,
+        xy: a.xy + b.xy,
+        xz: a.xz + b.xz,
+        yy: a.yy + b.yy,
+        yz: a.yz + b.yz,
+        zz: a.zz + b.zz,
+        x: a.x + b.x,
+        y: a.y + b.y,
+        z: a.z + b.z,
+        w: a.w + b.w,
+        mass: a.mass + b.mass,
+    }
+}
+
+// Mean squared distance from a point to the planes.
+fn strain(q: Quadric, p: vec3) -> f32 {
+    let x = p.x.to_f64()
+    let y = p.y.to_f64()
+    let z = p.z.to_f64()
+    let square = x * x * q.xx + y * y * q.yy + z * z * q.zz + 2.0f64 * (x * y * q.xy + x * z * q.xz + y * z * q.yz)
+    let all = square + 2.0f64 * (x * q.x + y * q.y + z * q.z) + q.w
+    max(0.0, (all / max(q.mass, 0.000000000001f64)).to_f32())
+}
+
+// List the triangles around every vertex.
+fn index_rings(mut r: Reducer, vertices: usize) {
+    for i in 0usize..vertices + 1usize {
+        r.start[i] = 0u32
+    }
+    for k in 0usize..r.count {
+        r.start[r.tri[k].to_usize() + 1usize] += 1u32
+    }
+    for i in 0usize..vertices {
+        r.start[i + 1usize] += r.start[i]
+        r.seen[i] = r.start[i]
+    }
+    for k in 0usize..r.count {
+        let v = r.tri[k].to_usize()
+        r.ring[r.seen[v].to_usize()] = (k / 3usize).to_u32()
+        r.seen[v] += 1u32
+    }
+    for i in 0usize..vertices {
+        r.seen[i] = NONE
+    }
+}
+
+fn follow(k: usize) -> usize {
+    if k % 3usize == 2usize {
+        k - 2usize
+    } else {
+        k + 1usize
+    }
+}
+
+// The third corner of the triangle that runs from `a` to `b`.
+fn opposite(r: Reducer, a: u32, b: u32) -> u32 {
+    for i in r.start[a.to_usize()]..r.start[a.to_usize() + 1usize] {
+        let t = r.ring[i.to_usize()].to_usize() * 3usize
+        for k in t..t + 3usize {
+            let next = follow(k)
+            if r.tri[k] == a && r.tri[next] == b {
+                return r.tri[follow(next)]
+            }
+        }
+    }
+    NONE
+}
+
+fn measure(mut r: Reducer, m: Model) {
+    let none = plane(vec3(0.0), vec3(0.0), 0.0)
+    for i in 0usize..m.vertices {
+        r.shape[i] = none
+        r.grain[i] = 0.0
+    }
+    for t in 0usize..r.count / 3usize {
+        let at = t * 3usize
+        let a = point(m, r.tri[at])
+        let b = point(m, r.tri[at + 1usize])
+        let c = point(m, r.tri[at + 2usize])
+        let across = cross(b - a, c - a)
+        let area = across.len()
+        let q = plane(across / max(area, 0.000000000001), a, area)
+        let size = ((b - a).len_sq() + (c - b).len_sq() + (a - c).len_sq()) / 3.0
+        for k in at..at + 3usize {
+            let v = r.tri[k].to_usize()
+            r.shape[v] = sum(r.shape[v], q)
+            r.grain[v] += size * area
+            let u = r.tri[follow(k)]
+            if opposite(r, u, r.tri[k]) == NONE {
+                // Hold open edges with a plane that stands on them.
+                let p = point(m, u)
+                let along = p - point(m, r.tri[k])
+                let wall = plane(cross(along, across).normalize(), p, along.len_sq() * 4.0)
+                r.shape[v] = sum(r.shape[v], wall)
+                r.shape[u.to_usize()] = sum(r.shape[u.to_usize()], wall)
+                r.grain[v] += size * along.len_sq() * 4.0
+                r.grain[u.to_usize()] += size * along.len_sq() * 4.0
+            }
+        }
+    }
+    for i in 0usize..m.vertices {
+        r.grain[i] = max(0.00000001, r.grain[i] / max(0.000000000001, r.shape[i].mass.to_f32()))
+    }
+}
+
+fn classify(mut r: Reducer, m: Model) {
+    for i in 0usize..m.vertices {
+        r.rim[i] = false
+        r.seam[i] = false
+    }
+    for k in 0usize..r.count {
+        let a = r.tri[k]
+        let b = r.tri[follow(k)]
+        if kind(m, a) != kind(m, b) {
+            r.seam[a.to_usize()] = true
+            r.seam[b.to_usize()] = true
+        }
+        if opposite(r, b, a) == NONE {
+            r.rim[a.to_usize()] = true
+            r.rim[b.to_usize()] = true
+        }
+    }
+}
+
+// Markings and joints matter as much as shape: compare colour, fur length
+// and the bones that carry two vertices.
+fn contrast(m: Model, a: u32, b: u32) -> f32 {
+    let i = a.to_usize() * STRIDE
+    let j = b.to_usize() * STRIDE
+    let mut paint = 0.0
+    for k in 14usize..17usize {
+        let d = sqrt(m.vertex[i + k]) - sqrt(m.vertex[j + k])
+        paint += d * d
+    }
+    let length = (m.vertex[i + 17usize] - m.vertex[j + 17usize]) * 12.0
+    let mut shared = 0.0
+    for k in 0usize..4usize {
+        for l in 0usize..4usize {
+            if m.vertex[i + 6usize + k] == m.vertex[j + 6usize + l] {
+                shared += min(weight(m, i, k), weight(m, j, l))
+            }
+        }
+    }
+    paint * 2.0 + length * length + (1.0 - shared) * (1.0 - shared) * 0.2
+}
+
+fn weight(m: Model, at: usize, k: usize) -> f32 {
+    if k < 3usize {
+        m.vertex[at + 10usize + k]
+    } else {
+        max(0.0, 1.0 - m.vertex[at + 10usize] - m.vertex[at + 11usize] - m.vertex[at + 12usize])
+    }
+}
+
+const NEVER: f32 = 1000000000.0
+
+// `c` and `d` are the corners on either side of the edge.
+fn cost(r: Reducer, m: Model, a: u32, b: u32, c: u32, d: u32) -> f32 {
+    let i = a.to_usize()
+    let same = kind(m, a)
+    let open = d == NONE
+    let along = open || kind(m, c) != same || kind(m, d) != same
+    if same != kind(m, b) || r.rim[i] && !open || r.seam[i] && !along {
+        return NEVER
+    }
+    let p = point(m, b)
+    // The last term spends flat areas evenly instead of leaving slivers.
+    strain(r.shape[i], p) / r.grain[i] + contrast(m, a, b) * 0.05 + (p - point(m, a)).len_sq() / r.grain[i] * 0.0003
+}
+
+fn propose(mut r: Reducer, m: Model) {
+    r.edges = 0usize
+    for k in 0usize..r.count {
+        let a = r.tri[k]
+        let b = r.tri[follow(k)]
+        let d = opposite(r, b, a)
+        if a > b && d != NONE {
+            continue
+        }
+        let c = r.tri[follow(follow(k))]
+        let there = cost(r, m, a, b, c, d)
+        let back = cost(r, m, b, a, c, d)
+        if min(there, back) == NEVER {
+            continue
+        }
+        r.edge[r.edges] = if there <= back {
+            Edge { from: a, to: b, cost: there }
+        } else {
+            Edge { from: b, to: a, cost: back }
+        }
+        r.edges += 1usize
+    }
+}
+
+fn bucket(cost: f32) -> usize {
+    (cost.to_bits() >> 18u32).to_usize()
+}
+
+// Counting sort on the exponent and the first bits of the fraction.
+fn sort(mut r: Reducer) {
+    let mut slot = [0u32; 8193]
+    for i in 0usize..r.edges {
+        slot[bucket(r.edge[i].cost) + 1usize] += 1u32
+    }
+    for i in 0usize..8192usize {
+        slot[i + 1usize] += slot[i]
+    }
+    for i in 0usize..r.edges {
+        let b = bucket(r.edge[i].cost)
+        r.order[slot[b].to_usize()] = i.to_u32()
+        slot[b] += 1u32
+    }
+}
+
+// Whether the hide stays one unfolded sheet when `a` moves onto `b`.
+fn fits(mut r: Reducer, m: Model, a: u32, b: u32) -> bool {
+    let to = point(m, b)
+    let mut corners = 0
+    for i in r.start[a.to_usize()]..r.start[a.to_usize() + 1usize] {
+        let t = r.ring[i.to_usize()].to_usize() * 3usize
+        let mut k = t
+        while r.tri[k] != a {
+            k += 1usize
+        }
+        let x = r.tri[follow(k)]
+        let y = r.tri[follow(follow(k))]
+        r.seen[x.to_usize()] = a
+        r.seen[y.to_usize()] = a
+        if x == b || y == b {
+            corners += 1
+            continue
+        }
+        let p = point(m, x)
+        let q = point(m, y)
+        let before = cross(p - point(m, a), q - point(m, a))
+        let after = cross(p - to, q - to)
+        if dot(before, after) <= 0.3 * before.len() * after.len() {
+            return false
+        }
+    }
+    // Two sheets that touch would pinch together through a shared neighbour.
+    let mut shared = 0
+    for i in r.start[b.to_usize()]..r.start[b.to_usize() + 1usize] {
+        let t = r.ring[i.to_usize()].to_usize() * 3usize
+        for k in t..t + 3usize {
+            let v = r.tri[k].to_usize()
+            if r.tri[k] != b && r.seen[v] == a {
+                r.seen[v] = NONE
+                shared += 1
+            }
+        }
+    }
+    shared == corners
+}
+
+fn collapse(mut r: Reducer, m: Model, target: usize) -> f32 {
+    for i in 0usize..m.vertices {
+        r.goal[i] = i.to_u32()
+        r.free[i] = true
+    }
+    // Stay near the cheapest edges, and measure again before going further.
+    let need = (r.count - target) / 6usize
+    let limit = r.edge[r.order[min(need, r.edges - 1usize)].to_usize()].cost * 1.5
+    let mut removed = 0usize
+    let mut error = 0.0
+    for i in 0usize..r.edges {
+        let e = r.edge[r.order[i].to_usize()]
+        if e.cost > limit || removed >= need {
+            break
+        }
+        let from = e.from.to_usize()
+        if !r.free[from] || !r.free[e.to.to_usize()] || !fits(mut r, m, e.from, e.to) {
+            continue
+        }
+        for j in r.start[from]..r.start[from + 1usize] {
+            let t = r.ring[j.to_usize()].to_usize() * 3usize
+            for k in t..t + 3usize {
+                r.free[r.tri[k].to_usize()] = false
+            }
+        }
+        error = max(error, strain(r.shape[from], point(m, e.to)))
+        r.shape[e.to.to_usize()] = sum(r.shape[e.to.to_usize()], r.shape[from])
+        r.goal[from] = e.to
+        removed += 1usize
+    }
+    let mut n = 0usize
+    let mut bare = 0usize
+    let mut t = 0usize
+    while t < r.count {
+        let a = r.goal[r.tri[t].to_usize()]
+        let b = r.goal[r.tri[t + 1usize].to_usize()]
+        let c = r.goal[r.tri[t + 2usize].to_usize()]
+        if a != b && b != c && c != a {
+            r.tri[n] = a
+            r.tri[n + 1usize] = b
+            r.tri[n + 2usize] = c
+            n += 3usize
+            if t < r.furred {
+                bare = n
+            }
+        }
+        t += 3usize
+    }
+    r.count = n
+    r.furred = bare
+    sqrt(error)
+}
+
+/// Thin out the sorted triangles of a finished model. `chain` receives the
+/// triangles of every level, one after another.
+pub fn reduce(mut r: Reducer, m: Model, mut levels: [Level], mut chain: [u32]) {
+    r.count = m.indices
+    r.furred = m.furred
+    for i in 0usize..m.indices {
+        r.tri[i] = m.index[i]
+    }
+    index_rings(mut r, m.vertices)
+    measure(mut r, m)
+    let mut first = 0usize
+    let mut error = 0.0
+    for level in 0usize..LEVELS {
+        let target = (m.indices.to_f32() * SHARE[level]).trunc_i32().to_usize()
+        while r.count > target + 60usize {
+            let before = r.count
+            classify(mut r, m)
+            propose(mut r, m)
+            if r.edges == 0usize {
+                break
+            }
+            sort(mut r)
+            error = max(error, collapse(mut r, m, target))
+            index_rings(mut r, m.vertices)
+            if r.count + before / 200usize >= before {
+                break
+            }
+        }
+        for i in 0usize..r.count {
+            chain[first + i] = r.tri[i]
+        }
+        levels[level] = Level {
+            first: first.to_u32(),
+            furred: r.furred.to_u32(),
+            count: r.count.to_u32(),
+            error,
+        }
+        first += r.count
+    }
+}
+
+/// Renumber the vertices so that each level needs only a leading part of
+/// them. Returns how many are in use. `place` tells where each one went.
+pub fn rank(mut r: Reducer, m: Model, levels: [Level], mut chain: [u32]) -> usize {
+    for i in 0usize..m.vertices {
+        r.goal[i] = NONE
+    }
+    let mut n = 0u32
+    for k in 0usize..LEVELS {
+        let l = levels[LEVELS - 1usize - k]
+        for i in l.first.to_usize()..(l.first + l.count).to_usize() {
+            let old = chain[i].to_usize()
+            if r.goal[old] == NONE {
+                r.goal[old] = n
+                n += 1u32
+            }
+            chain[i] = r.goal[old]
+        }
+    }
+    n.to_usize()
+}
+
+pub fn place(r: Reducer, i: usize) -> u32 {
+    r.goal[i]
+}
+
+test "strain is the squared distance from the planes of a vertex" {
+    let up = plane(vec3(0.0, 1.0, 0.0), vec3(4.0, 2.0, 1.0), 1.0)
+    assert abs(strain(up, vec3(-3.0, 2.0, 7.0))) < 0.000001
+    assert abs(strain(up, vec3(-3.0, 2.5, 7.0)) - 0.25) < 0.000001
+    let corner = sum(up, plane(vec3(1.0, 0.0, 0.0), vec3(4.0, 2.0, 1.0), 1.0))
+    assert abs(strain(corner, vec3(4.0, 2.0, -9.0))) < 0.000001
+    assert strain(corner, vec3(5.0, 3.0, 1.0)) > 0.9
+}

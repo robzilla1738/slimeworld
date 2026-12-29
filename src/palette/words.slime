@@ -1,0 +1,78 @@
+//! Text that does not stand in the program: what somebody types, and lines
+//! that must be broken to fit.
+
+use crate.paint.{color, reserve}
+
+fn begin(mut q: [f32], at: vec2, size: f32, weight: i32, align: i32, c: i32, n: usize) -> usize {
+    let i = reserve(mut q, 5, 8usize + n)
+    color(mut q, i, c, 1.0)
+    q[i + 2usize] = at.x
+    q[i + 3usize] = at.y
+    q[i + 4usize] = size
+    q[i + 5usize] = weight.to_f32()
+    q[i + 6usize] = align.to_f32()
+    q[i + 7usize] = n.to_f32()
+    i + 8usize
+}
+
+/// Letters by their code, with a mark behind them where the next will stand.
+pub fn letters(mut q: [f32], x: f32, y: f32, size: f32, c: i32, codes: [u32], count: usize, mark: bool) {
+    let n = count + if mark {
+        1usize
+    } else {
+        0usize
+    }
+    let at = begin(mut q, vec2(x, y), size, 550, -1, c, n)
+    for i in 0usize..count {
+        q[at + i] = codes[i].to_f32()
+    }
+    if mark {
+        q[at + count] = 124.0
+    }
+}
+
+// The part of the letters that a line of a given width can take.
+fn line_end(bytes: [u8], from: usize, most: usize) -> usize {
+    if bytes.len() <= from + most {
+        return bytes.len()
+    }
+    let mut to = from + most
+    while to > from && bytes[to].to_u32() != 32u32 {
+        to -= 1usize
+    }
+    if to == from {
+        from + most
+    } else {
+        to
+    }
+}
+
+/// How many lines `prose` will take.
+pub fn lines(title: str, size: f32, width: f32) -> i32 {
+    let bytes = title.as_bytes()
+    let most = max(1, (width / (size * 0.52)).trunc_i32()).to_usize()
+    let mut from = 0usize
+    let mut n = 0
+    while from < bytes.len() {
+        from = line_end(bytes, from, most) + 1usize
+        n += 1
+    }
+    n
+}
+
+/// Text broken at spaces to a width. `align` is that of `paint.text`.
+pub fn prose(mut q: [f32], x: f32, y: f32, size: f32, weight: i32, align: i32, c: i32, title: str, width: f32) {
+    let bytes = title.as_bytes()
+    let most = max(1, (width / (size * 0.52)).trunc_i32()).to_usize()
+    let mut from = 0usize
+    let mut top = y
+    while from < bytes.len() {
+        let to = line_end(bytes, from, most)
+        let at = begin(mut q, vec2(x, top), size, weight, align, c, to - from)
+        for i in from..to {
+            q[at + i - from] = bytes[i].to_f32()
+        }
+        from = to + 1usize
+        top += size * 1.25
+    }
+}

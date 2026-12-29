@@ -1,0 +1,1602 @@
+//! The form of every piece: what aiming hits, what a body walks into, how
+//! neighbours join and which way a new piece faces.
+//! 
+//! A form is a short list of convex parts in the unit cell, written for a
+//! piece whose back is at -Z. `Solid.turn` turns the whole list.
+
+use crate.piece.{
+    at,
+    beside,
+    clear,
+    empty,
+    far,
+    flipped,
+    item,
+    key,
+    lit,
+    look as compose,
+    mount,
+    open,
+    put,
+    quarter,
+    step,
+    tone,
+    FAR,
+    NOWHERE,
+    Pieces,
+    Spot,
+}
+
+use crate.catalogue.{
+    flags,
+    material_of,
+    placeable,
+    shape_of,
+    shaped,
+    sound as voice,
+    ARCH,
+    BARREL,
+    BED,
+    BENCH,
+    BLOCK,
+    BRACE,
+    BRAZIER,
+    BURNS,
+    CAIRN,
+    CANDLES,
+    CANDLE_RING,
+    CASEMENT,
+    CHAIR,
+    CHEST,
+    CHIMNEY,
+    CRATE,
+    CRYSTAL_LAMP,
+    EAVE,
+    FENCE,
+    FIELD_GATE,
+    FIRE,
+    FLOOR,
+    FLOWERS,
+    FLOWER_POT,
+    FURNACE,
+    GLASS,
+    GLAZED_DOOR,
+    HANGING,
+    HANGS,
+    HEARTH,
+    ITEMS,
+    JOINS,
+    LADDER,
+    LANTERN,
+    LEAVES,
+    LOOM,
+    MOUNTED_FISH,
+    MURAL,
+    PANE,
+    PANEL,
+    PAVING,
+    PIER_DECK,
+    PIER_POST,
+    PILLAR,
+    PINE_BOARDS,
+    PLANK_DOOR,
+    POST,
+    RACK,
+    RAILING,
+    ROOF,
+    RUG,
+    SETTLE,
+    SHELF,
+    SHUTTERS,
+    SLAB,
+    STACKS,
+    STAIR,
+    STONE_BRICK,
+    TABLE,
+    TORCH,
+    TRAPDOOR,
+    TRUNK,
+    TUB,
+    WALL,
+    WEATHERVANE,
+    WEDGE,
+}
+
+// ---- Parts ----
+pub const BOX: i32 = 0
+
+/// An upright cylinder as wide as its box.
+pub const ROUND: i32 = 1
+
+/// Below a sloping plane and at most `depth` thick.
+pub const SLOPE: i32 = 2
+
+/// Two slopes of a corner: the lower one counts at a hip, the higher in a
+/// valley. Each part holds one of the two and ends at the line they share.
+pub const HIP: i32 = 4
+
+pub const VALLEY: i32 = 5
+
+/// A box less a round opening that springs from its near lower edge.
+pub const VAULT: i32 = 3
+
+/// Radius of the opening below an arch.
+pub const SPRING: f32 = 0.75
+
+@copy
+pub struct Part {
+    pub form: i32,
+    pub lo: vec3,
+    pub hi: vec3,
+    /// Height of the slope: rise.y + rise.x * x + rise.z * z.
+    pub rise: vec3,
+    /// Of a corner. The part ends where this plane falls below zero. It is the
+    /// other slope less this one at a hip, and the reverse in a valley.
+    pub side: vec3,
+    pub depth: f32,
+}
+
+pub struct Solid {
+    /// Quarter turns, plus four when upside down.
+    pub turn: i32,
+    pub count: usize,
+    pub parts: [Part; 9],
+}
+
+@copy
+pub struct Contact {
+    pub distance: f32,
+    pub normal: vec3,
+}
+
+/// Farther than any reach.
+pub const BEYOND: f32 = 1000.0
+
+pub fn miss() -> Contact {
+    Contact { distance: BEYOND, normal: vec3(0.0) }
+}
+
+const NONE: Part = Part {
+    form: 0,
+    lo: vec3(0.0),
+    hi: vec3(0.0),
+    rise: vec3(0.0),
+    side: vec3(0.0),
+    depth: 0.0,
+}
+
+fn hollow(turn: i32) -> Solid {
+    Solid { turn, count: 0usize, parts: [NONE; 9] }
+}
+
+fn add(mut s: Solid, part: Part) {
+    s.parts[s.count] = part
+    s.count += 1usize
+}
+
+fn block(mut s: Solid, x: vec2, y: vec2, z: vec2) {
+    add(mut s, Part { lo: vec3(x.x, y.x, z.x), hi: vec3(x.y, y.y, z.y), ..NONE })
+}
+
+fn round(mut s: Solid, x: f32, z: f32, radius: f32, y: vec2) {
+    add(mut s, Part {
+        form: ROUND,
+        lo: vec3(x - radius, y.x, z - radius),
+        hi: vec3(x + radius, y.y, z + radius),
+        ..NONE,
+    })
+}
+
+const WHOLE: vec2 = vec2(0.0, 1.0)
+
+fn incline(mut s: Solid, x: vec2, z: vec2, rise: vec3, depth: f32) {
+    add(mut s, Part {
+        form: SLOPE,
+        lo: vec3(x.x, 0.0, z.x),
+        hi: vec3(x.y, 1.0, z.y),
+        rise,
+        depth,
+        ..NONE,
+    })
+}
+
+// ---- Joining ----
+pub const BELOW: u32 = 16
+
+/// A double door has no post between its leaves.
+pub const MATED: u32 = 8192
+
+pub const ABOVE: u32 = 32
+
+pub const BEND: u32 = 6
+
+pub const STRAIGHT: i32 = 0
+
+pub const OUTER_LEFT: i32 = 1
+
+pub const OUTER_RIGHT: i32 = 2
+
+pub const INNER_LEFT: i32 = 3
+
+pub const INNER_RIGHT: i32 = 4
+
+pub const RIDGE: i32 = 5
+
+/// A thin wall that turns back along its left or right end.
+pub const RETURN_LEFT: u32 = 512
+
+pub const RETURN_RIGHT: u32 = 1024
+
+/// A roof that closes the triangle below it, at its left or right end.
+pub const GABLE_LEFT: u32 = 2048
+
+pub const GABLE_RIGHT: u32 = 4096
+
+pub fn bend(joins: u32) -> i32 {
+    (joins >> BEND & 7u32).to_i32()
+}
+
+/// The four sides in the order of the lowest four join bits.
+pub const SIDES: [Spot; 4] = [Spot { x: -1, y: 0, z: 0 }, Spot { x: 1, y: 0, z: 0 }, Spot {
+    x: 0,
+    y: 0,
+    z: -1,
+}, Spot { x: 0, y: 0, z: 1 }]
+
+fn toward(cell: u32, quarter: i32) -> u32 {
+    let s = step(quarter)
+    beside(cell, s.x, 0, s.z)
+}
+
+// A block, a crate or the flat back of a slope: something a rail can meet.
+fn firm(look: u32) -> bool {
+    shape_of(item(look)) == BLOCK && material_of(item(look)) != LEAVES
+}
+
+fn meets(id: i32, shape: i32, other: u32) -> bool {
+    let kind = item(other)
+    let form = shape_of(kind)
+    if id == FENCE {
+        return kind == FENCE || kind == FIELD_GATE
+    }
+    if shape == PANE {
+        return form == PANE || firm(other) || form == PANEL
+    }
+    form == RAILING || form == WALL || form == PANEL || form == POST || kind == FENCE || kind == FIELD_GATE || firm(other)
+}
+
+// The same shape, side up and half.
+fn kin(look: u32, other: u32) -> bool {
+    shape_of(item(other)) == shape_of(item(look)) && (other ^ look) & (FAR | 1u32 << 14u32) == 0u32
+}
+
+// Stairs, wedges and roofs turn a corner when the piece behind or before
+// them runs across. Another one alongside keeps the run straight.
+fn corner(g: Pieces, cell: u32, look: u32) -> i32 {
+    let q = quarter(look)
+    let behind = at(g, toward(cell, q))
+    if kin(look, behind) && (quarter(behind) - q) % 2 != 0 {
+        let across = at(g, toward(cell, quarter(behind) + 2))
+        if !kin(look, across) || quarter(across) != q {
+            return if quarter(behind) == (q + 3) % 4 {
+                OUTER_LEFT
+            } else {
+                OUTER_RIGHT
+            }
+        }
+    }
+    let before = at(g, toward(cell, q + 2))
+    if kin(look, before) && (quarter(before) - q) % 2 != 0 {
+        let across = at(g, toward(cell, quarter(before)))
+        if !kin(look, across) || quarter(across) != q {
+            return if quarter(before) == (q + 3) % 4 {
+                INNER_LEFT
+            } else {
+                INNER_RIGHT
+            }
+        }
+    }
+    STRAIGHT
+}
+
+// The single row of cells at the top of an odd span has a slope rising
+// toward it from both sides, one course lower.
+fn crest(g: Pieces, cell: u32, look: u32, shape: i32) -> bool {
+    let q = quarter(look)
+    let half = shape == EAVE && far(look)
+    let mut found = true
+    for i in 0..2 {
+        let s = step(q + i * 2)
+        let other = at(g, beside(cell, s.x, if half {
+            0
+        } else {
+            -1
+        }, s.z))
+        found = found && shape_of(item(other)) == shape && quarter(other) == (q + i * 2 + 2) % 4 && !flipped(other)
+    }
+    found && !flipped(look)
+}
+
+// Walls end below a roof in full cells. A roof at the end of its run closes
+// the triangle that is left above the wall below it.
+fn gable(g: Pieces, cell: u32, look: u32) -> u32 {
+    let q = quarter(look)
+    let under = at(g, beside(cell, 0, -1, 0))
+    let kind = shape_of(item(under))
+    let mut joins = 0u32
+    for i in 0..2 {
+        let side = (q + 3 + i * 2) % 4
+        let beyond = shape_of(item(at(g, toward(cell, side))))
+        if beyond == ROOF || beyond == EAVE {
+            continue
+        }
+        if kind == BLOCK || kind == PANEL && quarter(under) == side {
+            joins |= GABLE_LEFT << i.to_u32()
+        }
+    }
+    joins
+}
+
+/// The other leaf of a double door or gate: beside the free edge, with its
+/// hinges on the far side. NOWHERE when the leaf hangs alone.
+pub fn mate(g: Pieces, cell: u32, look: u32) -> u32 {
+    let id = item(look)
+    if id != PLANK_DOOR && id != GLAZED_DOOR && id != FIELD_GATE {
+        return NOWHERE
+    }
+    let next = toward(cell, quarter(look) + if flipped(look) {
+        3
+    } else {
+        1
+    })
+    let other = at(g, next)
+    if item(other) == id && quarter(other) == quarter(look) && flipped(other) != flipped(look) && far(other) == far(look) {
+        next
+    } else {
+        NOWHERE
+    }
+}
+
+/// How the neighbours of a piece shape it. Never stored, always worked out.
+pub fn joins(g: Pieces, cell: u32, look: u32) -> u32 {
+    let id = item(look)
+    let shape = shape_of(id)
+    let flag = flags(id)
+    let mut joins = 0u32
+    if shape == RAILING || shape == WALL || shape == PANE || id == FENCE {
+        for i in 0usize..4usize {
+            let s = SIDES[i]
+            let other = at(g, beside(cell, s.x, 0, s.z))
+            if other != 0u32 && meets(id, shape, other) {
+                joins |= 1u32 << i.to_u32()
+            }
+        }
+        return joins
+    }
+    if shape == STAIR || shape == WEDGE || shape == ROOF || shape == EAVE {
+        let roof = shape == ROOF || shape == EAVE
+        if roof && crest(g, cell, look, shape) {
+            return RIDGE.to_u32() << BEND
+        }
+        joins = corner(g, cell, look).to_u32() << BEND
+        if roof && !flipped(look) && joins == 0u32 {
+            joins |= gable(g, cell, look)
+        }
+        return joins
+    }
+    if shape == PANEL {
+        let q = quarter(look)
+        let before = at(g, toward(cell, q + 2))
+        if shape_of(item(before)) == PANEL {
+            let side = quarter(before)
+            if side == (q + 3) % 4 {
+                joins |= RETURN_LEFT
+            }
+            if side == (q + 1) % 4 {
+                joins |= RETURN_RIGHT
+            }
+        }
+        return joins
+    }
+    if mate(g, cell, look) != NOWHERE {
+        return MATED
+    }
+    if shape == PILLAR || flag & STACKS != 0u32 {
+        if item(at(g, beside(cell, 0, -1, 0))) == id {
+            joins |= BELOW
+        }
+        if item(at(g, beside(cell, 0, 1, 0))) == id {
+            joins |= ABOVE
+        }
+    }
+    if flag & JOINS != 0u32 {
+        for i in 0usize..4usize {
+            let s = SIDES[i]
+            let other = at(g, beside(cell, s.x, 0, s.z))
+            let same = item(other) == id && tone(other) == tone(look)
+            if same && (id == TABLE || id == RUG || quarter(other) == quarter(look)) {
+                joins |= 1u32 << i.to_u32()
+            }
+        }
+    }
+    joins
+}
+
+// The join bits of a turned thing as it sees them itself: left and right.
+fn abreast(look: u32, joins: u32) -> [bool; 2] {
+    match quarter(look) {
+        0 => [joins & 1u32 != 0u32, joins & 2u32 != 0u32],
+        1 => [joins & 4u32 != 0u32, joins & 8u32 != 0u32],
+        2 => [joins & 2u32 != 0u32, joins & 1u32 != 0u32],
+        _ => [joins & 8u32 != 0u32, joins & 4u32 != 0u32],
+    }
+}
+
+// ---- Forms ----
+fn stairs(mut s: Solid, bend: i32) {
+    for i in 0..4 {
+        let low = i.to_f32() * 0.25
+        let y = vec2(low, low + 0.25)
+        let back = vec2(0.0, 1.0 - low)
+        let right = vec2(low, 1.0)
+        match bend {
+            OUTER_LEFT => block(mut s, back, y, back),
+            OUTER_RIGHT => block(mut s, right, y, back),
+            _ => {
+                block(mut s, WHOLE, y, back)
+                if i > 0 && bend == INNER_LEFT {
+                    block(mut s, back, y, vec2(1.0 - low, 1.0))
+                }
+                if i > 0 && bend == INNER_RIGHT {
+                    block(mut s, right, y, vec2(1.0 - low, 1.0))
+                }
+            },
+        }
+    }
+}
+
+// Slopes meet along the diagonal of the cell. The lower of two makes a hip,
+// the higher a valley.
+fn slopes(mut s: Solid, bend: i32, base: f32, pitch: f32, depth: f32) {
+    let back = vec3(0.0, base + pitch, -pitch)
+    if bend == RIDGE {
+        incline(mut s, WHOLE, vec2(0.5, 1.0), back, depth)
+        incline(mut s, WHOLE, vec2(0.0, 0.5), vec3(0.0, base, pitch), depth)
+        return
+    }
+    if bend == STRAIGHT {
+        incline(mut s, WHOLE, WHOLE, back, depth)
+        return
+    }
+    let across = if bend == OUTER_LEFT || bend == INNER_LEFT {
+        vec3(-pitch, base + pitch, 0.0)
+    } else {
+        vec3(pitch, base, 0.0)
+    }
+    let valley = bend == INNER_LEFT || bend == INNER_RIGHT
+    let form = if valley {
+        VALLEY
+    } else {
+        HIP
+    }
+    let side = if valley {
+        back - across
+    } else {
+        across - back
+    }
+    add(mut s, Part { form, lo: vec3(0.0), hi: vec3(1.0), rise: back, side, depth })
+    add(mut s, Part { form, lo: vec3(0.0), hi: vec3(1.0), rise: across, side: -side, depth })
+}
+
+// A post with an arm to every side that joins.
+fn arms(mut s: Solid, mask: u32, half: f32, y: vec2) {
+    let mid = vec2(0.5 - half, 0.5 + half)
+    for i in 0usize..2usize {
+        let ends = mask >> i.to_u32() * 2u32 & 3u32
+        if ends == 0u32 {
+            continue
+        }
+        let run = vec2(if ends & 1u32 != 0u32 {
+            0.0
+        } else {
+            0.5
+        }, if ends & 2u32 != 0u32 {
+            1.0
+        } else {
+            0.5
+        })
+        if i == 0usize {
+            block(mut s, run, y, mid)
+        } else {
+            block(mut s, mid, y, run)
+        }
+    }
+}
+
+/// Sides with an arm. A piece alone runs across the way it was set.
+pub fn spread(look: u32, joins: u32) -> u32 {
+    let mask = joins & 15u32
+    let along = if quarter(look) % 2 == 0 {
+        3u32
+    } else {
+        12u32
+    }
+    if mask == 0u32 || shape_of(item(look)) == PANE && mask & ~along == 0u32 {
+        along
+    } else {
+        mask
+    }
+}
+
+fn fence(mut s: Solid, mask: u32) {
+    block(mut s, vec2(0.42, 0.58), WHOLE, vec2(0.42, 0.58))
+    for j in 0..2 {
+        let y = 0.4 + j.to_f32() * 0.38
+        arms(mut s, mask, 0.037, vec2(y - 0.059, y + 0.059))
+    }
+}
+
+fn cut(look: u32, joins: u32, shape: i32) -> Solid {
+    let axis = mount(look)
+    let mut s = hollow(quarter(look) + if flipped(look) {
+        4
+    } else {
+        0
+    })
+    match shape {
+        BLOCK => {
+            s.turn = 0
+            if voice(item(look)) == TRUNK && axis == 0 {
+                round(mut s, 0.5, 0.5, 0.434, WHOLE)
+            } else {
+                block(mut s, WHOLE, WHOLE, WHOLE)
+            }
+        },
+        SLAB => block(mut s, WHOLE, vec2(0.0, 0.5), WHOLE),
+        PAVING => if axis == 1 {
+            block(mut s, WHOLE, WHOLE, vec2(0.0, 0.12))
+        } else {
+            block(mut s, WHOLE, vec2(0.0, 0.12), WHOLE)
+        },
+        STAIR => stairs(mut s, bend(joins)),
+        PANEL => {
+            block(mut s, WHOLE, WHOLE, vec2(0.0, 0.25))
+            if joins & RETURN_LEFT != 0u32 {
+                block(mut s, vec2(0.0, 0.25), WHOLE, vec2(0.25, 1.0))
+            }
+            if joins & RETURN_RIGHT != 0u32 {
+                block(mut s, vec2(0.75, 1.0), WHOLE, vec2(0.25, 1.0))
+            }
+        },
+        POST => {
+            s.turn = 0
+            let mid = vec2(0.35, 0.65)
+            match axis {
+                1 => block(mut s, WHOLE, mid, mid),
+                2 => block(mut s, mid, mid, WHOLE),
+                _ => block(mut s, mid, WHOLE, mid),
+            }
+        },
+        BRACE => incline(mut s, vec2(0.4, 0.6), WHOLE, vec3(0.0, 1.14, -1.0), 0.28),
+        RAILING => {
+            s.turn = 0
+            fence(mut s, spread(look, joins))
+        },
+        WALL => {
+            s.turn = 0
+            block(mut s, vec2(0.3, 0.7), WHOLE, vec2(0.3, 0.7))
+            arms(mut s, spread(look, joins), 0.2, WHOLE)
+        },
+        PILLAR => {
+            round(mut s, 0.5, 0.5, 0.3, WHOLE)
+            if joins & BELOW == 0u32 {
+                block(mut s, vec2(0.14, 0.86), vec2(0.0, 0.14), vec2(0.14, 0.86))
+            }
+            if joins & ABOVE == 0u32 {
+                block(mut s, vec2(0.14, 0.86), vec2(0.86, 1.0), vec2(0.14, 0.86))
+            }
+        },
+        ARCH => add(mut s, Part { form: VAULT, hi: vec3(1.0), ..NONE }),
+        WEDGE => slopes(mut s, bend(joins), 0.0, 1.0, 9.0),
+        ROOF => slopes(mut s, bend(joins), 0.0, 1.0, 0.3),
+        EAVE => slopes(mut s, bend(joins), if far(look) {
+            0.5
+        } else {
+            0.0
+        }, 0.5, 0.25),
+        _ => {
+            s.turn = 0
+            arms(mut s, spread(look, joins), 0.03, WHOLE)
+        },
+    }
+    s
+}
+
+// Doors and gates keep the hinge side where others are upside down.
+// The posts of a door, and how far its leaf reaches from the hinges.
+fn post(mut s: Solid, look: u32, joins: u32, wide: f32, y: vec2, z: vec2) -> f32 {
+    block(mut s, hinge(look, vec2(0.0, wide)), y, z)
+    if joins & MATED != 0u32 {
+        return 1.0
+    }
+    block(mut s, hinge(look, vec2(1.0 - wide, 1.0)), y, z)
+    1.0 - wide
+}
+
+fn hinge(look: u32, x: vec2) -> vec2 {
+    if flipped(look) {
+        vec2(1.0 - x.y, 1.0 - x.x)
+    } else {
+        x
+    }
+}
+
+fn furnishing(look: u32, joins: u32) -> Solid {
+    let id = item(look)
+    let wall = mount(look) == 1
+    let hung = mount(look) == 2
+    let upper = far(look)
+    let ajar = open(look)
+    let mut s = hollow(quarter(look))
+    let beside = abreast(look, joins)
+    match id {
+        LANTERN | CRYSTAL_LAMP => if wall {
+            block(mut s, vec2(0.35, 0.65), vec2(0.22, 0.9), vec2(0.0, 0.36))
+        } else if hung {
+            round(mut s, 0.5, 0.5, 0.15, vec2(0.35, 1.0))
+        } else {
+            round(mut s, 0.5, 0.5, 0.15, vec2(0.0, 0.55))
+        },
+        FIRE => round(mut s, 0.5, 0.5, 0.486, vec2(0.0, 0.306)),
+        FENCE => {
+            s.turn = 0
+            fence(mut s, spread(look, joins))
+        },
+        CRATE => block(mut s, vec2(0.02, 0.98), WHOLE, vec2(0.02, 0.98)),
+        FLOWERS => if wall {
+            block(mut s, vec2(0.016, 0.984), vec2(0.0, 0.446), vec2(0.0, 0.526))
+        } else {
+            block(mut s, vec2(0.016, 0.984), vec2(0.0, 0.446), vec2(0.237, 0.763))
+        },
+        BENCH => {
+            block(mut s, WHOLE, vec2(0.68, 0.92), vec2(0.14, 0.86))
+            block(mut s, vec2(0.06, 0.94), vec2(0.25, 0.31), vec2(0.31, 0.69))
+            for i in 0..4 {
+                let x = 0.068 + (i % 2).to_f32() * 0.744
+                let z = 0.183 + (i / 2).to_f32() * 0.514
+                block(mut s, vec2(x, x + 0.12), vec2(0.0, 0.68), vec2(z, z + 0.12))
+            }
+        },
+        PIER_POST => round(mut s, 0.5, 0.5, 0.193, WHOLE),
+        PIER_DECK => block(mut s, WHOLE, vec2(0.914, 1.0), WHOLE),
+        TORCH => if wall {
+            block(mut s, vec2(0.42, 0.58), vec2(0.22, 0.9), vec2(0.0, 0.34))
+        } else {
+            round(mut s, 0.5, 0.5, 0.06, vec2(0.0, 0.62))
+        },
+        CANDLES => round(mut s, 0.5, 0.5, 0.16, vec2(0.0, 0.22)),
+        BRAZIER => round(mut s, 0.5, 0.5, 0.33, vec2(0.0, 0.75)),
+        CANDLE_RING => round(mut s, 0.5, 0.5, 0.42, vec2(0.4, 1.0)),
+        PLANK_DOOR | GLAZED_DOOR => {
+            let free = post(mut s, look, joins, 0.06, WHOLE, vec2(0.02, 0.22))
+            if ajar {
+                block(mut s, hinge(look, vec2(0.06, 0.12)), WHOLE, vec2(0.12, 1.0))
+            } else {
+                block(mut s, hinge(look, vec2(0.06, free)), WHOLE, vec2(0.09, 0.15))
+            }
+        },
+        FIELD_GATE => {
+            let free = post(mut s, look, joins, 0.08, WHOLE, vec2(0.46, 0.54))
+            if ajar {
+                block(mut s, hinge(look, vec2(0.08, 0.13)), vec2(0.12, 0.94), vec2(0.0, 0.46))
+            } else {
+                block(mut s, hinge(look, vec2(0.08, free)), vec2(0.12, 0.94), vec2(0.475, 0.525))
+            }
+        },
+        TRAPDOOR => {
+            if flipped(look) {
+                s.turn += 4
+            }
+            if ajar {
+                block(mut s, WHOLE, WHOLE, vec2(0.0, 0.1))
+            } else {
+                block(mut s, WHOLE, vec2(0.0, 0.1), WHOLE)
+            }
+        },
+        SHUTTERS => if ajar {
+            block(mut s, vec2(0.0, 0.05), WHOLE, vec2(0.0, 0.46))
+            block(mut s, vec2(0.95, 1.0), WHOLE, vec2(0.0, 0.46))
+        } else {
+            block(mut s, WHOLE, WHOLE, vec2(0.0, 0.05))
+        },
+        CASEMENT => {
+            block(mut s, vec2(0.0, 0.07), WHOLE, vec2(0.04, 0.2))
+            block(mut s, vec2(0.93, 1.0), WHOLE, vec2(0.04, 0.2))
+            if joins & BELOW == 0u32 {
+                block(mut s, vec2(0.07, 0.93), vec2(0.0, 0.07), vec2(0.0, 0.24))
+            }
+            if joins & ABOVE == 0u32 {
+                block(mut s, vec2(0.07, 0.93), vec2(0.93, 1.0), vec2(0.04, 0.2))
+            }
+            if !ajar {
+                block(mut s, vec2(0.07, 0.93), WHOLE, vec2(0.1, 0.13))
+            }
+        },
+        LADDER => {
+            block(mut s, vec2(0.12, 0.2), WHOLE, vec2(0.0, 0.12))
+            block(mut s, vec2(0.8, 0.88), WHOLE, vec2(0.0, 0.12))
+            for i in 0..4 {
+                let y = 0.1 + i.to_f32() * 0.25
+                block(mut s, vec2(0.2, 0.8), vec2(y, y + 0.05), vec2(0.03, 0.09))
+            }
+        },
+        TABLE => {
+            s.turn = 0
+            block(mut s, WHOLE, vec2(0.7, 0.76), WHOLE)
+            for i in 0..4 {
+                let right = i % 2 == 1
+                let south = i / 2 == 1
+                let near = 1u32 << (i % 2).to_u32() | 4u32 << (i / 2).to_u32()
+                if joins & near != 0u32 {
+                    continue
+                }
+                let x = if right {
+                    0.84
+                } else {
+                    0.08
+                }
+                let z = if south {
+                    0.84
+                } else {
+                    0.08
+                }
+                block(mut s, vec2(x, x + 0.08), vec2(0.0, 0.7), vec2(z, z + 0.08))
+            }
+        },
+        CHAIR => {
+            block(mut s, vec2(0.27, 0.73), vec2(0.42, 0.47), vec2(0.27, 0.73))
+            block(mut s, vec2(0.27, 0.73), vec2(0.6, 0.96), vec2(0.27, 0.31))
+            for i in 0..4 {
+                let x = 0.28 + (i % 2).to_f32() * 0.4
+                let back = i / 2 == 0
+                let z = if back {
+                    0.27
+                } else {
+                    0.68
+                }
+                block(mut s, vec2(x, x + 0.04), vec2(0.0, if back {
+                    0.6
+                } else {
+                    0.42
+                }), vec2(z, z + 0.04))
+            }
+        },
+        SETTLE => {
+            block(mut s, WHOLE, vec2(0.4, 0.46), vec2(0.22, 0.72))
+            block(mut s, WHOLE, vec2(0.46, 1.0), vec2(0.22, 0.27))
+            if !beside[0] {
+                block(mut s, vec2(0.0, 0.05), vec2(0.0, 0.7), vec2(0.27, 0.74))
+            }
+            if !beside[1] {
+                block(mut s, vec2(0.95, 1.0), vec2(0.0, 0.7), vec2(0.27, 0.74))
+            }
+        },
+        BED => {
+            block(mut s, vec2(0.05, 0.95), vec2(0.2, 0.5), WHOLE)
+            let end = if upper {
+                vec2(0.0, 0.07)
+            } else {
+                vec2(0.93, 1.0)
+            }
+            let high = if upper {
+                0.98
+            } else {
+                0.7
+            }
+            block(mut s, vec2(0.0, 1.0), vec2(0.2, high), end)
+            block(mut s, vec2(0.0, 0.07), vec2(0.0, high), end)
+            block(mut s, vec2(0.93, 1.0), vec2(0.0, high), end)
+            if upper {
+                block(mut s, vec2(0.18, 0.82), vec2(0.5, 0.6), vec2(0.1, 0.42))
+            }
+        },
+        SHELF => {
+            for i in 0..2 {
+                let y = 0.36 + i.to_f32() * 0.4
+                block(mut s, WHOLE, vec2(y, y + 0.04), vec2(0.0, 0.3))
+            }
+            if !beside[0] {
+                block(mut s, vec2(0.08, 0.12), vec2(0.18, 0.76), vec2(0.0, 0.24))
+            }
+            if !beside[1] {
+                block(mut s, vec2(0.88, 0.92), vec2(0.18, 0.76), vec2(0.0, 0.24))
+            }
+        },
+        CHEST => block(mut s, vec2(0.06, 0.94), vec2(0.0, 0.62), vec2(0.2, 0.8)),
+        BARREL => round(mut s, 0.5, 0.5, 0.36, vec2(0.0, 0.92)),
+        RUG => {
+            s.turn = 0
+            block(mut s, WHOLE, vec2(0.0, 0.012), WHOLE)
+        },
+        HANGING => if upper {
+            block(mut s, vec2(0.08, 0.92), vec2(0.0, 0.94), vec2(0.0, 0.03))
+        } else {
+            block(mut s, vec2(0.08, 0.92), vec2(0.12, 1.0), vec2(0.0, 0.03))
+        },
+        FLOWER_POT => round(mut s, 0.5, 0.5, 0.15, vec2(0.0, 0.34)),
+        HEARTH => {
+            block(mut s, WHOLE, vec2(0.0, 0.08), WHOLE)
+            block(mut s, WHOLE, vec2(0.08, 0.74), vec2(0.0, 0.2))
+            block(mut s, WHOLE, vec2(0.74, 1.0), WHOLE)
+            if !beside[0] {
+                block(mut s, vec2(0.0, 0.18), vec2(0.08, 0.74), vec2(0.2, 0.94))
+            }
+            if !beside[1] {
+                block(mut s, vec2(0.82, 1.0), vec2(0.08, 0.74), vec2(0.2, 0.94))
+            }
+        },
+        CHIMNEY => block(mut s, vec2(0.12, 0.88), WHOLE, vec2(0.12, 0.88)),
+        MOUNTED_FISH => block(mut s, vec2(0.04, 0.96), vec2(0.26, 0.74), vec2(0.0, 0.12)),
+        WEATHERVANE => {
+            round(mut s, 0.5, 0.5, 0.035, vec2(0.0, 0.98))
+            block(mut s, vec2(0.12, 0.88), vec2(0.56, 0.9), vec2(0.485, 0.515))
+        },
+        CAIRN => {
+            round(mut s, 0.5, 0.5, 0.32, vec2(0.0, 0.34))
+            round(mut s, 0.5, 0.5, 0.2, vec2(0.34, 0.74))
+        },
+        FURNACE => if upper {
+            round(mut s, 0.5, 0.5, 0.4, vec2(0.0, 0.4))
+            round(mut s, 0.5, 0.5, 0.14, vec2(0.4, 0.62))
+        } else {
+            block(mut s, vec2(0.04, 0.96), WHOLE, vec2(0.04, 0.96))
+        },
+        LOOM => {
+            let top = if upper {
+                0.52
+            } else {
+                1.0
+            }
+            block(mut s, vec2(0.04, 0.12), vec2(0.0, top), vec2(0.4, 0.6))
+            block(mut s, vec2(0.88, 0.96), vec2(0.0, top), vec2(0.4, 0.6))
+            block(mut s, vec2(0.12, 0.88), if upper {
+                vec2(0.38, 0.48)
+            } else {
+                vec2(0.3, 0.38)
+            }, vec2(0.42, 0.58))
+            block(mut s, vec2(0.16, 0.84), if upper {
+                vec2(0.0, 0.38)
+            } else {
+                vec2(0.38, 1.0)
+            }, vec2(0.49, 0.51))
+        },
+        RACK => {
+            let top = if upper {
+                0.5
+            } else {
+                1.0
+            }
+            for i in 0..4 {
+                let x = 0.06 + (i % 2).to_f32() * 0.82
+                let z = 0.22 + (i / 2).to_f32() * 0.5
+                block(mut s, vec2(x, x + 0.06), vec2(0.0, top), vec2(z, z + 0.06))
+            }
+            if upper {
+                for i in 0..2 {
+                    let z = 0.23 + i.to_f32() * 0.5
+                    block(mut s, vec2(0.0, 1.0), vec2(0.4, 0.45), vec2(z, z + 0.04))
+                }
+            }
+        },
+        TUB => round(mut s, 0.5, 0.5, 0.4, vec2(0.0, 0.58)),
+        _ => {},
+    }
+    s
+}
+
+/// The true form of a piece, for aiming and for a plain picture.
+pub fn solid(look: u32, joins: u32) -> Solid {
+    let shape = shape_of(item(look))
+    if shape < 0 {
+        furnishing(look, joins)
+    } else {
+        cut(look, joins, shape)
+    }
+}
+
+/// The form a body meets. Simpler where legs and gaps would only catch feet,
+/// and closed where nobody should climb: rails reach from floor to top.
+pub fn bulk(look: u32, joins: u32) -> Solid {
+    let id = item(look)
+    let shape = shape_of(id)
+    let mut s = hollow(quarter(look))
+    if shape == BLOCK || id == PIER_POST || id == PIER_DECK {
+        s.turn = 0
+        block(mut s, WHOLE, WHOLE, WHOLE)
+        return s
+    }
+    if shape == RAILING || id == FENCE {
+        s.turn = 0
+        block(mut s, vec2(0.42, 0.58), WHOLE, vec2(0.42, 0.58))
+        arms(mut s, spread(look, joins), 0.037, WHOLE)
+        return s
+    }
+    match id {
+        BENCH => block(mut s, WHOLE, vec2(0.0, 0.92), vec2(0.14, 0.86)),
+        TABLE => block(mut s, WHOLE, vec2(0.0, 0.76), WHOLE),
+        CHAIR => {
+            block(mut s, vec2(0.27, 0.73), vec2(0.0, 0.47), vec2(0.27, 0.73))
+            block(mut s, vec2(0.27, 0.73), vec2(0.47, 0.96), vec2(0.27, 0.31))
+        },
+        BED => {
+            block(mut s, WHOLE, vec2(0.0, 0.5), WHOLE)
+            if far(look) {
+                block(mut s, WHOLE, vec2(0.5, 0.98), vec2(0.0, 0.07))
+            }
+        },
+        LADDER => block(mut s, vec2(0.12, 0.88), WHOLE, vec2(0.0, 0.12)),
+        _ => return solid(look, joins),
+    }
+    s
+}
+
+// ---- Turning ----
+// From the world into the space where the parts are written.
+fn enter(turn: i32, p: vec3, pivot: f32) -> vec3 {
+    let q = match turn & 3 {
+        0 => p,
+        1 => vec3(p.z, p.y, pivot - p.x),
+        2 => vec3(pivot - p.x, p.y, pivot - p.z),
+        _ => vec3(pivot - p.z, p.y, p.x),
+    }
+    if turn & 4 != 0 {
+        vec3(q.x, pivot - q.y, q.z)
+    } else {
+        q
+    }
+}
+
+/// Back into the world. A pivot of one turns places, zero directions.
+pub fn leave(turn: i32, p: vec3, pivot: f32) -> vec3 {
+    let q = if turn & 4 != 0 {
+        vec3(p.x, pivot - p.y, p.z)
+    } else {
+        p
+    }
+    match turn & 3 {
+        0 => q,
+        1 => vec3(pivot - q.z, q.y, q.x),
+        2 => vec3(pivot - q.x, q.y, pivot - q.z),
+        _ => vec3(q.z, q.y, pivot - q.x),
+    }
+}
+
+// ---- Aiming ----
+fn slab(p: f32, d: f32, low: f32, high: f32) -> vec2 {
+    // A ray parallel to a shared face belongs to just one of the two cells.
+    if d == 0.0 {
+        if p < low || p >= high {
+            return vec2(BEYOND, -BEYOND)
+        }
+        return vec2(-BEYOND, BEYOND)
+    }
+    let a = (low - p) / d
+    let b = (high - p) / d
+    vec2(min(a, b), max(a, b))
+}
+
+/// An upright cylinder standing on the origin.
+pub fn cylinder(start: vec3, ray: vec3, r: f32, height: f32) -> Contact {
+    let horizontal = dot(ray.xz, ray.xz)
+    if horizontal == 0.0 {
+        if start.xz.len_sq() > r * r || ray.y == 0.0 {
+            return miss()
+        }
+        let cap = if ray.y < 0.0 {
+            height
+        } else {
+            0.0
+        }
+        return Contact { distance: (cap - start.y) / ray.y, normal: vec3(0.0, -sign(ray.y), 0.0) }
+    }
+    let proj = -dot(start.xz, ray.xz)
+    let det = proj * proj - horizontal * (dot(start.xz, start.xz) - r * r)
+    if det < 0.0 {
+        return miss()
+    }
+    let root = sqrt(det)
+    let side = (proj - root) / horizontal
+    let exit = (proj + root) / horizontal
+    if abs(ray.y) > 0.000001 {
+        let low = -start.y / ray.y
+        let high = (height - start.y) / ray.y
+        let cap = min(low, high)
+        if side > max(low, high) || cap > exit {
+            return miss()
+        }
+        if cap > side {
+            return Contact { distance: cap, normal: vec3(0.0, -sign(ray.y), 0.0) }
+        }
+    } else if start.y < 0.0 || start.y > height {
+        return miss()
+    }
+    let radial = start + ray * side
+    Contact { distance: side, normal: vec3(radial.x, 0.0, radial.z).normalize() }
+}
+
+// The stretch of a ray inside a convex part, with the face it enters by.
+@copy
+struct Stretch {
+    from: f32,
+    to: f32,
+    normal: vec3,
+}
+
+fn within(p: Part, start: vec3, ray: vec3) -> Stretch {
+    let x = slab(start.x, ray.x, p.lo.x, p.hi.x)
+    let y = slab(start.y, ray.y, p.lo.y, p.hi.y)
+    let z = slab(start.z, ray.z, p.lo.z, p.hi.z)
+    let from = max(x.x, max(y.x, z.x))
+    let normal = if from == y.x {
+        vec3(0.0, -sign(ray.y), 0.0)
+    } else if from == x.x {
+        vec3(-sign(ray.x), 0.0, 0.0)
+    } else {
+        vec3(0.0, 0.0, -sign(ray.z))
+    }
+    Stretch { from, to: min(x.y, min(y.y, z.y)), normal }
+}
+
+// Keep what lies below a plane: face.y + dot(n, p) <= 0 with n = (face.x, up, face.z).
+fn clip(mut s: Stretch, start: vec3, ray: vec3, n: vec3, w: f32) {
+    let value = dot(n, start) + w
+    let slope = dot(n, ray)
+    if slope == 0.0 {
+        if value > 0.0 {
+            s.from = BEYOND
+        }
+        return
+    }
+    let t = -value / slope
+    if slope > 0.0 {
+        s.to = min(s.to, t)
+    } else if t > s.from {
+        s.from = t
+        s.normal = n.normalize()
+    }
+}
+
+fn reached(s: Stretch) -> Contact {
+    if s.from > s.to {
+        miss()
+    } else {
+        Contact { distance: s.from, normal: s.normal }
+    }
+}
+
+fn strike(p: Part, start: vec3, ray: vec3) -> Contact {
+    if p.form == ROUND {
+        let mid = (p.lo + p.hi) * 0.5
+        return cylinder(start - vec3(mid.x, p.lo.y, mid.z), ray, (p.hi.x - p.lo.x) * 0.5, p.hi.y - p.lo.y)
+    }
+    let mut s = within(p, start, ray)
+    if p.form >= SLOPE && p.form != VAULT {
+        clip(mut s, start, ray, vec3(-p.rise.x, 1.0, -p.rise.z), -p.rise.y)
+        clip(mut s, start, ray, vec3(p.rise.x, -1.0, p.rise.z), p.rise.y - p.depth)
+        if p.form != SLOPE {
+            clip(mut s, start, ray, vec3(-p.side.x, 0.0, -p.side.z), -p.side.y)
+        }
+        return reached(s)
+    }
+    if p.form == BOX || s.from > s.to {
+        return reached(s)
+    }
+    // Leave out the stretch inside the opening.
+    let flat = vec2(ray.y, ray.z)
+    let to = vec2(start.y, start.z - 1.0)
+    let size = dot(flat, flat)
+    let proj = -dot(to, flat)
+    let det = proj * proj - size * (dot(to, to) - SPRING * SPRING)
+    if size == 0.0 {
+        return if dot(to, to) < SPRING * SPRING {
+            miss()
+        } else {
+            reached(s)
+        }
+    }
+    if det <= 0.0 {
+        return reached(s)
+    }
+    let root = sqrt(det)
+    let gone = (proj + root) / size
+    if (proj - root) / size > s.from || gone < s.from {
+        return reached(s)
+    }
+    if gone > s.to {
+        return miss()
+    }
+    let edge = to + flat * gone
+    Contact { distance: gone, normal: vec3(0.0, -edge.x, -edge.y) / SPRING }
+}
+
+pub fn nearer(a: Contact, b: Contact) -> Contact {
+    if b.distance >= 0.0 && b.distance < a.distance {
+        b
+    } else {
+        a
+    }
+}
+
+/// Where a ray meets a piece. `start` counts from the piece's lower corner.
+/// Negative distances mean the eye is inside.
+pub fn trace(s: Solid, start: vec3, ray: vec3) -> Contact {
+    let from = enter(s.turn, start, 1.0)
+    let way = enter(s.turn, ray, 0.0)
+    let mut best = miss()
+    for i in 0usize..s.count {
+        let hit = strike(s.parts[i], from, way)
+        best = if s.count == 1usize {
+            hit
+        } else {
+            nearer(best, hit)
+        }
+    }
+    best.normal = leave(s.turn, best.normal, 0.0)
+    best
+}
+
+// ---- Bodies ----
+fn plane(rise: vec3, x: f32, z: f32) -> f32 {
+    rise.y + rise.x * x + rise.z * z
+}
+
+// The other slope of a corner.
+fn partner(p: Part) -> vec3 {
+    match p.form {
+        HIP => p.rise + p.side,
+        VALLEY => p.rise - p.side,
+        _ => p.rise,
+    }
+}
+
+// The height of a slope at the end of the body that lies `way` along it.
+fn reach(rise: vec3, at: vec3, r: f32, way: f32, p: Part) -> f32 {
+    let u = clamp(at.x + sign(rise.x) * r * way, p.lo.x, p.hi.x)
+    let v = clamp(at.z + sign(rise.z) * r * way, p.lo.z, p.hi.z)
+    plane(rise, u, v)
+}
+
+// The height under the middle of a body. Beyond the high edge a slope ends,
+// beyond the low edge it runs on into the next piece of the ramp.
+fn level(rise: vec3, at: vec3, p: Part) -> f32 {
+    let u = if rise.x > 0.0 {
+        min(at.x, p.hi.x)
+    } else {
+        max(at.x, p.lo.x)
+    }
+    let v = if rise.z > 0.0 {
+        min(at.z, p.hi.z)
+    } else {
+        max(at.z, p.lo.z)
+    }
+    plane(rise, u, v)
+}
+
+/// The stretch of height a part fills around an upright body of half width
+/// `r`, and one where the body meets it at all. A slope carries the body at
+/// its middle, so a run of slopes is one even ramp.
+pub fn column(s: Solid, i: usize, x: f32, z: f32, r: f32) -> vec3 {
+    let p = s.parts[i]
+    let at = enter(s.turn & 3, vec3(x, 0.0, z), 1.0)
+    if at.x + r <= p.lo.x || at.x - r >= p.hi.x || at.z + r <= p.lo.z || at.z - r >= p.hi.z {
+        return vec3(0.0)
+    }
+    let over = s.turn & 4 != 0
+    let mut low = p.lo.y
+    let mut high = p.hi.y
+    if p.form == ROUND {
+        let mid = (p.lo + p.hi) * 0.5
+        let reach = r + (p.hi.x - p.lo.x) * 0.5
+        if vec2(at.x - mid.x, at.z - mid.z).len_sq() >= reach * reach {
+            return vec3(0.0)
+        }
+    } else if p.form == VAULT {
+        let far = 1.0 - max(0.0, at.z - r)
+        low = sqrt(max(0.0, SPRING * SPRING - far * far))
+    } else if p.form != BOX {
+        let other = partner(p)
+        let valley = p.form == VALLEY
+        let way = if over {
+            1.0
+        } else {
+            -1.0
+        }
+        let mut middle = level(p.rise, at, p)
+        let mut end = reach(p.rise, at, r, way, p)
+        if valley {
+            middle = max(middle, level(other, at, p))
+            end = max(end, reach(other, at, r, way, p))
+        } else {
+            middle = min(middle, level(other, at, p))
+            end = min(end, reach(other, at, r, way, p))
+        }
+        if over {
+            high = min(high, end)
+            low = max(low, middle - p.depth)
+        } else {
+            high = min(high, middle)
+            low = max(low, end - p.depth)
+        }
+    }
+    if over {
+        return vec3(1.0 - high, 1.0 - low, 1.0)
+    }
+    vec3(low, high, 1.0)
+}
+
+fn inside(p: Part, at: vec3) -> bool {
+    if at.x < p.lo.x || at.x > p.hi.x || at.y < p.lo.y || at.y > p.hi.y || at.z < p.lo.z || at.z > p.hi.z {
+        return false
+    }
+    match p.form {
+        ROUND => {
+            let mid = (p.lo + p.hi) * 0.5
+            let r = (p.hi.x - p.lo.x) * 0.5
+            vec2(at.x - mid.x, at.z - mid.z).len_sq() <= r * r
+        },
+        SLOPE | HIP | VALLEY => {
+            let y = plane(p.rise, at.x, at.z)
+            at.y <= y && at.y >= y - p.depth && plane(p.side, at.x, at.z) >= 0.0
+        },
+        VAULT => vec2(at.y, at.z - 1.0).len_sq() >= SPRING * SPRING,
+        _ => true,
+    }
+}
+
+/// Whether a point in the cell lies in the piece.
+pub fn holds(s: Solid, point: vec3) -> bool {
+    let at = enter(s.turn, point, 1.0)
+    for i in 0usize..s.count {
+        if inside(s.parts[i], at) {
+            return true
+        }
+    }
+    false
+}
+
+/// Which sixteenths of a face the piece fills. Faces are -X, +X, -Z, +Z, -Y
+/// and +Y. The bits run along the first remaining axis, then the second.
+pub fn covers(look: u32, joins: u32, face: i32) -> u32 {
+    if shape_of(item(look)) == BLOCK && voice(item(look)) != TRUNK {
+        return 0xffffu32
+    }
+    let s = solid(look, joins)
+    let mut mask = 0u32
+    let near = if face % 2 == 0 {
+        0.001
+    } else {
+        0.999
+    }
+    for i in 0..16 {
+        let a = (i % 4).to_f32() * 0.25 + 0.125
+        let b = (i / 4).to_f32() * 0.25 + 0.125
+        let point = match face / 2 {
+            0 => vec3(near, a, b),
+            1 => vec3(a, b, near),
+            _ => vec3(a, near, b),
+        }
+        if holds(s, point) {
+            mask |= 1u32 << i.to_u32()
+        }
+    }
+    mask
+}
+
+/// The quarter a level direction points to.
+// ---- Facing ----
+pub fn heading(way: vec3) -> i32 {
+    if abs(way.x) > abs(way.z) {
+        if way.x > 0.0 {
+            1
+        } else {
+            3
+        }
+    } else if way.z > 0.0 {
+        2
+    } else {
+        0
+    }
+}
+
+/// How often the slot in the hand was turned: quarters, then 4 for each
+/// turning over. Logs and posts have three axes to turn over to.
+pub const OVER: i32 = 4
+
+/// The look of a new piece. `normal` is the face aimed at, `height` where on
+/// it from 0 to 1, `ray` the way the player looks.
+pub fn pose(g: Pieces, cell: u32, id: i32, tone: i32, choice: i32, normal: vec3, height: f32, ray: vec3, spin: i32) -> u32 {
+    let shape = shape_of(id)
+    let flag = flags(id)
+    let over = spin / OVER
+    let mut q = (heading(ray) + spin) % 4
+    let mut flip = over % 2 == 1
+    let mut mount = 0
+    let mut state = choice << 3
+    let upper = normal.y < -0.5 || abs(normal.y) <= 0.5 && height > 0.5
+    if shape == POST || voice(id) == TRUNK && shape == BLOCK {
+        let axis = if abs(normal.y) > 0.5 {
+            0
+        } else {
+            2 - heading(normal) % 2
+        }
+        return compose(id, (axis + over) % 3 << 3, 0, tone)
+    }
+    if shape == PAVING {
+        mount = if abs(normal.y) > 0.5 {
+            0
+        } else {
+            1
+        }
+        flip = flip != (normal.y < -0.5)
+    }
+    if shape == SLAB || id == TRAPDOOR {
+        flip = flip != upper
+    }
+    if shape == STAIR {
+        flip = flip != (normal.y < -0.5)
+    }
+    if shape == EAVE && upper {
+        state |= 4
+    }
+    if flag & (MURAL | HANGS) != 0u32 {
+        if normal.y < -0.5 && flag & HANGS != 0u32 || flag & (MURAL | FLOOR) == 0u32 {
+            mount = 2
+        } else if flag & MURAL != 0u32 && (abs(normal.y) <= 0.5 || flag & FLOOR == 0u32) {
+            mount = 1
+        }
+    }
+    if mount == 1 && abs(normal.y) <= 0.5 {
+        q = heading(-normal)
+    }
+    if id == PLANK_DOOR || id == GLAZED_DOOR {
+        // The second of two doors has its hinges on the other side.
+        let other = at(g, toward(cell, q + 3))
+        flip = flip != (item(other) == id && quarter(other) == q && !flipped(other))
+    }
+    if shape < 0 && !(id == PLANK_DOOR || id == GLAZED_DOOR || id == FIELD_GATE || id == TRAPDOOR) {
+        flip = false
+    }
+    if flag & BURNS != 0u32 {
+        state |= 2
+    }
+    compose(id, q | if flip {
+        4
+    } else {
+        0
+    } | mount << 3, state, tone)
+}
+
+test "rays, points and bodies agree about every shape" {
+    let mut seed = 1u32
+    let mut hits = 0
+    let mut grazed = 0
+    let mut fail = 0
+    for id in 2..ITEMS.to_i32() {
+        if !placeable(id) {
+            continue
+        }
+        let m = material_of(id)
+        if m > 3 && m != 10 && m != 24 && m != 31 && m != 33 {
+            continue
+        }
+        for variant in 0..48 {
+            let shape = shape_of(id)
+            let turn = variant % 4 | variant / 4 % 2 << 2 | variant / 8 % 3 << 3
+            let state = variant / 24 % 2 | variant / 12 % 2 << 2
+            let joins = if shape == STAIR || shape == WEDGE || shape == ROOF || shape == EAVE {
+                (variant / 8).to_u32() << BEND
+            } else {
+                variant.to_u32() * 37u32 & 0x63fu32
+            }
+            let look = compose(id, turn, state, 0)
+            let s = solid(look, joins)
+            assert s.count > 0usize && s.count <= 9usize
+            for k in 0..6 {
+                seed = seed.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+                let a = (seed >> 8u32 & 1023u32).to_f32() / 1023.0
+                let b = (seed >> 18u32 & 1023u32).to_f32() / 1023.0
+                let angle = (seed & 255u32).to_f32() * 0.0245
+                let start = vec3(0.5 + 2.0 * angle.cos(), 1.9 * a - 0.4, 0.5 + 2.0 * angle.sin())
+                let aim = vec3(0.1 + 0.8 * b, 0.1 + 0.8 * a, 0.9 - 0.8 * b)
+                let ray = (aim - start).normalize()
+                let hit = trace(s, start, ray)
+                // March along the ray and note where it first enters.
+                let mut t = 0.9
+                let mut first = BEYOND
+                while t < 3.6 {
+                    if holds(s, start + ray * t) {
+                        first = t
+                        break
+                    }
+                    t += 0.004
+                }
+                if first < BEYOND {
+                    hits += 1
+                    if hit.distance > first + 0.002 {
+                        fail += 1
+                    }
+                }
+                if hit.distance < BEYOND {
+                    let n = hit.normal
+                    if hit.distance < 0.0 || abs(n.len() - 1.0) > 0.001 || dot(n, ray) > 0.001 {
+                        fail += 1
+                    }
+                    // Just inside the face there is matter, but for rays that
+                    // only graze an edge.
+                    if !holds(s, start + ray * hit.distance - n * 0.0006) {
+                        grazed += 1
+                    }
+                }
+            }
+        }
+    }
+    assert fail == 0 && hits > 9000 && grazed * 200 < hits
+}
+
+test "a body stands where the form carries it" {
+    let mut fail = 0
+    for id in 2..ITEMS.to_i32() {
+        let shape = shape_of(id)
+        if !placeable(id) || shape >= 0 && material_of(id) != PINE_BOARDS && material_of(id) != GLASS && material_of(id) != STONE_BRICK {
+            continue
+        }
+        for variant in 0..24 {
+            let turn = variant % 4 | variant / 4 % 2 << 2
+            let joins = if shape == STAIR || shape == WEDGE || shape == ROOF || shape == EAVE {
+                (variant / 4).to_u32() << BEND
+            } else {
+                3u32
+            }
+            let look = compose(id, turn, 0, 0)
+            let s = solid(look, joins)
+            for k in 0..49 {
+                let x = 0.04 + (k % 7).to_f32() * 0.153
+                let z = 0.04 + (k / 7).to_f32() * 0.153
+                // A needle finds exactly what the points find.
+                let mut top = -1.0
+                let mut under = 2.0
+                for i in 0usize..s.count {
+                    let c = column(s, i, x, z, 0.0001)
+                    if c.z > 0.0 && c.y > c.x + 0.001 {
+                        top = max(top, c.y)
+                        under = min(under, c.x)
+                    }
+                }
+                let mut high = -1.0
+                let mut low = 2.0
+                for y in 0..201 {
+                    let v = y.to_f32() * 0.005
+                    if holds(s, vec3(x, v, z)) {
+                        high = max(high, v)
+                        low = min(low, v)
+                    }
+                }
+                if abs(high - top) > 0.012 || abs(low - under) > 0.012 {
+                    fail += 1
+                }
+            }
+        }
+    }
+    assert fail == 0
+}
+
+test "turning a piece turns its form" {
+    let id = shaped(PINE_BOARDS, STAIR)
+    // The high tread of quarter q lies on the side q names.
+    for q in 0..4 {
+        let s = solid(compose(id, q, 0, 0), 0u32)
+        let away = step(q)
+        let side = vec3(away.x.to_f32(), 0.0, away.z.to_f32())
+        assert holds(s, vec3(0.5, 0.95, 0.5) + side * 0.4) && !holds(s, vec3(0.5, 0.95, 0.5) - side * 0.4)
+        let f = solid(compose(id, q | 4, 0, 0), 0u32)
+        assert holds(f, vec3(0.5, 0.05, 0.5) + side * 0.4) && !holds(f, vec3(0.5, 0.05, 0.5) - side * 0.4) && holds(f, vec3(0.5, 0.95, 0.5) - side * 0.4)
+        let v = vec3(0.3, 0.2, 0.9)
+        assert (leave(q | 4, enter(q | 4, v, 1.0), 1.0) - v).len() < 0.00001
+    }
+    assert covers(compose(id, 0, 0, 0), 0u32, 2) == 0xffffu32 && covers(compose(id, 0, 0, 0), 0u32, 4) == 0xffffu32
+    assert covers(compose(id, 0, 0, 0), 0u32, 5) == 0x000fu32 && covers(compose(id, 2, 0, 0), 0u32, 5) == 0xf000u32
+    assert covers(compose(shaped(PINE_BOARDS, SLAB), 4, 0, 0), 0u32, 2) == 0xff00u32
+}
+
+fn lay(mut g: Pieces, x: i32, y: i32, z: i32, shape: i32, turn: i32) -> u32 {
+    let cell = key(x, y, z)
+    put(mut g, cell, compose(shaped(PINE_BOARDS, shape), turn, 0, 0))
+    cell
+}
+
+fn see(g: Pieces, x: i32, y: i32, z: i32) -> u32 {
+    let cell = key(x, y, z)
+    joins(g, cell, at(g, cell))
+}
+
+test "corners, ridges, returns and gables come from the neighbours" {
+    let mut g = empty()
+    // A square of roofs that all rise inward has four hips.
+    for i in 0..5 {
+        lay(mut g, i, 0, 0, ROOF, 2)
+        lay(mut g, i, 0, 4, ROOF, 0)
+    }
+    for i in 1..4 {
+        lay(mut g, 0, 0, i, ROOF, 1)
+        lay(mut g, 4, 0, i, ROOF, 3)
+    }
+    let corners = [bend(see(g, 0, 0, 0)), bend(see(g, 4, 0, 0)), bend(see(g, 0, 0, 4)), bend(see(g, 4, 0, 4))]
+    for i in 0usize..4usize {
+        assert corners[i] == OUTER_LEFT || corners[i] == OUTER_RIGHT
+        let x = (i % 2usize).to_i32() * 4
+        let z = (i / 2usize).to_i32() * 4
+        let cell = key(x, 0, z)
+        let s = solid(at(g, cell), see(g, x, 0, z))
+        let near = vec3(if x == 0 {
+            0.9
+        } else {
+            0.1
+        }, 0.7, if z == 0 {
+            0.9
+        } else {
+            0.1
+        })
+        assert holds(s, near) && !holds(s, vec3(1.0 - near.x, 0.7, near.z)) && !holds(s, vec3(near.x, 0.7, 1.0 - near.z))
+    }
+    assert bend(see(g, 2, 0, 0)) == STRAIGHT && bend(see(g, 0, 0, 2)) == STRAIGHT
+    // The same square turned outward has four valleys.
+    clear(mut g)
+    for i in 0..5 {
+        lay(mut g, i, 0, 0, STAIR, 0)
+        lay(mut g, i, 0, 4, STAIR, 2)
+    }
+    for i in 1..4 {
+        lay(mut g, 0, 0, i, STAIR, 3)
+        lay(mut g, 4, 0, i, STAIR, 1)
+    }
+    assert bend(see(g, 0, 0, 0)) == INNER_LEFT && bend(see(g, 4, 0, 0)) == INNER_RIGHT
+    // A ridge over an odd span, and a gable over the wall below it.
+    clear(mut g)
+    for x in 0..3 {
+        lay(mut g, x, 1, 0, ROOF, 2)
+        lay(mut g, x, 2, 1, ROOF, 0)
+        lay(mut g, x, 1, 2, ROOF, 0)
+        lay(mut g, 0, 0, x, PANEL, 3)
+    }
+    assert bend(see(g, 1, 2, 1)) == RIDGE && bend(see(g, 1, 1, 0)) == STRAIGHT
+    assert see(g, 0, 1, 0) & (GABLE_LEFT | GABLE_RIGHT) == GABLE_RIGHT && see(g, 0, 1, 2) & (GABLE_LEFT | GABLE_RIGHT) == GABLE_LEFT
+    assert see(g, 1, 1, 0) & (GABLE_LEFT | GABLE_RIGHT) == 0u32
+    // Thin walls close their corner, fences look for company.
+    lay(mut g, 10, 0, 0, PANEL, 0)
+    lay(mut g, 10, 0, 1, PANEL, 3)
+    assert see(g, 10, 0, 0) == RETURN_LEFT
+    lay(mut g, 20, 0, 0, RAILING, 0)
+    lay(mut g, 21, 0, 0, RAILING, 1)
+    lay(mut g, 21, 0, 1, BLOCK, 0)
+    assert see(g, 20, 0, 0) == 2u32 && see(g, 21, 0, 0) == 9u32
+    let lone = lay(mut g, 30, 0, 0, RAILING, 1)
+    assert joins(g, lone, at(g, lone)) == 0u32 && spread(at(g, lone), 0u32) == 12u32
+}
+
+test "a new piece faces the player and follows the face aimed at" {
+    let g = empty()
+    let cell = key(0, 0, 0)
+    let north = vec3(0.2, -0.3, -0.9)
+    let up = vec3(0.0, 1.0, 0.0)
+    assert quarter(pose(g, cell, shaped(PINE_BOARDS, STAIR), 0, 0, up, 0.0, north, 0)) == 0
+    assert quarter(pose(g, cell, shaped(PINE_BOARDS, STAIR), 0, 0, up, 0.0, vec3(1.0, 0.0, 0.2), 1)) == 2
+    assert flipped(pose(g, cell, shaped(PINE_BOARDS, STAIR), 0, 0, up, 0.0, north, OVER)) && flipped(pose(g, cell, shaped(PINE_BOARDS, STAIR), 0, 0, -up, 0.0, north, 0))
+    let side = vec3(0.0, 0.0, 1.0)
+    assert !flipped(pose(g, cell, shaped(PINE_BOARDS, SLAB), 0, 0, side, 0.3, north, 0)) && flipped(pose(g, cell, shaped(PINE_BOARDS, SLAB), 0, 0, side, 0.7, north, 0))
+    assert mount(pose(g, cell, 2, 0, 0, up, 0.0, north, 0)) == 0 && mount(pose(g, cell, 2, 0, 0, side, 0.0, north, 0)) == 2
+    assert mount(pose(g, cell, 2, 0, 0, vec3(1.0, 0.0, 0.0), 0.0, north, 0)) == 1 && mount(pose(g, cell, 2, 0, 0, up, 0.0, north, OVER)) == 1
+    let torch = pose(g, cell, TORCH, 0, 0, side, 0.5, vec3(1.0, 0.0, -0.1), 0)
+    assert mount(torch) == 1 && quarter(torch) == 0 && lit(torch)
+    assert mount(pose(g, cell, LANTERN, 0, 0, -up, 0.5, north, 0)) == 2 && mount(pose(g, cell, LADDER, 0, 0, up, 0.5, north, 0)) == 1
+    assert pose(g, cell, 3, 0, 0, up, 0.0, north, 0) == 3u32
+}

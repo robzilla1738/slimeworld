@@ -1,453 +1,168 @@
-//! Stereo woodland, cave and action sounds. All clocks are local to their
-//! source so f32 time keeps sample precision even after hours of play.
+//! What the audio engine is told. Nothing here makes a sound: events become
+//! cues at a place in the world, and once a frame the listener's situation
+//! is written to the stage. The engine decides how both sound from here.
 
-const STEP: i32 = 1
-
-const CHOP: i32 = 2
-
-const STONE: i32 = 3
-
-const SOIL: i32 = 4
-
-const PLACE: i32 = 5
-
-const SPLASH: i32 = 6
-
-const CRAFT: i32 = 7
-
-const SELECT: i32 = 8
-
-const LAND: i32 = 9
-
-const BOARD: i32 = 10
-
-const BRICK: i32 = 11
-
-const LANTERN: i32 = 12
-
-const SWING: i32 = 13
-
-const HINGE: i32 = 14
-
-const CRASH: i32 = 15
-
-const SPLINTER: i32 = 16
-
-const GRAVEL: i32 = 17
-
-const CLAY: i32 = 18
-
-const CLOD: i32 = 19
-
-const SHARD: i32 = 20
-
-const NEEDLES: i32 = 21
-
-const DEER: i32 = 22
-
-const WOLF: i32 = 23
-
-const BOAR: i32 = 24
-
-const SPIDER: i32 = 25
-
-const ASH: i32 = 26
-
-const BLOW: i32 = 27
-
-const HURT: i32 = 28
-
-const EAT: i32 = 29
-
-const PAW: i32 = 30
-
-const DRAW: i32 = 31
-
-const PARRY: i32 = 32
-
-@copy
-struct Voice {
-    id: i32,
-    age: f32,
-    duration: f32,
-    speed: f32,
-    pan: f32,
-    gain: f32,
-    last: f32,
-    low: f32,
-    middle: f32,
-    grit: f32,
-    seed: u32,
+use cues.{
+    Cue,
+    CUE,
+    SELF,
+    STAGE,
+    EAR_X,
+    EAR_Y,
+    EAR_Z,
+    YAW,
+    STORM,
+    GUST,
+    WIND,
+    DAYLIGHT,
+    HOUR,
+    SHORE,
+    SHORE_X,
+    SHORE_Z,
+    BURIAL,
+    REALM,
+    BIOME,
+    CANOPY,
+    FIRE,
+    FIRE_X,
+    FIRE_Y,
+    FIRE_Z,
+    HEALTH,
+    EXERTION,
+    SUBMERGED,
+    THREAT,
+    AIRSPEED,
+    HEIGHT,
+    STEP,
+    CHOP,
+    STONE,
+    SOIL,
+    PLACE,
+    SPLASH,
+    CRAFT,
+    SELECT,
+    LAND,
+    BOARD,
+    BRICK,
+    LANTERN,
+    SWING,
+    HINGE,
+    CRASH,
+    THUNDER,
 }
 
-@copy
-struct Bank {
-    wind: f32,
-    rumble: f32,
-    leaves: f32,
-    surf: f32,
-    gust: f32,
-    swell: f32,
-    ripple: f32,
-    drop_time: f32,
-    drop_hz: f32,
-    drop_gap: f32,
-    call_time: f32,
-    call_hz: f32,
-    call_gap: f32,
-    turn: f32,
-    span: f32,
-    count: i32,
-    cricket: f32,
-    pause: f32,
-}
+use sandbox.{Game, Tree, biome, ground}
 
-@copy
-struct Fire {
-    seed: u32,
-    intensity: f32,
-    direction: f32,
-    level: f32,
-    pan: f32,
-    draft: f32,
-    low: f32,
-    body: f32,
-    hiss: f32,
-    rumble: f32,
-    coals: vec2,
-    sparks: vec2,
-    next: f32,
-    age: f32,
-    pitch: f32,
-    strength: f32,
-    side: f32,
-}
+use crate.fracture.{remains}
 
-struct Seep {
-    age: f32,
-    gap: f32,
-    pitch: f32,
-    gain: f32,
-    pan: f32,
-    follow: f32,
-    air: f32,
-    low: f32,
-    body: f32,
-    spray: f32,
-    flow: f32,
-}
+use crate.valley.{ramp}
 
-struct Cavern {
-    pool: Seep,
-    ledge: Seep,
-    scatter: [vec2; 1024],
-    walls: [vec4; 4096],
-    cursor: usize,
-    tone: vec4,
-    bass: vec2,
-    seed: u32,
-}
+use crate.weather.{bolt, climate}
 
 /// A zeroed Sound is ready to use.
 pub struct Sound {
-    voices: [Voice; 24],
-    banks: [Bank; 2],
-    fire: Fire,
-    seed: u32,
+    /// What happened since the engine last listened.
+    queue: [Cue; 96],
+    pending: usize,
+    pub stage: [f32; 128],
+    /// Surface underfoot and the item in hand, for sounds reported by number.
+    surface: f32,
+    item: f32,
+    hush: f32,
     foot: f32,
-    shore: f32,
-    light: f32,
-    gain: f32,
-    trail: [f32; 4096],
-    cursor: usize,
-    reflected: f32,
-    rumble: vec2,
-    release: vec2,
-    depth: f32,
-    cave: Cavern,
+    afloat: bool,
+    /// Metres a second downwards, which decides how hard water is hit.
+    fall: f32,
+    alarm: f32,
+    bolt: i32,
+    eye: vec3,
 }
 
-fn noise(mut seed: u32) -> f32 {
-    seed = seed.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
-    (seed >> 8u32).to_f32() * (1.0 / 8388608.0) - 1.0
-}
-
-// Fold each turn onto [-pi/2, pi/2] so the audio callback needs only a
-// short sine polynomial even when many fragments land together.
-fn wave(cycles: f32) -> f32 {
-    let phase = cycles + 0.25
-    let x = 1.57079633 * (1.0 - 4.0 * abs(phase - phase.floor() - 0.5))
-    let q = x * x
-    x * (1.0 - q * (0.16666667 - q * (0.00833333 - q * (0.00019841 - 0.000002756 * q))))
-}
-
-fn approach(mut value: f32, target: f32, k: f32) {
-    value += (target - value) * k
-}
-
-// Chirps come in short, irregular phrases, with a curling pitch glide.
-fn bird(mut b: Bank, dt: f32, mut seed: u32) -> f32 {
-    b.call_time += dt
-    if b.call_time > b.call_gap {
-        b.call_time = 0.0
-        if b.count == 0 {
-            b.span = 0.0
-            let pause = 9.0 + 5.8 * noise(mut seed)
-            b.call_gap = if b.call_hz == 0.0 {
-                0.34 * pause
-            } else {
-                pause
-            }
-            b.count = 2 + ((noise(mut seed) + 1.0) * 2.0).trunc_i32()
-            b.call_hz = 2380.0 + 670.0 * noise(mut seed)
-            return 0.0
-        }
-        b.span = 0.121 + 0.054 * noise(mut seed)
-        b.turn = 0.21 * noise(mut seed)
-        b.call_gap = b.span + 0.086 + 0.065 * noise(mut seed)
-        b.count -= 1
-    }
-    if b.call_time >= b.span {
-        return 0.0
-    }
-    let u = b.call_time / b.span
-    let pitch = 1.0 + u * (b.turn + 0.22 * (1.0 - u))
-    let phase = b.call_hz * b.call_time * pitch + 0.36 * wave(u * 4.1)
-    let envelope = u * (1.0 - u)
-    0.083 * envelope * (wave(phase) + 0.12 * wave(phase * 2.0))
-}
-
-fn cricket(mut b: Bank, dt: f32, hz: f32, mut seed: u32) -> f32 {
-    b.cricket += dt
-    if b.cricket >= b.pause {
-        b.cricket = 0.0
-        b.pause = 0.76 + 0.34 * noise(mut seed)
-    }
-    if b.cricket > 0.16 {
-        return 0.0
-    }
-    let wing = wave(b.cricket * 12.5)
-    let sweep = wave(b.cricket * 3.125)
-    0.008 * wing * wing * sweep * wave(b.cricket * hz + 0.12 * wing)
-}
-
-fn waterline(mut b: Bank, dt: f32, mut seed: u32) -> f32 {
-    let swell = clamp(0.32 + b.swell, 0.0, 1.0)
-    b.drop_time += dt
-    if b.drop_time > b.drop_gap {
-        b.drop_time = 0.0
-        b.drop_hz = 1050.0 + 690.0 * noise(mut seed)
-        b.drop_gap = (0.22 + 0.18 * noise(mut seed)) / (1.0 + swell)
-    }
-    let t = b.drop_time
-    let ring = max(0.0, 1.0 - t * 50.0)
-    let bubble = wave(b.drop_hz * t * (1.0 + 6.0 * t)) * ring * ring
-    let wash = 0.044 + 0.111 * swell
-    let foam = b.leaves - b.surf
-    wash * (b.surf - b.wind + foam * (0.16 + b.ripple) + 0.12 * bubble)
-}
-
-// Independent moving sources on each bank. Separate time scales for squalls,
-// waves and small ripples keep the shore from turning into steady hiss.
-fn forest(mut b: Bank, dt: f32, hz: f32, shore: f32, light: f32, mut seed: u32) -> f32 {
-    let x = noise(mut seed)
-    approach(mut b.rumble, x, 185.0 * dt)
-    approach(mut b.wind, x, 1480.0 * dt)
-    approach(mut b.surf, x, 6400.0 * dt)
-    approach(mut b.leaves, x, min(0.89, 19200.0 * dt))
-    approach(mut b.gust, noise(mut seed) * 204.0, dt * 0.54)
-    approach(mut b.swell, noise(mut seed) * 125.0, dt * 3.1)
-    approach(mut b.ripple, x * 9.0, dt * 63.0)
-    let gust = clamp(0.56 + b.gust, 0.2, 1.25)
-    let wind = (b.wind - b.rumble) * (0.082 + 0.111 * gust)
-    let rustle = (b.leaves - b.wind) * (0.004 + 0.011 * gust * gust)
-    let water = if shore > 0.001 {
-        waterline(mut b, dt, mut seed) * shore
-    } else {
-        0.0
-    }
-    let birds = if light > 0.001 {
-        bird(mut b, dt, mut seed) * light
-    } else {
-        0.0
-    }
-    let insects = if light < 0.999 {
-        cricket(mut b, dt, hz, mut seed) * (1.0 - light)
-    } else {
-        0.0
-    }
-    wind + rustle + water + birds + insects
-}
-
-// Negative age keeps the delay sample-accurate regardless of buffer size.
-fn cue(mut s: Sound, id: i32, duration: f32, delay: f32, gain: f32, speed: f32, pan: f32) {
-    let mut slot = 0usize
-    let mut quietest = 10.0
-    for i in 0usize..s.voices.len() {
-        let v = s.voices[i]
-        if v.age >= v.duration {
-            slot = i
-            break
-        }
-        let level = v.gain * (1.0 - max(v.age, 0.0) / v.duration)
-        if level < quietest {
-            quietest = level
-            slot = i
-        }
-    }
-    let old = s.voices[slot]
-    if old.age < old.duration {
-        s.release = s.release + vec2(1.0 - old.pan, 1.0 + old.pan) * old.last
-    }
-    // Concurrent contacts must not play the same noise a few samples apart.
-    let seed = (s.seed ^ s.seed >> 16u32 ^ id.to_u32()).wrapping_mul(0x85ebca6bu32)
-    s.voices[slot] = Voice {
-        id,
-        age: -delay * speed,
-        duration,
-        speed,
-        pan,
-        gain,
-        last: 0.0,
-        low: 0.0,
-        middle: 0.0,
-        grit: 0.0,
-        seed,
+/// Report a sound at a place in the world. `emitter` is the row of a moving
+/// creature in the stage, or -1 for a fixed point. See the `cues` package.
+@no_alloc
+pub fn emit(mut s: Sound, id: i32, emitter: i32, at: vec3, gain: f32, size: f32, detail: f32) {
+    if s.pending < s.queue.len() {
+        s.queue[s.pending] = Cue { id, emitter, at, gain, size, detail }
+        s.pending += 1usize
     }
 }
 
+fn ear(s: Sound) -> vec3 {
+    vec3(s.stage[EAR_X], s.stage[EAR_Y], s.stage[EAR_Z])
+}
+
+/// A point near the player: metres to the right, up and ahead of the eyes.
+fn beside(s: Sound, right: f32, up: f32, ahead: f32) -> vec3 {
+    let yaw = s.stage[YAW]
+    let c = yaw.cos()
+    let k = yaw.sin()
+    ear(s) + vec3(c * right + k * ahead, up, k * right - c * ahead)
+}
+
+/// Report one of the player's everyday sounds by its number alone.
 @no_alloc
 pub fn play(mut s: Sound, id: i32) {
-    if id < STEP || id > LAND {
-        return
-    }
-    let duration = match id {
-        STEP => 0.24,
-        SELECT => 0.055,
-        PLACE => 0.22,
-        SPLASH => 0.61,
-        CRAFT => 0.48,
-        _ => 0.38,
-    }
-    let speed = 1.0 + noise(mut s.seed) * 0.115
-    let mut pan = noise(mut s.seed) * 0.13
+    let feet = -s.stage[HEIGHT]
     if id == STEP {
         s.foot = if s.foot > 0.0 {
-            -0.17
+            -0.13
         } else {
-            0.17
+            0.13
         }
-        pan = s.foot
-    }
-    cue(mut s, id, duration, 0.0, 1.0, speed, pan)
-}
-
-/// Species 1 through 5 share the same ordering as the field simulation.
-/// Other cues cover impact, pain, eating, footfalls and guarding.
-@no_alloc
-pub fn animal_sound(mut s: Sound, event: i32, gain: f32, side: f32) {
-    if gain < 0.004 {
+        let at = beside(s, s.foot, feet, 0.12)
+        let effort = clamp(0.3 + 0.15 * s.stage[AIRSPEED], 0.45, 1.5) * s.hush
+        let surface = s.surface
+        emit(mut s, STEP, -1, at, effort, 1.0, surface)
         return
     }
-    let id = DEER + event - 1
-    let span = if id == WOLF || id == ASH {
-        0.88
-    } else if id < BLOW || id == PARRY {
-        0.49
-    } else {
-        0.31
+    let at = match id {
+        LAND => beside(s, 0.0, feet, 0.0),
+        SELECT => ear(s),
+        SPLASH => beside(s, s.foot * 3.0, -0.5, 0.45),
+        CRAFT => beside(s, 0.1, -0.6, 0.6),
+        _ => beside(s, 0.0, -0.5, 1.6),
     }
-    let pitch = 1.0 + 0.125 * noise(mut s.seed)
-    cue(mut s, id, span, 0.0, gain, pitch, side * 0.62)
-}
-
-// Snorts are driven by breath noise. The slower canid call has two rough,
-// slightly detuned resonances and a falling pitch as the jaw closes.
-fn animal_voice(id: i32, t: f32, edge: f32, throat: f32, chest: f32) -> f32 {
-    if id == DRAW {
-        let lift = min(1.0, t * 34.0) * hit(t, 0.046)
-        let catch = 0.044 * modes(t - 0.075, 694.0, 2.35, 0.036)
-        return (0.42 * throat + 0.68 * chest + 0.067 * edge) * lift + catch
-    }
-    if id == PARRY {
-        let steel = 0.135 * modes(t, 1049.0, 2.417, 0.114) + 0.072 * modes(t, 1567.0, 2.06, 0.071)
-        let contact = (2.31 * chest + 0.37 * throat + 0.42 * edge) * hit(t, 0.014)
-        let recoil = (1.47 * chest + 0.19 * throat) * hit(t - 0.052, 0.037)
-        return steel + contact + recoil + 0.078 * modes(t, 158.0, 2.42, 0.039)
-    }
-    if id == PAW {
-        return (1.18 * chest + 0.21 * throat) * hit(t, 0.034) + 0.113 * edge * hit(t - 0.042, 0.019)
-    }
-    if id == BLOW || id == HURT {
-        let impact = (2.6 * chest + 0.46 * throat) * hit(t, 0.062)
-        let breath = if id == HURT {
-            0.177 * throat * hit(t - 0.03, 0.103)
+    let detail = match id {
+        LAND => s.surface,
+        PLACE => s.item,
+        SPLASH => if s.afloat {
+            1.0
         } else {
-            0.42 * edge * hit(t, 0.013)
-        }
-        return impact + breath + 0.131 * wave(t * (106.0 - 167.0 * t)) * hit(t, 0.04)
+            0.0
+        },
+        _ => 1.0,
     }
-    if id == EAT {
-        let crunch = hit(t, 0.022) + 0.73 * hit(t - 0.091, 0.032) + 0.45 * hit(t - 0.191, 0.023)
-        return (0.32 * edge + 0.294 * throat + 0.45 * chest) * crunch
-    }
-    let inflate = min(1.0, t * 22.0)
-    if id == SPIDER {
-        let hiss = edge * (0.26 + 0.15 * wave(t * 37.1)) + 0.12 * throat
-        return hiss * inflate * hit(t, 0.183) + 0.29 * edge * hit(t - 0.11, 0.037)
-    }
-    if id == DEER || id == BOAR {
-        let pitch = if id == DEER {
-            173.0
-        } else {
-            78.0
-        }
-        let pulse = wave(pitch * t * (1.0 - 0.287 * t) + chest * 0.27)
-        let voice = (0.38 * throat + 0.09 * pulse + 0.095 * edge) * (0.81 + 0.31 * pulse)
-        return voice * inflate * (hit(t, 0.122) + 0.62 * hit(t - 0.217, 0.081))
-    }
-    let pitch = if id == ASH {
-        73.0
+    let force = if id == SPLASH && !s.afloat {
+        clamp(0.2 + 0.09 * s.fall, 0.2, 1.0)
     } else {
-        113.0
+        1.0
     }
-    let cycle = t * pitch * (1.0 - 0.29 * t) + 0.047 * wave(t * 16.8)
-    let rasp = wave(cycle + chest * 0.35) + 0.51 * wave(cycle * 2.04 + throat * 0.18)
-    let breath = throat * (0.65 + 0.31 * wave(cycle * 0.49)) + chest
-    (0.12 * rasp + 0.55 * breath) * min(1.0, t * 9.0) * hit(t, 0.27)
+    s.foot = -s.foot
+    emit(mut s, id, -1, at, force, 1.0, detail)
 }
 
-// Mass, arrival time and bearing differ between fragments. Small pieces
-// ring higher and travel further from the centre of the strike.
-fn scatter(mut s: Sound, id: i32, count: usize, delay: f32, spread: f32, pitch: f32, gain: f32) {
-    for i in 0usize..count {
-        let t = (i.to_f32() + 0.5 + 0.47 * noise(mut s.seed)) / count.to_f32()
-        let lightness = 0.81 * noise(mut s.seed) + 0.38 * t - 0.19
-        let rate = pitch * (1.0 + lightness * 0.34)
-        let pan = noise(mut s.seed) * (0.29 + 0.42 * t)
-        let level = gain * (1.0 - 0.39 * t - 0.17 * lightness)
-        cue(mut s, id, 0.39, delay + spread * t * t, level, rate, pan)
-    }
-}
-
-/// Material numbers match the backpack. Stages follow the tool animation,
-/// with separate cues for severing the trunk and the crown reaching ground.
+/// A tool against something at arm's length.
 @no_alloc
 pub fn strike_sound(mut s: Sound, kind: i32, stage: i32) {
-    let pitch = 1.0 + noise(mut s.seed) * 0.095
-    let pan = noise(mut s.seed) * 0.14
+    let at = beside(s, 0.1, -0.4, 1.5)
+    strike_at(mut s, at, kind, stage)
+}
+
+/// Material numbers match the backpack. Stage 0 chips, 1 breaks, 2 severs a
+/// trunk, 3 is the crown reaching ground and 4 the tool cutting through air.
+@no_alloc
+pub fn strike_at(mut s: Sound, at: vec3, kind: i32, stage: i32) {
     if stage == 4 {
-        cue(mut s, SWING, 0.168, 0.0, 1.0, pitch, 0.26 + pan)
+        let from = beside(s, 0.6, -0.1, 0.5)
+        emit(mut s, SWING, SELF, from, 1.0, 1.0, 0.0)
         return
     }
     if stage == 3 {
-        cue(mut s, CRASH, 0.97, 0.0, 1.0, pitch, pan)
-        cue(mut s, NEEDLES, 0.88, 0.018, 1.0, pitch, -0.37)
-        scatter(mut s, SPLINTER, 5usize, 0.043, 0.49, 0.68, 0.76)
-        scatter(mut s, CLOD, 3usize, 0.086, 0.53, 0.82, 0.65)
+        emit(mut s, CRASH, -1, at, 1.0, 1.0, 0.0)
         return
     }
-    let material = match kind {
+    let id = match kind {
         2 => CHOP,
         3 => BOARD,
         4 => STONE,
@@ -458,431 +173,185 @@ pub fn strike_sound(mut s: Sound, kind: i32, stage: i32) {
             return
         },
     }
-    if stage == 0 {
-        cue(mut s, material, 0.16, 0.0, 0.58, pitch * 1.12, pan)
-        return
-    }
-    cue(mut s, material, 0.53, 0.0, 1.0, pitch, pan)
-    if stage == 2 {
-        cue(mut s, HINGE, 1.04, 0.04, 1.0, pitch, -pan)
-        scatter(mut s, SPLINTER, 6usize, 0.02, 0.67, 0.92, 0.94)
-        return
-    }
-    match material {
-        CHOP => {
-            scatter(mut s, SPLINTER, 4usize, 0.024, 0.36, 0.91, 0.88)
-        },
-        BOARD => {
-            scatter(mut s, SPLINTER, 3usize, 0.014, 0.29, 1.48, 0.73)
-        },
-        STONE => {
-            scatter(mut s, GRAVEL, 5usize, 0.045, 0.36, 1.0, 0.95)
-        },
-        SOIL => {
-            scatter(mut s, CLOD, 4usize, 0.043, 0.28, 1.1, 0.71)
-        },
-        BRICK => {
-            scatter(mut s, CLAY, 5usize, 0.021, 0.34, 1.0, 0.9)
-        },
-        _ => {
-            scatter(mut s, SHARD, 7usize, 0.008, 0.49, 1.0, 0.81)
-        },
-    }
-}
-
-// Smooth onset, then a short exponential-like tail. Negative ages let us
-// offset individual contacts, e.g. the toe following the heel.
-fn hit(t: f32, seconds: f32) -> f32 {
-    if t < 0.0 {
-        return 0.0
-    }
-    let x = 1.0 + 0.25 * t / seconds
-    min(1.0, t * 950.0) / (x * x * x * x)
-}
-
-fn knock(t: f32) -> f32 {
-    let body = wave(147.0 * t) + 0.5 * wave(234.0 * t)
-    let crack = wave(390.0 * t) + 0.38 * wave(852.0 * t)
-    0.16 * body * hit(t, 0.038) + 0.15 * crack * hit(t, 0.014)
-}
-
-// Inharmonic modes decay at different rates. The high partials give away
-// the material in the first few milliseconds, before the lower body rings.
-fn modes(t: f32, base: f32, ratio: f32, sustain: f32) -> f32 {
-    let p = t * base
-    let bright = wave(p * ratio) + 0.46 * wave(p * (ratio + 1.31))
-    wave(p) * hit(t, sustain) + 0.68 * bright * hit(t, sustain * 0.41)
-}
-
-fn fragment(id: i32, t: f32, edge: f32, scrape: f32, low: f32) -> f32 {
-    let bounce = t - 0.064
-    match id {
-        SPLINTER => {
-            let snap = 0.39 * edge * hit(t, 0.004) + 0.16 * scrape * hit(t, 0.018)
-            let chip = 0.083 * modes(t, 307.0, 2.83, 0.018)
-            snap + chip + 0.051 * modes(t - 0.032, 213.0, 2.39, 0.021)
-        },
-        GRAVEL => {
-            let ring = 0.076 * modes(t, 914.0, 1.67, 0.019)
-            let grit = (scrape * 0.34 + 0.81 * low) * hit(t, 0.023)
-            let rattle = 0.42 * hit(bounce, 0.009) + 0.24 * hit(bounce - 0.044, 0.012)
-            ring + grit + (0.09 * wave(t * 1210.0) + 0.32 * edge) * rattle
-        },
-        CLAY => {
-            let chips = hit(t, 0.012) + 0.36 * hit(t - 0.039, 0.018)
-            0.09 * modes(t, 442.0, 2.31, 0.026) + (0.24 * edge + 0.23 * scrape) * chips
-        },
-        CLOD => {
-            let thump = 1.58 * low * hit(t, 0.034)
-            thump + 0.24 * scrape * hit(t, 0.016) + 0.076 * edge * hit(t - 0.023, 0.041)
-        },
-        _ => {
-            let glass = 0.043 * modes(t, 3011.0, 1.68, 0.046)
-            let tick = 0.28 * edge * hit(t, 0.003)
-            glass + tick + 0.017 * modes(bounce, 3343.0, 1.63, 0.031)
-        },
-    }
-}
-
-fn impact(mut v: Voice, dt: f32) -> f32 {
-    let t = v.age
-    let x = noise(mut v.seed)
-    let cutoff = if v.id == SWING {
-        1290.0 + t * 54000.0
+    let finish = if stage == 0 {
+        0.0
     } else {
-        5530.0
+        1.0
     }
-    approach(mut v.low, x, dt * 830.0)
-    approach(mut v.middle, x, min(0.92, dt * cutoff))
-    approach(mut v.grit, x, min(0.9, dt * 21300.0))
-    let edge = v.grit - v.middle
-    let grains = v.middle * v.middle * 11.0
-    let scrape = v.middle - v.low + edge * (0.11 + grains)
-    if v.id >= DEER {
-        return animal_voice(v.id, t, edge, v.middle - v.low, v.low)
-    }
-    if v.id >= SPLINTER && v.id <= SHARD {
-        return fragment(v.id, t, edge, scrape, v.low)
-    }
-    match v.id {
-        STEP => {
-            let heel = (1.2 * v.low + 0.06 * wave(t * 89.0)) * hit(t, 0.031)
-            let toe = hit(t - 0.036, 0.039) + 0.33 * hit(t - 0.096, 0.028)
-            heel + 0.15 * scrape * toe
-        },
-        CHOP => {
-            let bark = 0.53 * v.grit * hit(t, 0.009)
-            let split = 0.26 * scrape * hit(t - 0.026, 0.049)
-            knock(t * 0.88) + bark + split + 1.2 * v.low * hit(t, 0.048)
-        },
-        BOARD => {
-            let hollow = 0.17 * modes(t, 236.0, 2.61, 0.049) + 0.08 * modes(t, 366.0, 3.04, 0.035)
-            let tear = 0.45 * hit(t, 0.007) + 0.34 * hit(t - 0.015, 0.016)
-            hollow + v.grit * tear + 0.43 * knock((t - 0.042) * 1.28)
-        },
-        STONE => {
-            let steel = 0.106 * modes(t, 1519.0, 1.41, 0.047)
-            let core = 0.097 * modes(t, 182.0, 3.46, 0.054) + 1.72 * v.low * hit(t, 0.048)
-            steel + core + 0.59 * scrape * hit(t, 0.021) + 0.36 * edge * hit(t, 0.004)
-        },
-        BRICK => {
-            let shell = 0.13 * modes(t, 589.0, 1.64, 0.041)
-            let fracture = 0.43 * hit(t, 0.012) + 0.37 * hit(t - 0.022, 0.038)
-            shell + scrape * fracture + 0.72 * v.middle * hit(t, 0.032)
-        },
-        SOIL => {
-            let drag = min(1.0, t * 19.0) * hit(t, 0.115)
-            let spade = (2.4 * v.low + 0.12 * wave(t * 77.0)) * hit(t, 0.046)
-            spade + (0.31 * scrape + 0.19 * v.middle) * drag + 0.21 * scrape * hit(t - 0.121, 0.063)
-        },
-        LANTERN => {
-            let brass = 0.116 * modes(t, 724.0, 2.57, 0.118)
-            let crack = 0.075 * modes(t, 2642.0, 1.43, 0.043) + edge * 0.48 * hit(t, 0.012)
-            let frame = 0.074 * modes(t - 0.137, 479.0, 2.73, 0.053)
-            brass + crack + frame
-        },
-        SWING => {
-            let u = t / v.duration
-            let sweep = 4.0 * u * (1.0 - u)
-            let air = (v.middle - v.low) * (0.11 + 0.16 * u) + edge * (0.046 * u)
-            air * sweep * sweep + v.low * 0.44 * sweep
-        },
-        HINGE => {
-            // Fibres judder and tear as the crown gathers speed.
-            let strain = min(1.0, t * 8.0) * max(0.0, 1.0 - t)
-            let wobble = wave(t * (7.0 + 13.0 * t))
-            let bend = wave(t * (133.0 - 38.0 * t) + 0.42 * wobble + 0.54 * v.low)
-            let creak = (bend * 0.055 + scrape * 0.17) * (0.54 + 0.46 * wobble)
-            let air = t * t * (1.09 * v.low + 0.32 * v.middle + 0.095 * edge)
-            strain * (creak + 0.64 * v.low) + air
-        },
-        CRASH => {
-            let pulse = hit(t, 0.095) + 0.39 * hit(t - 0.14, 0.087)
-            let floor = 0.178 * modes(t, 57.0, 1.61, 0.11) + 3.51 * v.low * pulse
-            let limb = knock(t * 0.63) + 0.49 * knock((t - 0.104) * 0.71)
-            floor + limb + 0.45 * scrape * hit(t, 0.063)
-        },
-        NEEDLES => {
-            let wavefront = min(1.0, t * 22.0) * hit(t, 0.183)
-            (0.35 * scrape + 0.14 * edge + 0.29 * v.middle) * wavefront
-        },
-        PLACE => {
-            let weight = (0.19 * wave(87.0 * t) + 1.23 * v.low) * hit(t, 0.041)
-            weight + 0.7 * knock(t) + 0.43 * v.middle * hit(t, 0.017)
-        },
-        SPLASH => {
-            let spray = 0.52 * hit(t - 0.033, 0.074) + 0.26 * hit(t - 0.173, 0.112)
-            let drops = wave((534.0 + t * 871.0) * t) * hit(t - 0.22, 0.027)
-            v.low * 1.71 * hit(t, 0.071) + (v.middle + edge * grains) * spray + 0.04 * drops
-        },
-        CRAFT => {
-            let metal = wave(1267.0 * t) + 0.37 * wave(2328.0 * t)
-            knock(t) + 0.84 * knock(t - 0.14) + 0.075 * metal * hit(t - 0.14, 0.063)
-        },
-        SELECT => {
-            (0.1 * wave(t * 679.0) + 0.17 * v.grit) * hit(t, 0.009)
-        },
-        _ => {
-            let thud = 3.0 * v.low + 0.12 * wave(t * 67.0)
-            thud * hit(t, 0.063) + 0.25 * scrape * hit(t - 0.018, 0.073)
-        },
-    }
+    emit(mut s, id, -1, at, 1.0, 1.0, finish)
 }
 
-fn render(mut voice: Voice, mut data: [f32], frames: usize, dt: f32) {
-    if voice.age >= voice.duration {
-        return
-    }
-    let mut v = voice
-    for j in 0usize..frames {
-        if v.age >= v.duration {
-            break
+/// A severed tree leans, creaking, and lands `seconds` later.
+@no_alloc
+pub fn topple(mut s: Sound, at: vec3, height: f32, seconds: f32) {
+    emit(mut s, HINGE, -1, at + vec3(0.0, 0.2 * height, 0.0), 1.0, height / 13.0, seconds)
+}
+
+@no_alloc
+pub fn topple_end(mut s: Sound, at: vec3, height: f32) {
+    emit(mut s, CRASH, -1, at, 1.0, height / 13.0, 0.0)
+}
+
+/// Nearest hearth and how brightly it burns.
+@no_alloc
+pub fn set_fire(mut s: Sound, at: vec3, strength: f32) {
+    s.stage[FIRE] = clamp(strength, 0.0, 1.0)
+    s.stage[FIRE_X] = at.x
+    s.stage[FIRE_Y] = at.y
+    s.stage[FIRE_Z] = at.z
+}
+
+// How much of the sky the nearby crowns fill.
+fn canopy(p: vec2, trees: [Tree]) -> f32 {
+    let mut crowns = 0.0
+    for i in 0usize..trees.len() {
+        let t = trees[i]
+        let q = vec2(t.x, t.z) - p
+        let d = dot(q, q)
+        if d < 576.0 && !t.cut {
+            crowns += (1.0 - d / 576.0) * min(1.5, t.height * 0.08)
         }
-        if v.age >= 0.0 {
-            let fade = min(1.0, (v.duration - v.age) * 80.0)
-            v.last = impact(mut v, dt) * fade * v.gain
-            let pan = if v.id == SWING {
-                v.pan - 0.53 * v.age / v.duration
-            } else {
-                v.pan
+    }
+    1.0 - exp(-crowns * 0.045)
+}
+
+/// The bearing of open water, as long as it is near.
+// Rings of soundings reach out until one falls in the lake or a tarn.
+fn shore(h: [f32], p: vec2) -> vec2 {
+    let mut nearest = 60.0
+    let mut toward = vec2(0.0)
+    for ring in 0usize..6usize {
+        let r = 1.5 + ring.to_f32() * ring.to_f32() * 1.9
+        for k in 0usize..8usize {
+            let a = 0.785398 * k.to_f32() + 0.4 * ring.to_f32()
+            if ground(h, p.x + r * a.cos(), p.y + r * a.sin()) < -0.05 {
+                nearest = min(nearest, r)
+                // The closest water decides. What lies behind it only leans.
+                toward = toward + vec2(a.cos(), a.sin()) * (1.0 / (r * r))
             }
-            data[j] += v.last * (1.0 - pan)
-            data[frames + j] += v.last * (1.0 + pan)
         }
-        v.age += dt * v.speed
     }
-    voice = v
+    toward * (ramp(46.0, 2.0, nearest) / max(0.000001, toward.len()))
 }
 
-fn echoes(id: i32) -> bool {
-    id > LAND || id == CHOP || id == STONE || id == SOIL
-}
-
-/// Send the nearest fire's attenuation and horizontal bearing each frame.
-/// Smoothing in the mixer also crossfades abrupt changes of nearest source.
+/// Write the listener's situation to the stage. Call once a frame, after
+/// the world has moved and before the engine listens.
 @no_alloc
-pub fn set_fire(mut s: Sound, intensity: f32, pan: f32) {
-    s.fire.intensity = clamp(intensity, 0.0, 1.0)
-    s.fire.direction = clamp(pan, -1.0, 1.0)
+pub fn survey(mut s: Sound, g: Game, h: [f32], trees: [Tree], burial: f32, mood: vec2, time: f32, hour: f32, daylight: f32, dt: f32) {
+    let eye = g.eye
+    let floor = ground(h, eye.x, eye.z)
+    let cave = g.realm == 1
+    let sky = climate(time, g.realm, burial, mood)
+    let travelled = (eye.xz - s.eye.xz).len()
+    let speed = if dt > 0.0 && travelled < 4.0 {
+        travelled / dt
+    } else {
+        0.0
+    }
+    let well = vec3(-137.0, 23.94, -151.0) - eye
+    let spring = well.len()
+    let home = g.region_x == 0 && g.region_z == 0 && g.realm == 0
+    let water = if home {
+        ramp(17.0, 7.0, spring)
+    } else {
+        0.0
+    }
+    let under = eye.y < -0.03 && eye.y > floor || g.swimming && home && spring < 12.0 && eye.y < 23.9
+    if dt > 0.0 {
+        s.fall = mix(s.fall, clamp((s.eye.y - eye.y) / dt, 0.0, 30.0), min(1.0, dt * 14.0))
+    }
+    s.eye = eye
+    s.surface = g.surface.to_f32()
+    s.item = remains(g.selected).to_f32()
+    s.afloat = g.swimming
+    s.hush = if g.sneaking {
+        0.42
+    } else {
+        1.0
+    }
+    s.stage[EAR_X] = eye.x
+    s.stage[EAR_Y] = eye.y
+    s.stage[EAR_Z] = eye.z
+    s.stage[YAW] = g.yaw
+    s.stage[STORM] = sky.storm
+    s.stage[GUST] = sky.gust
+    s.stage[WIND] = atan2(sky.wind.x, -sky.wind.y)
+    s.stage[DAYLIGHT] = daylight
+    s.stage[HOUR] = hour
+    let lake = shore(h, eye.xz) * (1.0 - burial)
+    let near = max(lake.len(), water)
+    let toward = if lake.len() > water {
+        lake / near
+    } else if water > 0.0 {
+        (well.xz + vec2(0.0001, 0.0)).normalize()
+    } else {
+        vec2(0.0)
+    }
+    s.stage[SHORE] = near
+    s.stage[SHORE_X] = toward.x
+    s.stage[SHORE_Z] = toward.y
+    s.stage[BURIAL] = if cave {
+        1.0
+    } else {
+        burial
+    }
+    s.stage[REALM] = g.realm.to_f32()
+    s.stage[BIOME] = biome(eye.xz + g.offset).to_f32()
+    s.stage[CANOPY] = canopy(eye.xz, trees)
+    s.stage[EXERTION] = g.exertion
+    s.stage[SUBMERGED] = if under {
+        1.0
+    } else {
+        0.0
+    }
+    s.stage[AIRSPEED] = mix(s.stage[AIRSPEED], speed, min(1.0, dt * 12.0))
+    s.stage[HEIGHT] = if g.grounded || cave || burial > 0.0 {
+        1.68
+    } else {
+        max(0.0, eye.y - floor)
+    }
+    storm(mut s, time, sky.storm)
 }
 
-// A slow draft feeds a bed of embers. Short grains cluster as a pocket of
-// resin opens, then the quieter, lower rush of burning wood comes forward.
-fn hearth(mut fire: Fire, mut data: [f32], frames: usize, dt: f32) {
-    if fire.intensity == 0.0 && fire.level < 0.0001 {
+/// Being hurt leaves the heart pounding for a while.
+@no_alloc
+pub fn suffer(mut s: Sound, health: f32, hurt: f32, menace: f32, dt: f32) {
+    s.alarm = max(hurt, s.alarm - dt * 0.11)
+    s.stage[HEALTH] = health
+    s.stage[THREAT] = max(s.alarm, menace)
+}
+
+// Every strike is announced once, at the moment of the flash. The engine
+// lets the sound travel.
+fn storm(mut s: Sound, time: f32, strength: f32) {
+    let strike = bolt(time)
+    if strike.id == s.bolt || strike.age < 0.0 {
         return
     }
-    let mut f = fire
-    let cutoff = min(0.85, 19200.0 * dt)
-    for i in 0usize..frames {
-        approach(mut f.level, f.intensity, 13.0 * dt)
-        approach(mut f.pan, f.direction * 0.61, 21.0 * dt)
-        let x = noise(mut f.seed)
-        approach(mut f.draft, noise(mut f.seed) * 73.0, 4.8 * dt)
-        approach(mut f.rumble, x, 209.0 * dt)
-        approach(mut f.low, x, 1060.0 * dt)
-        approach(mut f.body, x, 5160.0 * dt)
-        approach(mut f.hiss, x, cutoff)
-        let breath = clamp(0.78 + f.draft, 0.36, 1.4)
-        let rush = 0.189 * (f.low - f.rumble) + 0.052 * (f.body - f.low)
-        let fizz = f.hiss - f.body
-        let glow = rush * breath + 0.013 * fizz * breath * breath
-        f.age += dt
-        if f.age >= f.next {
-            f.age = 0.0
-            let gap = noise(mut f.seed) + 1.0
-            f.next = 0.105 + 0.236 * gap * gap
-            f.pitch = 714.0 + 413.0 * noise(mut f.seed)
-            let size = 0.5 + 0.5 * noise(mut f.seed)
-            f.strength = (0.053 + 0.164 * size * size) * breath
-            f.side = 0.18 * noise(mut f.seed)
-        }
-        let tail = max(0.0, 1.0 - f.age * 9.5)
-        let density = 23.0 * breath + 81.0 * tail * tail
-        if noise(mut f.seed) > 1.0 - 2.0 * density * dt {
-            let grain = noise(mut f.seed)
-            let lateral = 0.29 * noise(mut f.seed)
-            let volume = 0.034 + 0.082 * grain * grain
-            f.coals = f.coals + vec2(1.0 - lateral, 1.0 + lateral) * volume
-        }
-        f.coals = f.coals * (1.0 - 326.0 * dt)
-        f.sparks = f.sparks + (f.coals - f.sparks) * (3900.0 * dt)
-        let mut snap = 0.0
-        if f.age < 0.104 {
-            let attack = hit(f.age, 0.0046)
-            let pop = wave(f.age * f.pitch * (1.0 - f.age * 2.2)) * 0.24
-            snap = f.strength * ((pop + fizz * 1.16) * attack + (f.body - f.low) * hit(f.age, 0.018)) * tail
-        }
-        let crisp = 0.36 + 0.64 * f.level
-        let sparks = f.sparks * fizz + vec2(1.0 - f.side, 1.0 + f.side) * snap
-        let source = (vec2(glow) + sparks * crisp) * f.level
-        data[i] += source.x * (1.0 - f.pan)
-        data[frames + i] += source.y * (1.0 + f.pan)
+    s.bolt = strike.id
+    let power = ramp(0.46, 0.8, strength)
+    if power > 0.0 && strike.age < 1.0 {
+        let away = vec3(strike.bearing.sin(), 0.22, -strike.bearing.cos()) * strike.distance
+        let at = ear(s) + away
+        emit(mut s, THUNDER, -1, at, power, 1.0, 0.0)
     }
-    fire = f
 }
 
-// Striking the surface makes a small broadband splash. A few milliseconds
-// later the trapped air pinches off and resonates at a rising frequency.
-fn seep(mut source: Seep, dt: f32, pitch: f32, mut seed: u32) -> vec2 {
-    let x = noise(mut seed)
-    approach(mut source.air, x, dt * 139.0)
-    approach(mut source.low, x, dt * 514.0)
-    approach(mut source.body, x, dt * 1790.0)
-    approach(mut source.spray, x, min(0.89, dt * 14810.0))
-    approach(mut source.flow, noise(mut seed) * 97.0, dt * 1.24)
-    let flow = clamp(0.83 + source.flow, 0.26, 1.34)
-    let hollow = (source.low - source.air) * 0.193
-    let trickle = (source.body - source.low) * 0.027 + (source.spray - source.body) * 0.004
-    let bed = hollow * (0.64 + 0.36 * flow) + trickle * flow
-    source.age += dt
-    if source.gap == 0.0 {
-        source.gap = 1.73 + 1.36 * noise(mut seed)
-    }
-    if source.age >= source.gap {
-        source.age = 0.0
-        let pause = noise(mut seed) + 1.0
-        source.gap = 0.29 + 1.41 * pause * pause
-        source.pitch = pitch * (1.0 + 0.37 * noise(mut seed))
-        source.pan = 0.73 * noise(mut seed)
-        let size = 0.5 + 0.5 * noise(mut seed)
-        source.gain = (0.024 + 0.063 * size * size) * flow
-        source.follow = 0.123 + 0.079 * noise(mut seed)
-    }
-    let t = source.age
-    if t >= 0.281 {
-        return vec2(bed, 0.0)
-    }
-    let splash = (source.spray - source.body) * hit(t, 0.008)
-    let pinch = max(0.0, t - 0.0038)
-    let bubble = wave(pinch * source.pitch * (1.0 + 2.57 * pinch)) * hit(pinch, 0.011)
-    let second = max(0.0, t - source.follow)
-    let beads = wave(second * source.pitch * (1.47 + 3.2 * second)) * hit(second, 0.006)
-    let pulse = 1.67 * splash + bubble + (0.22 + 0.19 * source.pan) * beads
-    vec2(bed, pulse * source.gain * min(1.0, (0.281 - t) * 67.0))
-}
-
-// Four unequal paths scatter each reflection through an orthogonal matrix.
-// The matrix preserves energy. Wall losses below unity and absorption of
-// high frequencies leave a progressively darker, diffuse stereo tail.
-fn cavern(mut c: Cavern, dry: vec2, dt: f32, lags: [usize], level: f32) -> vec2 {
-    let pool = seep(mut c.pool, dt, 627.0, mut c.seed)
-    let ledge = seep(mut c.ledge, dt, 1351.0, mut c.seed)
-    let drops = vec2(1.0 - c.pool.pan, 1.0 + c.pool.pan) * pool.y + vec2(1.0 - c.ledge.pan, 1.0 + c.ledge.pan) * ledge.y
-    let room = (vec2(pool.x, ledge.x) + drops) * level
-    let source = dry + room
-    c.bass = c.bass + (source - c.bass) * (146.0 * dt)
-    let signal = source - c.bass
-    let i = c.cursor
-    // All-pass diffusion breaks up short metallic sounds before they reach
-    // the long paths, modelling reflections from an uneven rock ceiling.
-    let delayed = vec2(c.scatter[(i + lags[4]) % 1024usize].x, c.scatter[(i + lags[5]) % 1024usize].y)
-    let send = delayed - signal * 0.619
-    c.scatter[i % 1024usize] = signal + send * 0.619
-    let echoes = vec4(c.walls[(i + lags[0]) % 4096usize].x, c.walls[(i + lags[1]) % 4096usize].y, c.walls[(i + lags[2]) % 4096usize].z, c.walls[(i + lags[3]) % 4096usize].w)
-    c.tone = c.tone + (echoes - c.tone) * min(0.89, 19700.0 * dt)
-    let a = c.tone.x + c.tone.y
-    let b = c.tone.x - c.tone.y
-    let d = c.tone.z + c.tone.w
-    let e = c.tone.z - c.tone.w
-    let scatter = vec4(a + d, b + e, a - d, b - e) * 0.408
-    c.walls[i] = vec4(send.x, -send.y, send.y, send.x) + scatter
-    c.cursor = (i + 1usize) % 4096usize
-    room + vec2(a + e, b - d) * 0.138
-}
-
-/// Clear and render a planar stereo buffer, left first. Burial measures
-/// enclosure from open sky (0) to deep cavern (1).
+/// Copy the stage and every waiting cue into `out`, then forget the cues.
+/// Returns how many cues follow the stage.
 @no_alloc
-pub fn mix(mut s: Sound, mut data: [f32], n: i32, rate: f32, water: f32, daylight: f32, burial: f32) {
-    let dt = 1.0 / rate
-    let frames = n.to_usize()
-    if s.gain == 0.0 {
-        s.light = daylight
-        s.shore = water
-        s.depth = burial
+pub fn deliver(mut s: Sound, mut out: [f32]) -> i32 {
+    for i in 0usize..STAGE {
+        out[i] = s.stage[i]
     }
-    for i in 0usize..frames * 2usize {
-        data[i] = 0.0
-    }
-    for i in 0usize..s.voices.len() {
-        if echoes(s.voices[i].id) {
-            render(mut s.voices[i], mut data, frames, dt)
+    for i in 0usize..s.pending {
+        let c = s.queue[i]
+        let row = [c.id.to_f32(), c.emitter.to_f32(), c.at.x, c.at.y, c.at.z, c.gain, c.size, c.detail]
+        for k in 0usize..CUE {
+            out[STAGE + i * CUE + k] = row[k]
         }
     }
-    // Two short, damped paths back from the trees. Only the tool and its
-    // debris excite these reflections. A stolen voice decays over 3 ms.
-    let near = min(4095usize, (rate * 0.017).trunc_i32().to_usize())
-    let far = min(4095usize, (rate * 0.036).trunc_i32().to_usize())
-    for i in 0usize..frames {
-        let dry = vec2(data[i], data[frames + i]) + s.release
-        // Roll off subsonics before summing repeated heavy impacts.
-        s.rumble = s.rumble + (dry - s.rumble) * (126.0 * dt)
-        let strike = dry - s.rumble
-        approach(mut s.reflected, (strike.x + strike.y) * 0.5, min(0.87, 11700.0 * dt))
-        let a = s.trail[(s.cursor + 4096usize - near) % 4096usize]
-        let b = s.trail[(s.cursor + 4096usize - far) % 4096usize]
-        s.trail[s.cursor] = s.reflected
-        s.cursor = (s.cursor + 1usize) % 4096usize
-        data[i] = a * 0.102 + b * 0.029 + strike.x
-        data[frames + i] = a * 0.047 + b * 0.081 + strike.y
-        s.release = s.release * (1.0 - 1070.0 * dt)
-    }
-    for i in 0usize..s.voices.len() {
-        if !echoes(s.voices[i].id) && s.voices[i].id != SELECT {
-            render(mut s.voices[i], mut data, frames, dt)
-        }
-    }
-    hearth(mut s.fire, mut data, frames, dt)
-    let scale = min(rate, 65000.0)
-    let lags = [4096usize - (scale * 0.02673).trunc_i32().to_usize(), 4096usize - (scale * 0.03561).trunc_i32().to_usize(), 4096usize - (scale * 0.04817).trunc_i32().to_usize(), 4096usize - (scale * 0.06293).trunc_i32().to_usize(), 1024usize - (scale * 0.00671).trunc_i32().to_usize(), 1024usize - (scale * 0.01091).trunc_i32().to_usize()]
-    for i in 0usize..frames {
-        approach(mut s.gain, 1.0, 9.0 * dt)
-        approach(mut s.shore, water, 4.0 * dt)
-        approach(mut s.light, daylight, 5.0 * dt)
-        approach(mut s.depth, burial, 5.3 * dt)
-        let depth = s.depth * s.depth * (3.0 - 2.0 * s.depth)
-        let dry = vec2(data[i], data[frames + i])
-        let mut ambience = vec2(0.0)
-        if depth < 0.99999 {
-            let left = forest(mut s.banks[0], dt, 3660.0, s.shore, s.light, mut s.seed)
-            let right = forest(mut s.banks[1], dt, 4083.0, s.shore, s.light, mut s.seed)
-            ambience = vec2(0.82 * left + 0.26 * right, 0.82 * right + 0.26 * left) * (s.gain * (1.0 - depth))
-        }
-        if depth > 0.00001 {
-            ambience = ambience + cavern(mut s.cave, dry, dt, lags, s.gain) * depth
-        }
-        data[i] += ambience.x
-        data[frames + i] += ambience.y
-    }
-    // Interface clicks stay close even in a large gallery.
-    for i in 0usize..s.voices.len() {
-        if s.voices[i].id == SELECT {
-            render(mut s.voices[i], mut data, frames, dt)
-        }
-    }
-    for i in 0usize..frames * 2usize {
-        let x = data[i]
-        data[i] = x / sqrt(1.0 + x * x)
-    }
+    let count = s.pending.to_i32()
+    s.pending = 0usize
+    count
 }

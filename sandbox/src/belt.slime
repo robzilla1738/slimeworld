@@ -1,0 +1,187 @@
+//! The hotbar: what a slot remembers of the thing in it, and the shapes and
+//! turns it can be given.
+
+use crate.piece.{choice, choose, item, look as compose, tone}
+
+use crate.shapes.{OVER}
+
+use crate.catalogue.{
+    choices,
+    first_shape,
+    good,
+    kinds,
+    material_of,
+    next_shape,
+    placeable,
+    plausible,
+    shape_of,
+    shaped,
+    BED,
+    BENCH,
+    BLOCK,
+    CANDLES,
+    CRATE,
+    FENCE,
+    FIRE,
+    FLOWERS,
+    GLASS,
+    HALF_TIMBER,
+    HEDGE,
+    LANTERN,
+    MOUNTED_FISH,
+    PANE,
+    PANTILES,
+    PIER_DECK,
+    PIER_POST,
+    PLANK_DOOR,
+    PLASTER,
+    RED_BRICK,
+    ROOF,
+    RUG,
+    SLAB,
+    TABLE,
+    THATCH,
+    TORCH,
+    TURF,
+}
+
+const LOG: i32 = 2
+
+const PLANK: i32 = 3
+
+const GRANITE: i32 = 4
+
+const EARTH: i32 = 5
+
+const BRICK: i32 = 6
+
+/// The slot of the hotbar: item 12 bits, colour 4, small choice 5, turns 5.
+pub fn held(item: i32, tone: i32, choice: i32, spin: i32) -> u32 {
+    item.to_u32() | tone.to_u32() << 12u32 | choice.to_u32() << 16u32 | spin.to_u32() << 21u32
+}
+
+pub fn held_item(slot: u32) -> i32 {
+    (slot & 4095u32).to_i32()
+}
+
+pub fn held_tone(slot: u32) -> i32 {
+    (slot >> 12u32 & 15u32).to_i32()
+}
+
+pub fn held_choice(slot: u32) -> i32 {
+    (slot >> 16u32 & 31u32).to_i32()
+}
+
+pub fn held_spin(slot: u32) -> i32 {
+    (slot >> 21u32 & 31u32).to_i32()
+}
+
+/// The hotbar of a new player: the tool, the first materials, light, then
+/// stations and furniture. Creative starts with walls, roofs and colours.
+pub fn belt(creative: bool) -> [u32; 18] {
+    let mut slots = [0u32; 18]
+    let first = if creative {
+        [PLANK, BRICK, shaped(PLASTER, BLOCK), shaped(RED_BRICK, BLOCK), shaped(GLASS, PANE), shaped(THATCH, ROOF), PLANK_DOOR, TORCH, LANTERN, GRANITE, shaped(HALF_TIMBER, first_shape(HALF_TIMBER)), shaped(PANTILES, ROOF), shaped(TURF, BLOCK), shaped(HEDGE, BLOCK), TABLE, BED, RUG, 1]
+    } else {
+        [1, LOG, PLANK, GRANITE, EARTH, BRICK, LANTERN, TORCH, 0, 1, FIRE, FENCE, CRATE, FLOWERS, BENCH, LANTERN, 0, 0]
+    }
+    for i in 0usize..18usize {
+        slots[i] = held(first[i], 0, 0, 0)
+    }
+    slots
+}
+
+/// Whether a stored slot names something real.
+pub fn valid_slot(slot: u32) -> bool {
+    let id = held_item(slot)
+    slot == 0u32 || slot >> 26u32 == 0u32 && (id == 1 || id >= 32 && id <= 33 || placeable(id)) && held_tone(slot) <= kinds(id) && held_choice(slot) <= max(0, choices(id) - 1) && held_spin(slot) < OVER * 3
+}
+
+/// Turn the piece in the hand by a quarter, or over. A thing with choices
+/// shows the next of them instead when it is turned over. A mounted fish is
+/// as long as it was. Empty hands and tools have no turn.
+pub fn turn_over(slot: u32, over: bool) -> u32 {
+    let id = held_item(slot)
+    if !placeable(id) {
+        return slot
+    }
+    let spin = held_spin(slot)
+    if !over {
+        return held(id, held_tone(slot), held_choice(slot), spin / OVER * OVER + (spin + 1) % OVER)
+    }
+    if id == MOUNTED_FISH {
+        return slot
+    }
+    if choices(id) > 1 {
+        return held(id, held_tone(slot), (held_choice(slot) + 1) % choices(id), spin)
+    }
+    held(id, held_tone(slot), held_choice(slot), (spin + OVER) % (OVER * 3))
+}
+
+/// The next shape of the material in the hand.
+pub fn reshape(slot: u32, way: i32) -> u32 {
+    let id = held_item(slot)
+    let m = material_of(id)
+    if m < 0 {
+        return slot
+    }
+    held(shaped(m, next_shape(m, shape_of(id), way)), held_tone(slot), 0, 0)
+}
+
+/// The slot that would set the same piece down again. Of the old pier that is
+/// a log or a board.
+pub fn copied(look: u32) -> u32 {
+    let id = item(look)
+    held(if id == PIER_POST || id == PIER_DECK {
+        good(id)
+    } else {
+        id
+    }, tone(look), if choices(id) > 1 {
+        choice(look)
+    } else {
+        0
+    }, 0)
+}
+
+/// Two slabs make their block, another candle joins the first.
+pub fn joined(own: u32, slot: u32) -> u32 {
+    let id = held_item(slot)
+    if item(own) != id || tone(own) != held_tone(slot) {
+        return 0u32
+    }
+    if shape_of(id) == SLAB {
+        return compose(shaped(material_of(id), BLOCK), 0, 0, tone(own))
+    }
+    if id == CANDLES && choice(own) < 3 {
+        return choose(own, choice(own) + 1)
+    }
+    0u32
+}
+
+test "whatever is done to a slot, a save can hold it" {
+    let mut seen = 0
+    for id in 0..1600 {
+        for t in 0..kinds(id) + 1 {
+            for c in 0..max(1, choices(id)) {
+                for spin in 0..OVER * 3 {
+                    let slot = held(id, t, c, spin)
+                    if !valid_slot(slot) {
+                        continue
+                    }
+                    seen += 1
+                    assert valid_slot(turn_over(slot, false)) && valid_slot(turn_over(slot, true))
+                    assert valid_slot(reshape(slot, 1)) && valid_slot(reshape(slot, -1))
+                }
+            }
+        }
+    }
+    assert seen > 6000 && turn_over(0u32, false) == 0u32 && turn_over(0u32, true) == 0u32 && turn_over(held(1, 0, 0, 0), false) == 1u32
+    for id in 0..1600 {
+        for t in 0..16 {
+            for c in 0..32 {
+                let l = compose(id, 0, c << 3, t)
+                assert !plausible(l) || valid_slot(copied(l))
+            }
+        }
+    }
+}

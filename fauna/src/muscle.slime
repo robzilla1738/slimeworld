@@ -1,0 +1,9 @@
+//! Shorthand for laying out a small body, where dozens of lobes sit close
+//! together and each needs its own flattening and blend.
+
+use crate.flesh.{Lobe, lobe}
+
+/// A lobe between two points that carry their own radius.
+pub fn muscle(a: vec4, b: vec4, bones: [usize; 2], squash: f32, blend: f32, tag: i32) -> Lobe {
+    Lobe { squash, blend, tag, ..lobe(a.xyz, b.xyz, a.w, b.w, bones[0], bones[1]) }
+}

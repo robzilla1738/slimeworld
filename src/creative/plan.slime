@@ -1,0 +1,188 @@
+//! How a work looks before it is done: every piece as it will stand, and the
+//! box around it in thin lines of light.
+
+use sandbox.{Game}
+
+use sandbox.build.{seat}
+
+use sandbox.edit.{Region, CROSS, FOUR_TURNS}
+
+use sandbox.game.{anchor}
+
+use sandbox.piece.{corner, key, spot, Spot}
+
+use sandbox.shapes.{joins, spread}
+
+use crate.creative.tools.{bounds, Tools, BEAM, CLEAR, FIRST, MIRROR, READY}
+
+use crate.masonry.{GHOST, PLAIN}
+
+use crate.mesh.{cell, seed_of, shade_of, vertex, Mesh}
+
+use crate.turning.{Stand}
+
+use crate.yard.{form, hidden}
+
+// Beyond this many vertices pieces show only their outline, and then none.
+const CROWD: usize = 300000
+
+const FULL: usize = 700000
+
+/// What is about to go is washed in this colour.
+const WASH: f32 = 16755332.0
+
+/// All pieces of the plan. They join each other as they will when they stand.
+pub fn draw(mut v: [f32], mut ids: [u32], t: Tools, g: Game, h: [f32]) -> i32 {
+    let mut m = Mesh { vertex: 0usize, index: 0usize, offset: g.offset, realm: g.realm }
+    for i in 0usize..t.plan.count {
+        if m.vertex > FULL {
+            break
+        }
+        let c = t.plan.cells[i]
+        let look = t.plan.looks[i]
+        let own = joins(t.plan, c, look)
+        let mask = hidden(t.plan, c, look, own)
+        if mask == 63u32 {
+            continue
+        }
+        let s = spot(c)
+        let detail = if m.vertex > CROWD {
+            3u32
+        } else {
+            2u32
+        }
+        form(mut v, mut ids, mut m, Stand {
+            look,
+            joins: own,
+            spread: spread(look, own).to_i32(),
+            foot: corner(c) + seat(g, h, c, look),
+            seed: seed_of(s),
+            shade: shade_of(s),
+        }, mask, detail)
+    }
+    if t.tool == CLEAR {
+        for i in 0usize..m.vertex {
+            v[i * 10usize + 6usize] = PLAIN
+            v[i * 10usize + 7usize] = 0.5
+            v[i * 10usize + 8usize] = WASH
+        }
+    }
+    v[v.len() - 1usize] = m.vertex.to_f32()
+    m.index.to_i32()
+}
+
+// A line of light. It is as wide as a pen stroke at any distance.
+fn beam(mut v: [f32], mut ids: [u32], mut m: Mesh, eye: vec3, a: vec3, b: vec3, bold: f32) {
+    let way = b - a
+    let parts = max(1, (way.len() / 6.0).ceil().trunc_i32())
+    let along = way.normalize()
+    let side = if abs(along.y) > 0.9 {
+        vec3(1.0, 0.0, 0.0)
+    } else {
+        cross(along, vec3(0.0, 1.0, 0.0)).normalize()
+    }
+    let up = cross(side, along)
+    for i in 0..parts {
+        let from = a + way * (i.to_f32() / parts.to_f32())
+        let to = a + way * ((i + 1).to_f32() / parts.to_f32())
+        let w = bold * clamp(((from + to) * 0.5 - eye).len() * 0.00105, 0.006, 0.5)
+        for k in 0..4 {
+            let n = match k {
+                0 => side,
+                1 => up,
+                2 => side * -1.0,
+                _ => up * -1.0,
+            }
+            let edge = cross(along, n)
+            let start = m.vertex
+            for end in [from - along * w, to + along * w] {
+                vertex(mut v, mut m, end + (n - edge) * w, n, vec4(GHOST, 1.0, 0.0, 0.0))
+                vertex(mut v, mut m, end + (n + edge) * w, n, vec4(GHOST, 1.0, 0.0, 0.0))
+            }
+            cell(mut ids, mut m, start, 2usize)
+        }
+    }
+}
+
+// The twelve edges of a box, those around the face aimed at in bold.
+fn edges(mut v: [f32], mut ids: [u32], mut m: Mesh, eye: vec3, r: Region, face: i32) {
+    let slack = 0.012
+    let lo = vec3(r.low.x.to_f32(), r.low.y.to_f32(), r.low.z.to_f32()) - vec3(slack)
+    let hi = vec3(r.high.x.to_f32(), r.high.y.to_f32(), r.high.z.to_f32()) + vec3(1.0 + slack)
+    for axis in 0..3 {
+        for k in 0..4 {
+            let one = k % 2
+            let two = k / 2
+            let first = (axis + 1) % 3
+            let second = (axis + 2) % 3
+            let mut a = [lo.x, lo.y, lo.z]
+            let mut b = [lo.x, lo.y, lo.z]
+            let far = [hi.x, hi.y, hi.z]
+            b[axis.to_usize()] = far[axis.to_usize()]
+            if one == 1 {
+                a[first.to_usize()] = far[first.to_usize()]
+                b[first.to_usize()] = far[first.to_usize()]
+            }
+            if two == 1 {
+                a[second.to_usize()] = far[second.to_usize()]
+                b[second.to_usize()] = far[second.to_usize()]
+            }
+            let bold = face == first * 2 + one || face == second * 2 + two
+            beam(mut v, mut ids, mut m, eye, vec3(a[0], a[1], a[2]), vec3(b[0], b[1], b[2]), if bold {
+                2.6
+            } else {
+                1.0
+            })
+        }
+    }
+}
+
+// A line on the ground, and over water on the water.
+fn trail(mut v: [f32], mut ids: [u32], mut m: Mesh, g: Game, h: [f32], middle: vec2, way: vec2) {
+    let mut last = vec3(0.0)
+    for i in -32..33 {
+        let p = middle + way * i.to_f32()
+        let x = clamp(p.x.floor().trunc_i32(), -192, 191)
+        let z = clamp(p.y.floor().trunc_i32(), -192, 191)
+        let next = vec3(p.x, max(anchor(h, x, z), 0.0) + 0.06, p.y)
+        if i > -32 {
+            beam(mut v, mut ids, mut m, g.eye, last, next, 1.0)
+        }
+        last = next
+    }
+}
+
+/// Lines that follow the aim, built anew in every frame.
+pub fn lines(mut v: [f32], mut ids: [u32], mut m: Mesh, t: Tools, g: Game, h: [f32]) {
+    if t.tool == MIRROR {
+        let k = t.mirror
+        let middle = vec2(0.5 * (k.x + 1).to_f32(), 0.5 * (k.z + 1).to_f32())
+        let both = k.form == CROSS || k.form == FOUR_TURNS
+        if both || k.across_x {
+            trail(mut v, mut ids, mut m, g, h, middle, vec2(0.0, 1.0))
+        }
+        if both || !k.across_x {
+            trail(mut v, mut ids, mut m, g, h, middle, vec2(1.0, 0.0))
+        }
+        let foot = max(anchor(h, clamp(k.x / 2, -192, 191), clamp(k.z / 2, -192, 191)), 0.0)
+        let low = vec3(middle.x, foot, middle.y)
+        beam(mut v, mut ids, mut m, g.eye, low, low + vec3(0.0, if t.mirrored {
+            6.0
+        } else {
+            3.0
+        }, 0.0), 1.0)
+        if t.mirrored && t.plan.count > 0usize {
+            edges(mut v, mut ids, mut m, g.eye, Region { low: t.aim, high: t.aim }, -1)
+        }
+        return
+    }
+    if t.stage == FIRST {
+        edges(mut v, mut ids, mut m, g.eye, Region { low: t.aim, high: t.aim }, -1)
+        return
+    }
+    edges(mut v, mut ids, mut m, g.eye, bounds(t), if t.stage == READY && t.tool != BEAM {
+        t.face
+    } else {
+        -1
+    })
+}

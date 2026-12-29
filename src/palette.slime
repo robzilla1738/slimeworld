@@ -1,0 +1,1001 @@
+//! Everything there is, for a builder in Creative. One click holds a thing,
+//! a drag or a number puts it in a slot, and the pane at the side shows it in
+//! every shape and colour it has.
+
+use sandbox.{Game}
+
+use sandbox.belt.{held, held_choice, held_item, held_tone}
+
+use sandbox.catalogue.{
+    choices,
+    color,
+    form,
+    group_name,
+    is,
+    kinds,
+    material_of,
+    name,
+    shape_name,
+    shape_of,
+    shaped,
+    takes,
+    tone_name,
+    tones,
+    LOOSE,
+    MOUNTED_FISH,
+}
+
+use sandbox.game.{in_hand}
+
+use sandbox.piece.{look as compose}
+
+use crate.creative.{Studio}
+
+use crate.creative.shelf.{remember, target, Shelf, ALL, COLOURS, PAGES, RECENT, SHAPES, THINGS}
+
+use crate.paint.{circle, item, line, picture, rect, text, GOLD, INK, WHITE}
+
+use crate.panels.{over, rack, Hud, BG, MUTED, RESUME}
+
+mod lore
+
+mod search
+
+mod words
+
+use lore.{about}
+
+use search.{list, matching, LETTERS, SHELF}
+
+use words.{letters, lines, prose}
+
+/// Where a finger or the mouse is, and whether it is down.
+@copy
+struct Pointer {
+    at: vec2,
+    down: bool,
+    finger: bool,
+}
+
+/// How the page is laid out: areas are left, top, width and height.
+@copy
+struct Plan {
+    /// 2 wide, 1 lying phone or small window, 0 upright phone.
+    size: i32,
+    panel: vec4,
+    head: f32,
+    pages: vec4,
+    things: vec4,
+    side: vec4,
+    cols: i32,
+    rows: i32,
+}
+
+fn plan(p: Hud) -> Plan {
+    let end = rack(p).y - 17.0
+    if p.w >= 1120.0 && p.h >= 600.0 {
+        let h = min(640.0, end - 12.0)
+        let x = (p.w - 1040.0) * 0.5
+        let y = end - h
+        let inner = h - 101.0
+        return Plan {
+            size: 2,
+            panel: vec4(x, y, 1040.0, h),
+            head: 62.0,
+            pages: vec4(x + 23.0, y + 62.0, 156.0, inner),
+            things: vec4(x + 195.0, y + 62.0, 552.0, inner),
+            side: vec4(x + 763.0, y + 62.0, 254.0, inner),
+            cols: 5,
+            rows: (inner / 126.0).round().trunc_i32(),
+        }
+    }
+    if p.w < 480.0 {
+        let w = min(374.0, p.w - 8.0)
+        let x = (p.w - w) * 0.5
+        let high = end - 144.0 - 154.0
+        return Plan {
+            size: 0,
+            panel: vec4(x, 46.0, w, end - 46.0),
+            head: 54.0,
+            pages: vec4(x + 8.0, 100.0, w - 16.0, 40.0),
+            things: vec4(x + 9.0, 146.0, w - 18.0, high),
+            side: vec4(x + 10.0, 146.0 + high, w - 20.0, 150.0),
+            cols: 4,
+            rows: max(1, (high / 104.0).round().trunc_i32()),
+        }
+    }
+    let w = min(1040.0, p.w - 16.0)
+    let x = (p.w - w) * 0.5
+    let y = max(6.0, end - 560.0)
+    let inner = end - y - 58.0
+    let wide = w - 366.0
+    Plan {
+        size: 1,
+        panel: vec4(x, y, w, end - y),
+        head: 50.0,
+        pages: vec4(x + 10.0, y + 50.0, 126.0, inner),
+        things: vec4(x + 144.0, y + 50.0, wide, inner),
+        side: vec4(x + w - 214.0, y + 50.0, 204.0, inner),
+        cols: max(2, (wide / 104.0).trunc_i32()),
+        rows: max(1, (inner / 92.0).round().trunc_i32()),
+    }
+}
+
+fn pointer(p: Hud, keys: [f32]) -> Pointer {
+    if keys[220] > 0.0 {
+        Pointer { at: vec2(keys[223], keys[224]), down: keys[220] == 1.0, finger: true }
+    } else {
+        Pointer { at: vec2(p.x, p.y), down: keys[21] > 0.0, finger: p.touch }
+    }
+}
+
+fn within(at: vec2, area: vec4) -> bool {
+    at.x >= area.x && at.y >= area.y && at.x < area.x + area.z && at.y < area.y + area.w
+}
+
+/// The slot of the hotbar below a point, or -1.
+fn slot_at(p: Hud, at: vec2, slot: i32) -> i32 {
+    let bar = rack(p)
+    if within(at, vec4(bar.x, bar.y, bar.z * 9.0, bar.w)) {
+        slot / 9 * 9 + min(8, ((at.x - bar.x) / bar.z).trunc_i32())
+    } else {
+        -1
+    }
+}
+
+fn put(mut s: Shelf, slot: i32, what: u32) {
+    s.belt[slot.to_usize()] = what
+    s.changed = true
+}
+
+/// Take something into the hand.
+fn hold(mut s: Shelf, what: u32) {
+    let slot = s.slot
+    put(mut s, slot, what)
+    s.shown = what
+    remember(mut s, what)
+}
+
+fn show(mut q: [f32], what: u32, x: f32, y: f32, size: f32) {
+    let id = held_item(what)
+    if is(id, LOOSE) {
+        item(mut q, id, x, y, size * 0.72)
+    } else {
+        picture(mut q, what, x, y, size)
+    }
+}
+
+fn frame(mut q: [f32], area: vec4, radius: f32, on: bool, hot: bool) {
+    if on {
+        rect(mut q, area.x, area.y, area.z, area.w, radius, GOLD, 0.17, 0.0)
+        rect(mut q, area.x, area.y, area.z, area.w, radius, GOLD, 0.95, 1.4)
+    } else if hot {
+        rect(mut q, area.x, area.y, area.z, area.w, radius, WHITE, 0.09, 0.0)
+    }
+}
+
+fn button(mut p: Hud, mut q: [f32], area: vec4, title: str) -> bool {
+    let hot = over(p, area.x, area.y, area.z, area.w)
+    if hot {
+        p.cursor = 1
+    }
+    rect(mut q, area.x, area.y, area.z, area.w, 9.0, WHITE, if hot {
+        0.17
+    } else {
+        0.075
+    }, 0.0)
+    text(mut q, area.x + area.z * 0.5, area.y + area.w * 0.5, 13.5, 620, 0, WHITE, title)
+    hot && p.pressed
+}
+
+// ---- The head: search, tools and the way out ----
+fn head(mut p: Hud, mut q: [f32], mut s: Studio, l: Plan, keys: [f32]) {
+    let x = l.panel.x
+    let right = x + l.panel.z
+    let mid = l.panel.y + l.head * 0.5 + 2.0
+    let high = if l.size == 2 {
+        36.0
+    } else {
+        40.0
+    }
+    if l.size == 2 {
+        text(mut q, x + 25.0, mid, 24.0, 660, -1, WHITE, "Creative")
+    } else if l.size == 1 && l.panel.z > 660.0 {
+        text(mut q, x + 14.0, mid, 21.0, 660, -1, WHITE, "Creative")
+    }
+    let close = right - if l.size == 2 {
+        34.0
+    } else {
+        24.0
+    }
+    if over(p, close - 21.0, mid - 21.0, 42.0, 42.0) {
+        circle(mut q, close, mid, 16.0, 0.0, WHITE, 0.14)
+        p.cursor = RESUME
+        if p.pressed {
+            p.command = RESUME
+        }
+    }
+    line(mut q, close - 5.5, mid - 5.5, close + 5.5, mid + 5.5, 1.8, WHITE, 1.0)
+    line(mut q, close - 5.5, mid + 5.5, close + 5.5, mid - 5.5, 1.8, WHITE, 1.0)
+    let aside = close - 25.0 - 74.0
+    if button(mut p, mut q, vec4(aside, mid - high * 0.5, 74.0, high), "Build") {
+        s.tools.open = true
+        p.command = RESUME
+    }
+    let from = if l.size == 0 {
+        x + 9.0
+    } else {
+        max(x + 144.0, aside - 308.0)
+    }
+    field(mut p, mut q, mut s.shelf, vec4(from, mid - high * 0.5, aside - 8.0 - from, high), keys)
+}
+
+fn field(mut p: Hud, mut q: [f32], mut s: Shelf, field: vec4, keys: [f32]) {
+    let mid = field.y + field.w * 0.5
+    let hot = over(p, field.x, field.y, field.z, field.w)
+    if hot {
+        p.cursor = 1
+    }
+    if p.pressed {
+        s.writing = hot
+    }
+    rect(mut q, field.x, field.y, field.z, field.w, 9.0, WHITE, if s.writing {
+        0.13
+    } else {
+        0.075
+    }, 0.0)
+    rect(mut q, field.x, field.y, field.z, field.w, 9.0, if s.writing {
+        GOLD
+    } else {
+        WHITE
+    }, if s.writing {
+        1.0
+    } else {
+        0.2
+    }, 1.2)
+    circle(mut q, field.x + 17.0, mid - 1.5, 5.0, 1.7, MUTED, 1.0)
+    line(mut q, field.x + 20.8, mid + 2.3, field.x + 24.0, mid + 5.6, 1.7, MUTED, 1.0)
+    if s.letters == 0usize && !s.writing {
+        text(mut q, field.x + 34.0, mid, 14.0, 500, -1, MUTED, "Search")
+        if !p.touch {
+            text(mut q, field.x + field.z - 14.0, mid, 12.0, 550, 1, MUTED, "/")
+        }
+    } else {
+        let blink = s.writing && (keys[18] > 0.0 || s.since % 1.06 < 0.53)
+        letters(mut q, field.x + 34.0, mid, 14.0, WHITE, s.query, s.letters, blink)
+    }
+}
+
+fn clear(mut s: Shelf) {
+    s.letters = 0usize
+    s.scroll = 0
+    s.focus = -1
+}
+
+fn typed(mut s: Shelf, keys: [f32]) {
+    for i in 0usize..keys[22].trunc_i32().to_usize() {
+        let c = keys[23usize + i].trunc_i32().to_u32()
+        if c == 8u32 {
+            if s.letters > 0usize {
+                s.letters -= 1usize
+            }
+        } else if s.letters < LETTERS && c >= 32u32 && !(c == 32u32 && s.letters == 0usize) {
+            s.query[s.letters] = if c >= 65u32 && c <= 90u32 {
+                c + 32u32
+            } else {
+                c
+            }
+            s.letters += 1usize
+        } else {
+            continue
+        }
+        s.scroll = 0
+        // The best fit can be taken with Enter at once.
+        s.focus = 0
+        s.area = THINGS
+    }
+}
+
+// ---- The pages ----
+// Recent comes first, then all, then the groups as the catalogue has them.
+fn page_at(i: i32) -> i32 {
+    if i == 0 {
+        RECENT
+    } else {
+        i
+    }
+}
+
+fn page_name(page: i32) -> str {
+    match page {
+        RECENT => "Recent",
+        ALL => "All",
+        _ => group_name(page - 1),
+    }
+}
+
+fn turn_to(mut s: Shelf, page: i32) {
+    s.page = page
+    s.writing = false
+    clear(mut s)
+}
+
+// A list longer than its area keeps the chosen page in the middle.
+fn pages(mut p: Hud, mut q: [f32], mut s: Shelf, l: Plan) {
+    let area = l.pages
+    let now = s.page % RECENT
+    let ring = s.area == PAGES && s.focus >= 0
+    if l.size == 0 {
+        let mut starts = [0.0; 15]
+        for i in 0usize..14usize {
+            starts[i + 1usize] = starts[i] + 24.0 + 7.3 * page_name(page_at(i.to_i32())).len().to_f32()
+        }
+        let own = now.to_usize()
+        let shift = clamp((starts[own] + starts[own + 1usize] - area.z) * 0.5, 0.0, starts[14] - area.z)
+        line(mut q, area.x, area.y + area.w, area.x + area.z, area.y + area.w, 1.0, WHITE, 0.15)
+        for i in 0usize..14usize {
+            let from = area.x + starts[i] - shift
+            let to = area.x + starts[i + 1usize] - shift
+            if from < area.x - 1.0 || to > area.x + area.z + 1.0 {
+                continue
+            }
+            let on = i == own && s.letters == 0usize
+            if on {
+                line(mut q, from + 6.0, area.y + area.w, to - 6.0, area.y + area.w, 2.2, GOLD, 1.0)
+            }
+            if over(p, from, area.y, to - from, area.w) && p.pressed {
+                turn_to(mut s, page_at(i.to_i32()))
+            }
+            text(mut q, (from + to) * 0.5, area.y + area.w * 0.5, 13.5, 620, 0, if on {
+                GOLD
+            } else {
+                MUTED
+            }, page_name(page_at(i.to_i32())))
+        }
+        return
+    }
+    let fit = max(1, min(14, (area.w / 32.0).trunc_i32()))
+    let first = clamp(now - fit / 2, 0, 14 - fit)
+    let step = area.w / fit.to_f32()
+    for i in first..first + fit {
+        let y = area.y + (i - first).to_f32() * step
+        let on = i == now && s.letters == 0usize
+        let hot = over(p, area.x, y, area.z, step)
+        if hot {
+            p.cursor = 1
+        }
+        let place = vec4(area.x, y + 1.0, area.z, step - 4.0)
+        frame(mut q, place, 9.0, on, hot)
+        if on && ring {
+            rect(mut q, place.x - 2.5, place.y - 2.5, place.z + 5.0, place.w + 5.0, 11.0, GOLD, 0.7, 1.2)
+        }
+        if hot && p.pressed {
+            turn_to(mut s, page_at(i))
+        }
+        text(mut q, area.x + 12.0, y + step * 0.5 - 1.0, if l.size == 2 {
+            14.0
+        } else {
+            12.5
+        }, 600, -1, if on {
+            GOLD
+        } else {
+            WHITE
+        }, page_name(page_at(i)))
+    }
+}
+
+// ---- The things ----
+fn gather(s: Shelf, mut out: [u32]) -> usize {
+    if s.letters > 0usize {
+        return matching(s.query, s.letters, mut out)
+    }
+    if s.page == RECENT {
+        let mut n = 0usize
+        while n < s.recent.len() && s.recent[n] != 0u32 {
+            out[n] = s.recent[n]
+            n += 1usize
+        }
+        return n
+    }
+    list(s.page - ALL, mut out)
+}
+
+fn card(l: Plan, i: i32) -> vec4 {
+    let w = l.things.z / l.cols.to_f32()
+    let h = l.things.w / l.rows.to_f32()
+    vec4(l.things.x + (i % l.cols).to_f32() * w, l.things.y + (i / l.cols).to_f32() * h, w - 8.0, h - 8.0)
+}
+
+fn things(mut p: Hud, mut q: [f32], s: Shelf, l: Plan, all: [u32], count: usize) -> i32 {
+    let first = s.scroll * l.cols
+    let mut under = -1
+    if count == 0usize {
+        let x = l.things.x + l.things.z * 0.5
+        let y = l.things.y + l.things.w * 0.42
+        text(mut q, x, y, 16.0, 620, 0, WHITE, if s.letters > 0usize {
+            "Nothing by that name"
+        } else {
+            "Nothing used yet"
+        })
+        text(mut q, x, y + 24.0, 13.0, 500, 0, MUTED, if s.letters > 0usize {
+            "Enter clears the search"
+        } else {
+            "What you build with gathers here"
+        })
+        return under
+    }
+    let small = if l.size == 2 {
+        12.0
+    } else {
+        10.8
+    }
+    for i in 0..l.cols * l.rows {
+        let k = first + i
+        if k >= count.to_i32() {
+            break
+        }
+        let what = all[k.to_usize()]
+        let area = card(l, i)
+        let hot = over(p, area.x, area.y, area.z, area.w)
+        if hot {
+            under = k
+            p.cursor = 1
+        }
+        frame(mut q, area, 11.0, what == s.shown, hot)
+        if s.focus == k && s.area == THINGS {
+            rect(mut q, area.x - 2.5, area.y - 2.5, area.z + 5.0, area.w + 5.0, 13.0, GOLD, 0.7, 1.2)
+        }
+        let id = held_item(what)
+        let shape = form(id)
+        let rows = lines(name(id), small, area.z - 4.0)
+        let deep = small * 1.25 * (rows + if shape == "" {
+            0
+        } else {
+            1
+        }).to_f32()
+        let size = min(area.z - 20.0, min(78.0, area.w - 6.0 - max(deep, small * 2.0)))
+        let mid = area.x + area.z * 0.5
+        show(mut q, what, mid, area.y + 4.0 + (area.w - deep - 8.0) * 0.5, size)
+        let base = area.y + area.w - deep + small * 0.5 - 4.0
+        prose(mut q, mid, base, small, 560, 0, WHITE, name(id), area.z - 4.0)
+        if shape != "" {
+            text(mut q, mid, base + small * 1.25 * rows.to_f32(), small, 520, 0, MUTED, shape)
+        }
+    }
+    let deep = (count.to_i32() + l.cols - 1) / l.cols
+    if deep > l.rows {
+        // A thin bar tells how much there is.
+        let x = l.things.x + l.things.z - 1.0
+        let share = l.things.w / deep.to_f32()
+        rect(mut q, x, l.things.y, 3.0, l.things.w - 8.0, 1.5, WHITE, 0.1, 0.0)
+        rect(mut q, x, l.things.y + share * s.scroll.to_f32(), 3.0, share * l.rows.to_f32() - 8.0, 1.5, WHITE, 0.45, 0.0)
+    }
+    under
+}
+
+/// Everything that can be changed about what is shown, in the order of the
+/// pictures. Zero is no more.
+// ---- The side: one thing in every shape and colour ----
+fn variants(what: u32, mut out: [u32]) -> usize {
+    let id = held_item(what)
+    let m = material_of(id)
+    let mut n = 0usize
+    if m >= 0 {
+        for s in 0..15 {
+            if takes(m, s) {
+                out[n] = held(shaped(m, s), held_tone(what), 0, 0)
+                n += 1usize
+            }
+        }
+        return n
+    }
+    if id == MOUNTED_FISH {
+        for kind in 0..kinds(id) + 1 {
+            out[n] = held(id, kind, held_choice(what), 0)
+            n += 1usize
+        }
+        return n
+    }
+    for c in 0..choices(id) {
+        out[n] = held(id, held_tone(what), c, 0)
+        n += 1usize
+    }
+    n
+}
+
+fn dots(mut p: Hud, mut q: [f32], mut s: Shelf, x: f32, y: f32, pitch: f32) {
+    let what = s.shown
+    let id = held_item(what)
+    let r = min(10.0, pitch * 0.42)
+    for t in 0..tones(id) + 1 {
+        let cx = x + r + pitch * t.to_f32()
+        let hot = over(p, cx - pitch * 0.5, y - 20.0, pitch, 40.0)
+        let on = held_tone(what) == t
+        circle(mut q, cx, y, r - 1.0, 0.0, color(compose(id, 0, 0, t)), 1.0)
+        circle(mut q, cx, y, r - 1.0, 1.0, WHITE, 0.36)
+        if on || hot {
+            circle(mut q, cx, y, r + 1.6, 1.7, if on {
+                GOLD
+            } else {
+                WHITE
+            }, 1.0)
+        }
+        if hot {
+            p.cursor = 1
+            if p.pressed {
+                hold(mut s, held(id, t, held_choice(what), 0))
+            }
+        }
+    }
+}
+
+// Pictures of all variants in `cols` columns, or in one row that keeps the
+// chosen one in sight.
+fn shapes(mut p: Hud, mut q: [f32], mut s: Shelf, area: vec4, cell: vec2, cols: i32) -> i32 {
+    let mut all = [0u32; 32]
+    let count = variants(s.shown, mut all).to_i32()
+    let mut own = 0
+    for i in 0..count {
+        if all[i.to_usize()] == s.shown {
+            own = i
+        }
+    }
+    let rows = max(1, (area.w / cell.y).trunc_i32())
+    let first = clamp(own / cols - rows / 2, 0, max(0, (count - 1) / cols + 1 - rows)) * cols
+    let from = if rows == 1 {
+        clamp(own - cols / 2, 0, max(0, count - cols))
+    } else {
+        first
+    }
+    let mut named = own
+    for i in 0..min(rows * cols, count - from) {
+        let k = from + i
+        let place = vec4(area.x + (i % cols).to_f32() * cell.x, area.y + (i / cols).to_f32() * cell.y, cell.x - 4.0, cell.y - 4.0)
+        let hot = over(p, place.x, place.y, cell.x, cell.y)
+        rect(mut q, place.x, place.y, place.z, place.w, 8.0, WHITE, 0.05, 0.0)
+        frame(mut q, place, 8.0, k == own, hot)
+        show(mut q, all[k.to_usize()], place.x + place.z * 0.5, place.y + place.w * 0.5, place.w - 4.0)
+        if hot {
+            named = k
+            p.cursor = 1
+            if p.pressed {
+                hold(mut s, all[k.to_usize()])
+            }
+        }
+    }
+    named
+}
+
+fn heading(mut q: [f32], x: f32, y: f32, w: f32, title: str, value: str, ring: bool) {
+    text(mut q, x, y, 12.5, 600, -1, if ring {
+        GOLD
+    } else {
+        MUTED
+    }, title)
+    text(mut q, x + w, y, 12.5, 560, 1, WHITE, value)
+}
+
+fn variant_name(what: u32, k: i32) -> str {
+    let id = held_item(what)
+    let m = material_of(id)
+    if id == MOUNTED_FISH {
+        return tone_name(id, k)
+    }
+    if m < 0 {
+        return ""
+    }
+    let mut left = k
+    for s in 0..15 {
+        if takes(m, s) {
+            if left == 0 {
+                return shape_name(s)
+            }
+            left -= 1
+        }
+    }
+    ""
+}
+
+fn side(mut p: Hud, mut q: [f32], mut s: Shelf, l: Plan) {
+    let area = l.side
+    let what = s.shown
+    let id = held_item(what)
+    if id == 0 {
+        text(mut q, area.x + area.z * 0.5, area.y + area.w * 0.45, 13.0, 520, 0, MUTED, "Your hands are empty")
+        return
+    }
+    let mut spare = [0u32; 32]
+    let many = variants(what, mut spare) > 1usize
+    let dyed = tones(id) > 0
+    let ring = s.focus >= 0
+    if l.size == 0 {
+        line(mut q, area.x, area.y - 2.0, area.x + area.z, area.y - 2.0, 1.0, WHITE, 0.15)
+        show(mut q, what, area.x + 46.0, area.y + 54.0, 92.0)
+        let x = area.x + 100.0
+        text(mut q, x, area.y + 18.0, 17.0, 650, -1, WHITE, name(id))
+        prose(mut q, x, area.y + 39.0, 12.0, 500, -1, MUTED, about(id), area.z - 104.0)
+        if dyed {
+            dots(mut p, mut q, mut s, x, area.y + 82.0, min(22.5, (area.z - 104.0) / 11.0))
+        }
+        if many {
+            shapes(mut p, mut q, mut s, vec4(area.x, area.y + 108.0, area.z, 40.0), vec2(44.2, 40.0), (area.z / 44.0).trunc_i32());
+        }
+        return
+    }
+    let wide = l.size == 2
+    let high = area.w < 500.0
+    // The picture takes what the rest leaves.
+    let below = if wide {
+        92.0
+    } else {
+        62.0
+    } + if dyed {
+        58.0
+    } else {
+        0.0
+    } + if many {
+        if wide {
+            172.0
+        } else {
+            62.0
+        }
+    } else {
+        0.0
+    }
+    let tall = clamp(area.w - below - 8.0, 40.0, 196.0)
+    rect(mut q, area.x, area.y, area.z, tall, 12.0, WHITE, 0.045, 0.0)
+    show(mut q, what, area.x + area.z * 0.5, area.y + tall * 0.5, min(tall - 6.0, 150.0))
+    let mut y = area.y + tall + if wide {
+        24.0
+    } else {
+        18.0
+    }
+    text(mut q, area.x, y, if wide {
+        20.0
+    } else {
+        16.0
+    }, 650, -1, WHITE, name(id))
+    if wide || !high {
+        prose(mut q, area.x, y + 25.0, 13.0, 500, -1, MUTED, about(id), area.z)
+        y += 68.0
+    } else {
+        y += 28.0
+    }
+    if dyed {
+        heading(mut q, area.x, y, area.z, "Colour", tone_name(id, held_tone(what)), ring && s.area == COLOURS)
+        dots(mut p, mut q, mut s, area.x + 1.0, y + 24.0, (area.z - 2.0) / 11.0)
+        y += 58.0
+    }
+    if !many {
+        return
+    }
+    let cell = if wide {
+        vec2(50.8, 50.0)
+    } else {
+        vec2(40.8, 42.0)
+    }
+    let room = vec4(area.x, y + 14.0, area.z, if wide {
+        area.y + area.w - y - 14.0
+    } else {
+        max(42.0, area.y + area.w - y - 14.0)
+    })
+    let named = shapes(mut p, mut q, mut s, room, cell, 5)
+    heading(mut q, area.x, y, area.z, if material_of(id) >= 0 {
+        "Shape"
+    } else {
+        "Kind"
+    }, variant_name(what, named), ring && s.area == SHAPES)
+}
+
+// ---- Keys, clicks and drags ----
+fn vary(mut s: Shelf, way: i32) {
+    let what = s.shown
+    let id = held_item(what)
+    if s.area == COLOURS {
+        let n = tones(id) + 1
+        hold(mut s, held(id, (held_tone(what) + n + way) % n, held_choice(what), 0))
+        return
+    }
+    let mut all = [0u32; 32]
+    let n = variants(what, mut all)
+    for i in 0usize..n {
+        if all[i] == what {
+            hold(mut s, all[(i + (n.to_i32() + way).to_usize()) % n])
+            return
+        }
+    }
+}
+
+// The next part of the page that has something to choose.
+fn next_area(mut s: Shelf) {
+    let mut all = [0u32; 32]
+    let many = variants(s.shown, mut all) > 1usize
+    s.area = match s.area {
+        THINGS => PAGES,
+        PAGES => if tones(held_item(s.shown)) > 0 {
+            COLOURS
+        } else if many {
+            SHAPES
+        } else {
+            THINGS
+        },
+        COLOURS => if many {
+            SHAPES
+        } else {
+            THINGS
+        },
+        _ => THINGS,
+    }
+    s.focus = max(0, s.focus)
+}
+
+fn arrows(mut s: Shelf, l: Plan, keys: [f32], all: [u32], count: usize) {
+    let across = if keys[167] > 0.0 {
+        1
+    } else if keys[165] > 0.0 {
+        -1
+    } else {
+        0
+    }
+    let down = if keys[168] > 0.0 {
+        1
+    } else if keys[166] > 0.0 {
+        -1
+    } else {
+        0
+    }
+    if keys[137] > 0.0 {
+        next_area(mut s)
+    }
+    if across == 0 && down == 0 {
+        return
+    }
+    match s.area {
+        THINGS => {
+            if count == 0usize {
+                return
+            }
+            let last = count.to_i32() - 1
+            let next = s.focus + across + down * l.cols
+            if s.focus < 0 {
+                s.focus = s.scroll * l.cols
+            } else if next >= 0 && (next <= last || down == 0) {
+                s.focus = min(next, last)
+            } else if down > 0 && s.focus / l.cols < last / l.cols {
+                s.focus = last
+            }
+            s.shown = all[s.focus.to_usize()]
+            s.scroll = clamp(s.scroll, s.focus / l.cols - l.rows + 1, s.focus / l.cols)
+        },
+        PAGES => {
+            let page = page_at((s.page % RECENT + across + down + 14) % 14)
+            turn_to(mut s, page)
+            s.focus = 0
+        },
+        _ => vary(mut s, across + down),
+    }
+}
+
+fn empty(mut s: Shelf, slot: i32) {
+    put(mut s, slot, 0u32)
+    if slot == s.slot {
+        s.shown = 0u32
+    }
+}
+
+fn strikes(mut p: Hud, mut s: Shelf, keys: [f32], all: [u32], count: usize, under: i32) {
+    let near = if under >= 0 {
+        all[under.to_usize()]
+    } else {
+        s.shown
+    }
+    for i in 0..9 {
+        if keys[(177 + i).to_usize()] > 0.0 && near != 0u32 {
+            s.slot = s.slot / 9 * 9 + i
+            hold(mut s, near)
+        }
+    }
+    if keys[209] > 0.0 {
+        s.slot = (s.slot + 9) % 18
+        s.shown = s.belt[s.slot.to_usize()]
+        s.changed = true
+    }
+    if keys[136] > 0.0 || keys[140] > 0.0 {
+        let own = slot_at(p, vec2(p.x, p.y), s.slot)
+        let slot = if own >= 0 {
+            own
+        } else {
+            s.slot
+        }
+        empty(mut s, slot)
+    }
+    if keys[191] > 0.0 {
+        s.writing = true
+    }
+    if keys[141] > 0.0 {
+        if s.area == THINGS && s.focus >= 0 && s.focus < count.to_i32() {
+            let what = all[s.focus.to_usize()]
+            hold(mut s, what)
+        }
+        p.command = RESUME
+    }
+}
+
+// A press takes hold of something. Let go at once it was a click, moved it is
+// a drag. A finger drags the list unless it rests first.
+fn drags(mut p: Hud, mut s: Shelf, l: Plan, hand: Pointer, dt: f32, shift: bool, all: [u32], under: i32, deep: i32) {
+    let over_slot = slot_at(p, hand.at, s.slot)
+    if p.pressed {
+        s.from = hand.at
+        s.start = s.scroll
+        s.rest = 0.0
+        s.lifted = false
+        s.source = over_slot
+        s.grip = if over_slot >= 0 {
+            s.belt[over_slot.to_usize()]
+        } else if under >= 0 {
+            all[under.to_usize()]
+        } else {
+            0u32
+        }
+        if over_slot < 0 && under < 0 && !(hand.finger && within(hand.at, l.things)) {
+            s.start = -1
+        }
+        return
+    }
+    let way = hand.at - s.from
+    if hand.down && s.start >= 0 {
+        s.rest += dt
+        let listed = hand.finger && s.source < 0
+        if listed && !s.lifted && abs(way.y) > 8.0 && s.rest < 100.0 {
+            // Longer than any hold, so it never becomes a drag.
+            s.rest = 100.0
+            s.grip = 0u32
+        }
+        if s.rest >= 100.0 {
+            let row = l.things.w / l.rows.to_f32()
+            s.scroll = clamp(s.start - (way.y / row).round().trunc_i32(), 0, deep)
+        }
+        if s.grip != 0u32 && !s.lifted && if listed {
+            s.rest > 0.32
+        } else {
+            way.len() > 6.0
+        } {
+            s.lifted = true
+        }
+    } else if s.start >= 0 {
+        s.start = -1
+        if s.lifted {
+            if s.source >= 0 {
+                let other = if over_slot >= 0 {
+                    s.belt[over_slot.to_usize()]
+                } else {
+                    0u32
+                }
+                let source = s.source
+                let grip = s.grip
+                put(mut s, source, other)
+                if over_slot >= 0 {
+                    put(mut s, over_slot, grip)
+                }
+                s.shown = s.belt[s.slot.to_usize()]
+            } else if over_slot >= 0 {
+                let grip = s.grip
+                put(mut s, over_slot, grip)
+                remember(mut s, grip)
+            }
+        } else if s.source >= 0 {
+            s.slot = s.source
+            s.shown = s.grip
+            s.changed = true
+        } else if s.grip != 0u32 {
+            choose(mut p, mut s, shift)
+        }
+        s.lifted = false
+        s.grip = 0u32
+    }
+}
+
+// Into the hand, twice to go and build with it, or with Shift into the next
+// slot that is free.
+fn choose(mut p: Hud, mut s: Shelf, shift: bool) {
+    let what = s.grip
+    if shift {
+        for i in 0..18 {
+            let slot = (s.slot / 9 * 9 + i) % 18
+            if s.belt[slot.to_usize()] == 0u32 {
+                put(mut s, slot, what)
+                remember(mut s, what)
+                return
+            }
+        }
+        return
+    }
+    if s.since < 0.36 && s.shown == what {
+        p.command = RESUME
+        return
+    }
+    s.since = 0.0
+    hold(mut s, what)
+}
+
+fn enter(mut s: Shelf, g: Game) {
+    s.open = true
+    s.slot = target(g)
+    s.shown = in_hand(g)
+    s.writing = false
+    s.letters = 0usize
+    s.focus = -1
+    s.area = THINGS
+    s.start = -1
+    s.lifted = false
+    s.since = 1.0
+}
+
+pub fn palette(mut p: Hud, mut q: [f32], mut s: Studio, g: Game, keys: [f32]) {
+    if !s.shelf.open {
+        enter(mut s.shelf, g)
+    }
+    for i in 0usize..18usize {
+        s.shelf.belt[i] = g.belt[i]
+    }
+    s.shelf.since += keys[0]
+    let l = plan(p)
+    rect(mut q, 0.0, 0.0, p.w, p.h, 0.0, 0x070f11, 0.43, 0.0)
+    rect(mut q, l.panel.x, l.panel.y, l.panel.z, l.panel.w, 19.0, BG, 0.966, 0.0)
+    rect(mut q, l.panel.x, l.panel.y, l.panel.z, l.panel.w, 19.0, WHITE, 0.21, 1.0)
+    let hand = pointer(p, keys)
+    if p.pressed && !within(hand.at, l.panel) && slot_at(p, hand.at, 0) < 0 && hand.at.y < rack(p).y - 5.0 {
+        p.command = RESUME
+    }
+    typed(mut s.shelf, keys)
+    head(mut p, mut q, mut s, l, keys)
+    pages(mut p, mut q, mut s.shelf, l)
+    let mut all = [0u32; SHELF]
+    let count = gather(s.shelf, mut all)
+    let deep = max(0, (count.to_i32() + l.cols - 1) / l.cols - l.rows)
+    if keys[12] > 0.0 && s.shelf.writing {
+        // The first Escape is for the field, the next one for the page.
+        s.shelf.writing = false
+        p.typing = true
+        clear(mut s.shelf)
+    } else if keys[141] > 0.0 && count == 0usize {
+        clear(mut s.shelf)
+    } else {
+        arrows(mut s.shelf, l, keys, all, count)
+        s.shelf.scroll = clamp(s.shelf.scroll + sign(keys[11]).trunc_i32(), 0, deep)
+        let under = things(mut p, mut q, s.shelf, l, all, count)
+        strikes(mut p, mut s.shelf, keys, all, count, under)
+        side(mut p, mut q, mut s.shelf, l)
+        drags(mut p, mut s.shelf, l, hand, keys[0], keys[16] > 0.0, all, under, deep)
+        p.typing = s.shelf.writing
+    }
+    if keys[14] > 0.0 {
+        let slot = slot_at(p, hand.at, s.shelf.slot)
+        if slot >= 0 {
+            empty(mut s.shelf, slot)
+        }
+    }
+    if l.size == 2 {
+        text(mut q, p.w * 0.5, l.panel.y + l.panel.w - 20.0, 12.5, 520, 0, MUTED, if p.touch {
+            "Tap to hold it · Rest a finger on it, then drag it to the bar"
+        } else {
+            "Click to hold it, twice to build · 1 to 9 put it in a slot · Drag to the bar · Enter holds and closes"
+        })
+    }
+}
+
+/// The thing that is dragged, over the hotbar and all else.
+pub fn lifted(p: Hud, mut q: [f32], s: Shelf, keys: [f32]) {
+    if !s.lifted {
+        return
+    }
+    let at = pointer(p, keys).at
+    let slot = slot_at(p, at, s.slot)
+    if slot >= 0 {
+        let bar = rack(p)
+        rect(mut q, bar.x + (slot % 9).to_f32() * bar.z + 1.5, bar.y + 1.5, bar.z - 3.0, bar.w - 3.0, 10.0, GOLD, 0.99, 2.0)
+    }
+    rect(mut q, at.x - 29.0, at.y - 29.0, 58.0, 58.0, 12.0, INK, 0.62, 0.0)
+    show(mut q, s.grip, at.x, at.y, 54.0)
+}

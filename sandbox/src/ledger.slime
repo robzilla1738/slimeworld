@@ -1,0 +1,440 @@
+//! Saves, version five: words in tagged sections. Older ones are read by
+//! `legacy` and written again in this form.
+
+use crate.game.{EDGE, Game, MAX_STOCK, Tree}
+
+use crate.volume.{insert}
+
+use crate.catalogue.{is, known, plausible, BURNS, KEEPS}
+
+use crate.piece.{at, far, item, lit, put, spot, valid, LIMIT}
+
+use crate.belt.{valid_slot}
+
+use crate.holds.{find, kind, number, open, shut, STACK}
+
+use crate.jetty.{native}
+
+use crate.lamps.{light}
+
+use crate.station.{valid_job}
+
+/// "SLW5", at the start of every save.
+pub const MARK: u32 = 0x35574c53
+
+/// The oldest reader that understands what is written here.
+const READER: u32 = 5
+
+/// Words enough for the fullest region.
+pub const WORDS: usize = 700000
+
+pub const BODY: u32 = 0x59444f42
+
+pub const LAND: u32 = 0x444e414c
+
+pub const TREE: u32 = 0x45455254
+
+pub const ROCK: u32 = 0x4b434f52
+
+pub const CUTS: u32 = 0x53545543
+
+pub const PIECES: u32 = 0x43454950
+
+pub const VAULTS: u32 = 0x4c554156
+
+pub const STOCK: u32 = 0x4b4f5453
+
+pub const BELT: u32 = 0x544c4542
+
+/// Written by the game around the sandbox: the hour, vitals and place.
+pub const JOURNEY: u32 = 0x4e524a59
+
+/// Written by the game around the sandbox: sixty-four words for each of its
+/// larger parts.
+pub const KEPT: u32 = 0x5450454b
+
+// What every save has. A section nobody here knows was written by a later game
+// that lets this one read it, and is passed over.
+const NEEDED: [u32; 9] = [BODY, LAND, TREE, ROCK, CUTS, PIECES, VAULTS, STOCK, BELT]
+
+// Rock marks go in blocks of this many words, and only those in use.
+const BLOCK: usize = 1024
+
+/// Whether a save has this form. The older ones began with a small number.
+pub fn modern(data: [u32]) -> bool {
+    data.len() > 3usize && data[0] == MARK
+}
+
+/// The words of a section, empty if there is none.
+pub fn section(data: [u32], tag: u32) -> [u32] {
+    let mut i = 3usize
+    while i + 2usize <= data.len() {
+        let end = i + 2usize + data[i + 1usize].to_usize()
+        if data[i] == tag {
+            return data[i + 2usize..end]
+        }
+        i = end
+    }
+    data[0usize..0usize]
+}
+
+/// Add a section behind the others. Returns the new length, or zero when the
+/// buffer is too small.
+pub fn append(mut data: [u32], length: usize, tag: u32, words: [u32]) -> usize {
+    let mut n = length
+    if n == 0usize || !head(mut data, mut n, tag, words.len()) {
+        return 0usize
+    }
+    for i in 0usize..words.len() {
+        data[n] = words[i]
+        n += 1usize
+    }
+    data[1] = n.to_u32()
+    n
+}
+
+fn head(mut data: [u32], mut n: usize, tag: u32, words: usize) -> bool {
+    if n + 2usize + words > data.len() {
+        return false
+    }
+    data[n] = tag
+    data[n + 1usize] = words.to_u32()
+    n += 2usize
+    true
+}
+
+fn marked(g: Game, block: usize) -> bool {
+    for i in block * BLOCK..(block + 1usize) * BLOCK {
+        if g.rock_marks[i] != 0u32 {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns the written length or zero for a buffer that is too small.
+pub fn save(g: Game, h: [f32], trees: [Tree], mut data: [u32]) -> i32 {
+    let flags = if g.flying {
+        1u32
+    } else {
+        0u32
+    } | if g.creative {
+        2u32
+    } else {
+        0u32
+    }
+    if data.len() < 3usize {
+        return 0
+    }
+    data[0] = MARK
+    data[2] = READER
+    let mut n = append(mut data, 3usize, BODY, [g.eye.x.to_bits(), g.eye.y.to_bits(), g.eye.z.to_bits(), g.yaw.to_bits(), g.pitch.to_bits(), flags, (g.slot + 18).to_u32()])
+    if n == 0usize || !head(mut data, mut n, LAND, h.len()) {
+        return 0
+    }
+    for i in 0usize..h.len() {
+        data[n + i] = h[i].to_bits()
+    }
+    n += h.len()
+    if !head(mut data, mut n, TREE, (trees.len() + 31usize) / 32usize) {
+        return 0
+    }
+    for i in 0usize..trees.len() {
+        let bit = (i % 32usize).to_u32()
+        if bit == 0u32 {
+            data[n + i / 32usize] = 0u32
+        }
+        if trees[i].cut {
+            data[n + i / 32usize] |= 1u32 << bit
+        }
+    }
+    n += (trees.len() + 31usize) / 32usize
+    let mut blocks = 0usize
+    for k in 0usize..g.rock_marks.len() / BLOCK {
+        if marked(g, k) {
+            blocks += 1usize
+        }
+    }
+    if !head(mut data, mut n, ROCK, blocks * (BLOCK + 1usize)) {
+        return 0
+    }
+    for k in 0usize..g.rock_marks.len() / BLOCK {
+        if marked(g, k) {
+            data[n] = k.to_u32()
+            for i in 0usize..BLOCK {
+                data[n + 1usize + i] = g.rock_marks[k * BLOCK + i]
+            }
+            n += BLOCK + 1usize
+        }
+    }
+    if !head(mut data, mut n, CUTS, g.cuts.used * 3usize) {
+        return 0
+    }
+    for j in 0usize..g.cuts.bins.len() {
+        let mut at = g.cuts.bins[j]
+        while at != 0usize {
+            let span = g.cuts.spans[at]
+            data[n] = span.site.to_u32()
+            data[n + 1usize] = span.bottom.to_bits()
+            data[n + 2usize] = span.top.to_bits()
+            n += 3usize
+            at = span.next
+        }
+    }
+    if !head(mut data, mut n, PIECES, g.pieces.count * 2usize) {
+        return 0
+    }
+    for i in 0usize..g.pieces.count {
+        data[n] = g.pieces.cells[i]
+        data[n + 1usize] = g.pieces.looks[i]
+        n += 2usize
+    }
+    let mut filled = 0usize
+    for i in 0usize..g.vaults.count {
+        filled += held(g, i)
+    }
+    if !head(mut data, mut n, VAULTS, g.vaults.count * 3usize + filled) {
+        return 0
+    }
+    for i in 0usize..g.vaults.count {
+        let row = g.vaults.rows[i]
+        data[n] = row.cell
+        data[n + 1usize] = row.job
+        data[n + 2usize] = held(g, i).to_u32()
+        n += 3usize
+        for k in 0usize..8usize {
+            if row.slots[k] != 0u32 {
+                data[n] = row.slots[k]
+                n += 1usize
+            }
+        }
+    }
+    // Counts of the pack, then loose quarters, each behind its place.
+    let mut goods = [0u32; 768]
+    let mut m = 0usize
+    for i in 0usize..384usize {
+        let count = if i < 320usize {
+            g.stock[i]
+        } else {
+            g.scraps[i - 320usize]
+        }
+        if count > 0 {
+            goods[m] = i.to_u32()
+            goods[m + 1usize] = count.to_u32()
+            m += 2usize
+        }
+    }
+    n = append(mut data, n, STOCK, goods[0usize..m])
+    append(mut data, n, BELT, g.belt).to_i32()
+}
+
+fn held(g: Game, i: usize) -> usize {
+    let mut n = 0usize
+    for k in 0usize..8usize {
+        if g.vaults.rows[i].slots[k] != 0u32 {
+            n += 1usize
+        }
+    }
+    n
+}
+
+// Every section whole and behind the one before it, and none missing.
+fn sound(data: [u32]) -> bool {
+    if !modern(data) || data[1] != data.len().to_u32() || data[2] > READER {
+        return false
+    }
+    let mut i = 3usize
+    let mut found = 0u32
+    while i < data.len() {
+        if i + 2usize > data.len() || data[i + 1usize].to_usize() > data.len() - i - 2usize {
+            return false
+        }
+        for k in 0usize..NEEDED.len() {
+            if NEEDED[k] == data[i] {
+                found |= 1u32 << k.to_u32()
+            }
+        }
+        i += 2usize + data[i + 1usize].to_usize()
+    }
+    found == (1u32 << NEEDED.len().to_u32()) - 1u32
+}
+
+fn within(word: u32, low: f32, high: f32) -> bool {
+    let v = f32.from_bits(word)
+    v >= low && v <= high
+}
+
+fn slots_hold(words: [u32]) -> bool {
+    let mut i = 0usize
+    while i < words.len() {
+        if i + 3usize > words.len() || words[i + 2usize] > 8u32 {
+            return false
+        }
+        let end = i + 3usize + words[i + 2usize].to_usize()
+        if end > words.len() || !standing(words[i]) {
+            return false
+        }
+        for k in i + 3usize..end {
+            if !known(kind(words[k])) || number(words[k]) == 0 || number(words[k]) > STACK {
+                return false
+            }
+        }
+        i = end
+    }
+    true
+}
+
+// The whole save is checked before anything in the world changes.
+pub fn whole(h: [f32], trees: [Tree], data: [u32]) -> bool {
+    if !sound(data) {
+        return false
+    }
+    let body = section(data, BODY)
+    let land = section(data, LAND)
+    let rock = section(data, ROCK)
+    let cuts = section(data, CUTS)
+    let pieces = section(data, PIECES)
+    let goods = section(data, STOCK)
+    let belt = section(data, BELT)
+    if body.len() != 7usize || land.len() != h.len() || section(data, TREE).len() != (trees.len() + 31usize) / 32usize {
+        return false
+    }
+    if rock.len() % (BLOCK + 1usize) != 0usize || cuts.len() % 3usize != 0usize || pieces.len() % 2usize != 0usize || goods.len() % 2usize != 0usize || belt.len() != 18usize {
+        return false
+    }
+    if !within(body[0], -EDGE, EDGE) || !within(body[1], -400.0, 500.0) || !within(body[2], -EDGE, EDGE) || !within(body[3], -3.142, 3.142) || !within(body[4], -1.53, 1.53) || body[5] > 3u32 || body[6] > 35u32 {
+        return false
+    }
+    for i in 0usize..land.len() {
+        if !within(land[i], -384.0, 384.0) {
+            return false
+        }
+    }
+    for i in 0usize..rock.len() / (BLOCK + 1usize) {
+        if rock[i * (BLOCK + 1usize)] >= 12u32 {
+            return false
+        }
+    }
+    if cuts.len() / 3usize > 49151usize || pieces.len() / 2usize > LIMIT {
+        return false
+    }
+    for i in 0usize..cuts.len() / 3usize {
+        let j = i * 3usize
+        if cuts[j] > 148224u32 || !within(cuts[j + 1usize], -384.0, 400.0) || !within(cuts[j + 2usize], -384.0, 400.0) || f32.from_bits(cuts[j + 1usize]) >= f32.from_bits(cuts[j + 2usize]) {
+            return false
+        }
+    }
+    for i in 0usize..pieces.len() / 2usize {
+        if !standing(pieces[i * 2usize]) || !plausible(pieces[i * 2usize + 1usize]) {
+            return false
+        }
+    }
+    for i in 0usize..goods.len() / 2usize {
+        if goods[i * 2usize] >= 384u32 || goods[i * 2usize + 1usize] > MAX_STOCK.to_u32() {
+            return false
+        }
+    }
+    for i in 0usize..belt.len() {
+        if !valid_slot(belt[i]) {
+            return false
+        }
+    }
+    slots_hold(section(data, VAULTS))
+}
+
+fn standing(cell: u32) -> bool {
+    let s = spot(cell)
+    cell >> 28u32 == 0u32 && valid(s.x, s.y, s.z)
+}
+
+/// Fill a fresh world from a save that is `whole`.
+pub fn read(mut g: Game, mut h: [f32], mut trees: [Tree], data: [u32]) {
+    let land = section(data, LAND)
+    for i in 0usize..h.len() {
+        h[i] = f32.from_bits(land[i])
+    }
+    let felled = section(data, TREE)
+    for i in 0usize..trees.len() {
+        trees[i].cut = felled[i / 32usize] >> (i % 32usize).to_u32() & 1u32 != 0u32
+    }
+    let rock = section(data, ROCK)
+    for i in 0usize..rock.len() / (BLOCK + 1usize) {
+        let at = i * (BLOCK + 1usize)
+        for k in 0usize..BLOCK {
+            g.rock_marks[rock[at].to_usize() * BLOCK + k] = rock[at + 1usize + k]
+        }
+    }
+    let cuts = section(data, CUTS)
+    for i in 0usize..cuts.len() / 3usize {
+        insert(mut g.cuts, cuts[i * 3usize].to_usize(), f32.from_bits(cuts[i * 3usize + 1usize]), f32.from_bits(cuts[i * 3usize + 2usize]))
+    }
+    let vaults = section(data, VAULTS)
+    let mut place = 0usize
+    while place < vaults.len() {
+        let end = place + 3usize + vaults[place + 2usize].to_usize()
+        if find(g.vaults, vaults[place]) < 0 && open(mut g.vaults, vaults[place]) {
+            let i = g.vaults.count - 1usize
+            g.vaults.rows[i].job = vaults[place + 1usize]
+            for k in place + 3usize..end {
+                g.vaults.rows[i].slots[k - place - 3usize] = vaults[k]
+            }
+        }
+        place = end
+    }
+    let pieces = section(data, PIECES)
+    for i in 0usize..pieces.len() / 2usize {
+        let look = native(g, pieces[i * 2usize], pieces[i * 2usize + 1usize])
+        stand(mut g, pieces[i * 2usize], look)
+    }
+    // A vault belongs to a piece.
+    let count = g.vaults.count
+    for i in 0usize..count {
+        let k = count - 1usize - i
+        let cell = g.vaults.rows[k].cell
+        let look = at(g.pieces, cell)
+        if !is(item(look), KEEPS) || far(look) {
+            shut(mut g.vaults, cell)
+        }
+    }
+    let goods = section(data, STOCK)
+    for i in 0usize..goods.len() / 2usize {
+        let k = goods[i * 2usize].to_usize()
+        let count = goods[i * 2usize + 1usize].to_i32()
+        if k < 320usize {
+            g.stock[k] = count
+        } else {
+            g.scraps[k - 320usize] = count
+        }
+    }
+    let belt = section(data, BELT)
+    for i in 0usize..belt.len() {
+        g.belt[i] = belt[i]
+    }
+    let body = section(data, BODY)
+    g.eye = vec3(f32.from_bits(body[0]), f32.from_bits(body[1]), f32.from_bits(body[2]))
+    g.yaw = f32.from_bits(body[3])
+    g.pitch = f32.from_bits(body[4])
+    g.flying = body[5] & 1u32 != 0u32
+    g.creative = body[5] & 2u32 != 0u32
+    g.slot = body[6].to_i32() - 18
+}
+
+/// Put a loaded piece in its place, with its light and, if it keeps things,
+/// a vault.
+pub fn stand(mut g: Game, cell: u32, look: u32) {
+    put(mut g.pieces, cell, look)
+    if far(look) {
+        return
+    }
+    if lit(look) && is(item(look), BURNS) {
+        light(mut g.lamps, cell, true)
+    }
+    if is(item(look), KEEPS) {
+        let i = find(g.vaults, cell)
+        if i < 0 {
+            open(mut g.vaults, cell);
+        } else if !valid_job(item(look), g.vaults.rows[i.to_usize()].job) {
+            g.vaults.rows[i.to_usize()].job = 0u32
+        }
+    }
+}

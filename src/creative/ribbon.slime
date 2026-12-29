@@ -1,0 +1,372 @@
+//! The row of building tools above the hotbar, and over it one line that
+//! tells how large a work is, what it leaves out and what stands in its way.
+
+use sandbox.edit.{extent, Work}
+
+use crate.creative.tools.{
+    bounds,
+    reason,
+    title,
+    way_title,
+    ways,
+    Tools,
+    BEAM,
+    BOX,
+    CARRIED,
+    CLEAR,
+    COPY,
+    DO,
+    FIRST,
+    FLOOR,
+    MIRROR,
+    PICK,
+    READY,
+    REPLACE,
+    SECOND,
+    SHUT,
+    TOOLS,
+    WALL,
+    WAY,
+}
+
+use crate.paint.{circle, color, line, rect, reserve, text, GOLD, INK, WHITE}
+
+use crate.panels.{hit, rack, Hud, MUTED}
+
+const WARN: i32 = 0xffaa84
+
+fn stroke(mut q: [f32], x: f32, y: f32, points: [f32], c: i32, closed: bool) {
+    let n = points.len() / 2usize
+    let ends = if closed {
+        n
+    } else {
+        n - 1usize
+    }
+    for i in 0usize..ends {
+        let j = (i + 1usize) % n
+        line(mut q, x + points[i * 2usize], y + points[i * 2usize + 1usize], x + points[j * 2usize], y + points[j * 2usize + 1usize], 1.7, c, 1.0)
+    }
+}
+
+// A sign of eighteen pixels for each tool.
+fn sign_of(mut q: [f32], tool: i32, x: f32, y: f32, c: i32) {
+    match tool {
+        BOX => {
+            stroke(mut q, x, y, [0.0, -9.0, 8.0, -4.5, 8.0, 4.5, 0.0, 9.0, -8.0, 4.5, -8.0, -4.5], c, true)
+            stroke(mut q, x, y, [-8.0, -4.5, 0.0, 0.0, 8.0, -4.5], c, false)
+            stroke(mut q, x, y, [0.0, 0.0, 0.0, 9.0], c, false)
+        },
+        WALL => {
+            stroke(mut q, x, y, [-8.0, -5.0, 0.0, -1.0, 8.0, -5.0, 8.0, 3.5, 0.0, 7.5, -8.0, 3.5], c, true)
+            stroke(mut q, x, y, [0.0, -1.0, 0.0, 7.5], c, false)
+        },
+        FLOOR => stroke(mut q, x, y, [0.0, -5.0, 9.0, 0.0, 0.0, 5.0, -9.0, 0.0], c, true),
+        BEAM => {
+            stroke(mut q, x, y, [-6.0, 6.0, 6.0, -6.0], c, false)
+            circle(mut q, x - 7.0, y + 7.0, 2.4, 0.0, c, 1.0)
+            circle(mut q, x + 7.0, y - 7.0, 2.4, 0.0, c, 1.0)
+        },
+        REPLACE => {
+            stroke(mut q, x, y, [-8.0, -3.5, 7.5, -3.5, 3.5, -7.5], c, false)
+            stroke(mut q, x, y, [8.0, 3.5, -7.5, 3.5, -3.5, 7.5], c, false)
+        },
+        COPY => {
+            rect(mut q, x - 8.0, y - 8.0, 11.0, 11.0, 2.5, c, 1.0, 1.7)
+            stroke(mut q, x, y, [6.5, -3.0, 8.0, -1.5, 8.0, 6.5, 6.5, 8.0, -1.5, 8.0, -3.0, 6.5], c, false)
+        },
+        MIRROR => {
+            stroke(mut q, x, y, [0.0, -9.0, 0.0, 9.0], c, false)
+            stroke(mut q, x, y, [-3.5, -6.0, -3.5, 6.0, -9.0, 6.0], c, true)
+            stroke(mut q, x, y, [3.5, -6.0, 3.5, 6.0, 9.0, 6.0], c, true)
+        },
+        _ => {
+            stroke(mut q, x, y, [-8.5, 2.0, 1.5, -8.0, 8.5, -1.0, 0.5, 7.0, -3.5, 7.0], c, true)
+            stroke(mut q, x, y, [-3.5, -3.0, 3.5, 4.0], c, false)
+            stroke(mut q, x, y, [0.5, 7.0, 8.5, 7.0], c, false)
+        },
+    }
+}
+
+/// One line of words and numbers, put together so that it can be centred.
+struct Note {
+    letters: [f32; 120],
+    count: usize,
+}
+
+fn words(mut n: Note, text: str) {
+    let bytes = text.as_bytes()
+    for i in 0usize..min(bytes.len(), 120usize - n.count) {
+        n.letters[n.count] = bytes[i].to_f32()
+        n.count += 1usize
+    }
+}
+
+fn amount(mut n: Note, value: i32) {
+    let mut unit = 1
+    while value / unit > 9 {
+        unit *= 10
+    }
+    while unit > 0 && n.count < 120usize {
+        n.letters[n.count] = 48.0 + (value / unit % 10).to_f32()
+        n.count += 1usize
+        unit /= 10
+    }
+}
+
+fn pieces(mut n: Note, value: i32) {
+    amount(mut n, value)
+    words(mut n, if value == 1 {
+        " piece"
+    } else {
+        " pieces"
+    })
+}
+
+fn sum(w: Work) -> i32 {
+    w.spared + w.missed
+}
+
+// What to do next, for somebody who opened the tools for the first time.
+fn advice(t: Tools, touch: bool) -> str {
+    if t.tool == MIRROR {
+        return if t.mirrored {
+            "What you build is mirrored"
+        } else if touch {
+            "Place sets the mirror where you aim"
+        } else {
+            "Click to set the mirror where you aim"
+        }
+    }
+    if t.stage != FIRST {
+        return ""
+    }
+    if touch {
+        return if t.tool == REPLACE {
+            "Aim at the kind to replace, then Place"
+        } else {
+            "Aim at the first corner, then Place"
+        }
+    }
+    match t.tool {
+        BEAM => "Click where the line begins",
+        COPY => "Click one corner of what to copy",
+        REPLACE => "Click a piece of the kind to replace",
+        CLEAR => "Click one corner of what to clear",
+        _ => "Click the first corner",
+    }
+}
+
+// The line about the work, with its button when there is something to do.
+fn status(mut p: Hud, mut q: [f32], t: Tools, y: f32) {
+    let mut n = Note { letters: [0.0; 120], count: 0usize }
+    let hint = advice(t, p.touch)
+    let why = reason(t.why)
+    let mut ready = false
+    let mut c = WHITE
+    if t.since > 0.0 && t.stage != SECOND && !t.busy {
+        // What the last work did stands a while.
+        pieces(mut n, t.done.count)
+        words(mut n, " done")
+        if sum(t.done) > 0 {
+            words(mut n, " · ")
+            amount(mut n, sum(t.done))
+            words(mut n, " left as they were")
+        }
+        c = GOLD
+    } else if hint != "" {
+        words(mut n, hint)
+    } else {
+        let e = extent(bounds(t))
+        amount(mut n, e.x)
+        words(mut n, " × ")
+        amount(mut n, e.y)
+        words(mut n, " × ")
+        amount(mut n, e.z)
+        words(mut n, " · ")
+        if why != "" {
+            words(mut n, why)
+            c = WARN
+        } else if t.tool == COPY && t.stage != CARRIED {
+            pieces(mut n, t.held)
+        } else {
+            pieces(mut n, t.told.count)
+            if sum(t.told) > 0 {
+                words(mut n, " · ")
+                amount(mut n, sum(t.told))
+                words(mut n, " left out")
+            }
+        }
+        ready = why == "" && !t.busy && t.stage != SECOND
+    }
+    let aside = if ready {
+        90.0
+    } else {
+        0.0
+    }
+    let narrow = p.w < 480.0
+    let wide = if narrow {
+        n.count.to_f32() * 6.6 + 24.0 + aside
+    } else {
+        n.count.to_f32() * 7.2 + 40.0 + aside
+    }
+    let x = (p.w - wide) * 0.5
+    rect(mut q, x, y - 4.0, wide, 42.0, 12.0, INK, 0.8, 0.0)
+    rect(mut q, x, y - 4.0, wide, 42.0, 12.0, WHITE, 0.2, 1.0)
+    let at = reserve(mut q, 5, 8usize + n.count)
+    color(mut q, at, c, 1.0)
+    let head = [x + (wide - aside) * 0.5, y + 17.0, if narrow {
+        13.0
+    } else {
+        14.0
+    }, 600.0, 0.0, n.count.to_f32()]
+    for i in 0usize..6usize {
+        q[at + 2usize + i] = head[i]
+    }
+    for i in 0usize..n.count {
+        q[at + 8usize + i] = n.letters[i]
+    }
+    if ready {
+        let left = x + wide - 88.0
+        let hot = hit(mut p, DO, left, y, 84.0, 34.0)
+        rect(mut q, left, y, 84.0, 34.0, 9.0, GOLD, if hot {
+            1.0
+        } else {
+            0.9
+        }, 0.0)
+        text(mut q, left + 42.0, y + 17.0, 13.5, 680, 0, INK, if t.stage == CARRIED {
+            "Set down"
+        } else if t.tool == COPY {
+            "Copy"
+        } else {
+            "Do it"
+        })
+    }
+}
+
+pub fn draw(mut p: Hud, mut q: [f32], t: Tools) {
+    let phone = p.touch && p.w < 480.0
+    let low = p.h < 520.0
+    let roomy = p.w >= 860.0 && !low
+    let bottom = if phone && p.h < 740.0 {
+        // Above the crosshair, where it would else lie.
+        p.h * 0.5 - 24.0
+    } else if phone {
+        p.h - 311.0
+    } else {
+        rack(p).y - 42.0
+    }
+    let high = 40.0
+    let y = bottom - high
+    // Fingers have no key to put the tools away.
+    let others = if p.touch {
+        8.0
+    } else {
+        7.0
+    }
+    let small = min(46.0, (p.w - 84.0) / others)
+    let wide = if roomy {
+        94.0
+    } else {
+        small
+    }
+    // Without room for words the tool in use says what it does.
+    let named = if roomy {
+        94.0
+    } else {
+        min(78.0, p.w - 14.0 - others * small)
+    }
+    let all = wide * others + named
+    let mut x = (p.w - all) * 0.5
+    rect(mut q, x - 5.0, y - 5.0, all + 10.0, high + 10.0, 14.0, INK, 0.78, 0.0)
+    rect(mut q, x - 5.0, y - 5.0, all + 10.0, high + 10.0, 14.0, WHITE, 0.24, 1.0)
+    let own = t.ways[t.tool.to_usize()]
+    for i in 0..TOOLS {
+        let on = i == t.tool
+        let w = if on {
+            named
+        } else {
+            wide
+        }
+        // A tap on the tool in use goes through its ways.
+        let hot = hit(mut p, if on && !roomy {
+            WAY + (own + 1) % ways(i)
+        } else {
+            PICK + i
+        }, x, y, w, high)
+        if on || hot {
+            rect(mut q, x + 1.5, y + 1.5, w - 3.0, high - 3.0, 9.0, if on {
+                GOLD
+            } else {
+                WHITE
+            }, 0.17, 0.0)
+        }
+        if on {
+            rect(mut q, x + 1.5, y + 1.5, w - 3.0, high - 3.0, 9.0, GOLD, 0.95, 1.5)
+        }
+        let c = if on {
+            GOLD
+        } else {
+            WHITE
+        }
+        if roomy {
+            sign_of(mut q, i, x + 18.0, y + high * 0.5, c)
+            text(mut q, x + 34.0, y + high * 0.5, 13.0, 620, -1, c, title(i))
+        } else if on {
+            let row = if ways(i) > 1 {
+                text(mut q, x + w * 0.5, y + 27.5, 11.0, 560, 0, WHITE, way_title(i, own))
+                13.0
+            } else {
+                high * 0.5
+            }
+            text(mut q, x + w * 0.5, y + row, 12.0, 640, 0, c, title(i))
+        } else {
+            sign_of(mut q, i, x + w * 0.5, y + high * 0.5, c)
+        }
+        x += w
+    }
+    if p.touch {
+        hit(mut p, SHUT, x, y, wide, high);
+        stroke(mut q, x + wide * 0.5, y + high * 0.5, [-6.0, -6.0, 6.0, 6.0], WHITE, false)
+        stroke(mut q, x + wide * 0.5, y + high * 0.5, [-6.0, 6.0, 6.0, -6.0], WHITE, false)
+        rect(mut q, x, y + 8.0, 1.0, high - 16.0, 0.0, WHITE, 0.24, 0.0)
+    }
+    let mut top = y - 5.0
+    if roomy && ways(t.tool) > 1 {
+        let n = ways(t.tool)
+        let step = 92.0
+        let mut left = (p.w - step * n.to_f32()) * 0.5
+        top -= 36.0
+        rect(mut q, left - 3.0, top - 3.0, step * n.to_f32() + 6.0, 34.0, 11.0, INK, 0.7, 0.0)
+        for i in 0..n {
+            let on = i == own
+            let hot = hit(mut p, WAY + i, left, top, step, 28.0)
+            if on || hot {
+                rect(mut q, left + 1.0, top, step - 2.0, 28.0, 8.0, WHITE, if on {
+                    0.18
+                } else {
+                    0.08
+                }, 0.0)
+            }
+            text(mut q, left + step * 0.5, top + 14.0, 12.5, 600, 0, if on {
+                GOLD
+            } else {
+                MUTED
+            }, way_title(t.tool, i))
+            left += step
+        }
+    }
+    status(mut p, mut q, t, if low {
+        66.0
+    } else {
+        top - 48.0
+    })
+    if !p.touch && roomy {
+        text(mut q, p.w * 0.5, bottom + 15.0, 12.5, 600, 0, WHITE, if t.stage == CARRIED {
+            "R turn · Shift+R mirror · Wheel up and down · Right click sets it down · Click lets go"
+        } else if t.stage == READY {
+            "Wheel moves the face you look at · Enter or right click does it · Click starts again"
+        } else {
+            "1 to 8 tool · Tab way · G puts the tools away"
+        })
+    }
+}

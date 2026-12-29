@@ -1,0 +1,83 @@
+//! Buttons that a builder without a keyboard needs, beside those the game
+//! always has: take back, copy, and turn, turn over and shape of a piece.
+
+use sandbox.{in_hand, Game, Input}
+
+use sandbox.belt.{held_item}
+
+use sandbox.catalogue.{material_of, placeable}
+
+use crate.creative.strip.{CHOOSE}
+
+use crate.paint.{circle, text, INK, WHITE}
+
+use crate.panels.{hit, Hud}
+
+const TURN: i32 = 4005
+
+const OVER: i32 = 4006
+
+const UNDO: i32 = 4007
+
+const PICK: i32 = 4009
+
+/// The strip of shapes opens with the number before its first.
+const SHAPE: i32 = CHOOSE - 1
+
+/// While a box is laid out, `boxed`, the same two buttons move its side.
+pub fn step(mut input: Input, cmd: i32, boxed: bool) {
+    if boxed && (cmd == TURN || cmd == OVER) {
+        input.shape = if cmd == OVER {
+            1
+        } else {
+            -1
+        }
+        return
+    }
+    input.turn = input.turn || cmd == TURN
+    input.flip = input.flip || cmd == OVER
+    input.undo = input.undo || cmd == UNDO
+    input.copy = input.copy || cmd == PICK
+}
+
+pub fn draw(mut p: Hud, mut q: [f32], g: Game, tools: bool, boxed: bool) {
+    let base = p.h - if p.h < 480.0 {
+        120.0
+    } else {
+        166.0
+    }
+    let id = held_item(in_hand(g))
+    let piece = placeable(id)
+    for i in 0..5 {
+        let column = [0, 1, 2, 2, 2][i.to_usize()]
+        let row = [2, 2, 2, 1, 0][i.to_usize()]
+        let command = [PICK, UNDO, OVER, SHAPE, TURN][i.to_usize()]
+        if i == 0 && (tools || !g.creative) || i > 1 && !piece && !boxed || i == 3 && (material_of(id) < 0 || tools) {
+            continue
+        }
+        let x = p.w - 43.0 - 58.0 * column.to_f32()
+        let y = base - 56.0 * row.to_f32()
+        let hot = hit(mut p, command, x - 26.0, y - 26.0, 52.0, 52.0)
+        circle(mut q, x, y, 25.0, 0.0, INK, 0.59)
+        circle(mut q, x, y, 25.0, 1.0, WHITE, if hot {
+            0.9
+        } else {
+            0.64
+        })
+        text(mut q, x, y, 12.0, 600, 0, WHITE, match i {
+            0 => "Copy",
+            1 => "Undo",
+            2 => if boxed {
+                "More"
+            } else {
+                "Flip"
+            },
+            3 => "Shape",
+            _ => if boxed {
+                "Less"
+            } else {
+                "Turn"
+            },
+        })
+    }
+}

@@ -1,0 +1,14 @@
+//! What each part of the game is told once a frame.
+
+@copy
+pub struct Moment {
+    /// The command given in this frame, or zero.
+    pub cmd: i32,
+    pub time: f32,
+    pub hour: f32,
+    /// From 0 at night to 1 by day.
+    pub daylight: f32,
+    pub dt: f32,
+    /// False for players who asked for less motion.
+    pub motion: bool,
+}

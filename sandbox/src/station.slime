@@ -1,0 +1,465 @@
+//! Crates within reach, and stations that work by themselves: mills that take
+//! from the crates within three metres and fill the one they are linked to.
+
+use crate.game.{clear_events, distance_squared, interrupt, Game, MAX_STOCK}
+
+use crate.piece.{at, item, spot}
+
+use crate.holds.{deposit, holding, kind, number, withdraw}
+
+use crate.catalogue.{slot, BENCH, CRATE, FENCE, FIRE, FLOWERS, LANTERN, PACK}
+
+use crate.recipes.{making, row, Recipe}
+
+const PLANK: i32 = 3
+
+const BRICK: i32 = 6
+
+const FIBRE: i32 = 13
+
+const RESIN: i32 = 14
+
+const INGOT: i32 = 16
+
+const CORD: i32 = 17
+
+fn kind_of(g: Game, i: i32) -> i32 {
+    if i < 0 || i >= g.vaults.count.to_i32() {
+        return 0
+    }
+    item(at(g.pieces, g.vaults.rows[i.to_usize()].cell))
+}
+
+// Only the piece the player looks at gets the longer reach of the hand.
+fn aimed_at(g: Game, i: i32) -> bool {
+    g.hit > 0 && g.object >= 0 && g.object.to_u32() == g.vaults.rows[i.to_usize()].cell
+}
+
+/// The vault aimed at if it is of a wanted kind, else the nearest one within
+/// four metres. Minus one for none.
+fn nearest(g: Game, wanted: [i32; 3]) -> i32 {
+    let mut closest = -1
+    let mut distance = 16.0
+    for i in 0usize..g.vaults.count {
+        let kind = kind_of(g, i.to_i32())
+        if kind != wanted[0] && kind != wanted[1] && kind != wanted[2] {
+            continue
+        }
+        if aimed_at(g, i.to_i32()) {
+            return i.to_i32()
+        }
+        let d = distance_squared(g, g.vaults.rows[i].cell)
+        if d <= distance {
+            closest = i.to_i32()
+            distance = d
+        }
+    }
+    closest
+}
+
+pub fn nearby_crate(g: Game) -> i32 {
+    nearest(g, [CRATE; 3])
+}
+
+pub fn nearby_station(g: Game) -> i32 {
+    nearest(g, [BENCH, FIRE, FLOWERS])
+}
+
+/// What a crate holds, or zero.
+pub fn stored_item(g: Game, i: i32) -> i32 {
+    if kind_of(g, i) == CRATE {
+        kind(g.vaults.rows[i.to_usize()].slots[0])
+    } else {
+        0
+    }
+}
+
+pub fn stored_count(g: Game, i: i32) -> i32 {
+    if kind_of(g, i) == CRATE {
+        number(g.vaults.rows[i.to_usize()].slots[0])
+    } else {
+        0
+    }
+}
+
+// The pack never lends its tools to a crate.
+fn storable(id: i32) -> bool {
+    id > 1 && slot(id) < PACK && !(id >= 18 && id <= 33) && !(id >= 128 && id <= 130)
+}
+
+/// Move one or as many units as will fit. Taking with id zero uses the
+/// crate's current material. Equipped tools never leave the player.
+pub fn transfer(mut g: Game, i: i32, id: i32, withdrawing: bool, all: bool) {
+    clear_events(mut g)
+    interrupt(mut g)
+    if kind_of(g, i) != CRATE || !aimed_at(g, i) && distance_squared(g, g.vaults.rows[i.to_usize()].cell) > 16.0 {
+        g.notice = 45
+        return
+    }
+    let stored = stored_item(g, i)
+    let count = stored_count(g, i)
+    if withdrawing && count == 0 {
+        g.notice = 47
+        return
+    }
+    let material = if withdrawing && id == 0 {
+        stored
+    } else {
+        id
+    }
+    if !storable(material) {
+        g.notice = 48
+        return
+    }
+    if count != 0 && material != stored {
+        g.notice = 46
+        return
+    }
+    let mine = g.stock[slot(material)]
+    let source = if withdrawing {
+        count
+    } else {
+        mine
+    }
+    let room = MAX_STOCK - if withdrawing {
+        mine
+    } else {
+        count
+    }
+    if source == 0 {
+        g.notice = 48
+        return
+    }
+    if room == 0 {
+        g.notice = if withdrawing {
+            43
+        } else {
+            49
+        }
+        return
+    }
+    let amount = if all {
+        min(source, room)
+    } else {
+        1
+    }
+    if withdrawing {
+        withdraw(mut g.vaults, i, material, amount)
+        g.stock[slot(material)] += amount
+    } else {
+        deposit(mut g.vaults, i, material, amount, 1usize, MAX_STOCK)
+        g.stock[slot(material)] -= amount
+    }
+    g.quantity = amount
+    g.gained = material
+    g.sound = 7
+    g.notice = if withdrawing {
+        51
+    } else {
+        50
+    }
+}
+
+/// A mill links to a crate by relative position, so taking another piece away
+/// cannot silently redirect the output.
+@copy
+pub struct Mill {
+    pub product: i32,
+    pub paused: bool,
+    pub steps: i32,
+    pub outlet: i32,
+    pub number: i32,
+    pub outlets: i32,
+    /// How much of each part of its recipe lies in reach, at most what one
+    /// batch needs.
+    pub parts: [i32; 4],
+    pub address: i32,
+}
+
+pub fn products(kind: i32) -> [i32; 4] {
+    match kind {
+        FIRE => [INGOT, BRICK, LANTERN, 0],
+        FLOWERS => [FIBRE, RESIN, 0, 0],
+        BENCH => [PLANK, CORD, FENCE, CRATE],
+        _ => [0, 0, 0, 0],
+    }
+}
+
+fn can_make(kind: i32, id: i32) -> bool {
+    let choices = products(kind)
+    for i in 0usize..choices.len() {
+        if choices[i] == id && id != 0 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn mill_recipe(id: i32) -> Recipe {
+    // A planter grows from nothing.
+    if id == FIBRE || id == RESIN {
+        return Recipe {
+            item: id,
+            count: if id == FIBRE {
+                3
+            } else {
+                1
+            },
+            parts: [0; 8],
+            station: FLOWERS,
+            tool: 0,
+            spare: 0,
+        }
+    }
+    let n = making(id)
+    if n < 0 {
+        return Recipe { item: 0, count: 0, parts: [0; 8], station: 0, tool: 0, spare: 0 }
+    }
+    row(n)
+}
+
+pub fn seconds(id: i32) -> i32 {
+    match id {
+        PLANK => 3,
+        BRICK | CORD => 4,
+        FIBRE => 8,
+        RESIN => 12,
+        INGOT => 7,
+        _ => 5,
+    }
+}
+
+/// The work of a station in one word: product 12 bits, paused 1, half seconds
+/// done 10, crate 9.
+pub fn encode(m: Mill) -> u32 {
+    let pause = if m.paused {
+        4096u32
+    } else {
+        0u32
+    }
+    m.product.to_u32() | pause | m.steps.to_u32() << 13u32 | m.address.to_u32() << 23u32
+}
+
+pub fn decode(job: u32) -> Mill {
+    Mill {
+        product: (job & 4095u32).to_i32(),
+        paused: job & 4096u32 != 0u32,
+        steps: (job >> 13u32 & 1023u32).to_i32(),
+        address: (job >> 23u32).to_i32(),
+        outlet: -1,
+        number: 0,
+        outlets: 0,
+        parts: [0; 4],
+    }
+}
+
+/// How the crate three metres around a station is written, or zero.
+fn address(station: u32, crate_cell: u32) -> i32 {
+    let a = spot(station)
+    let b = spot(crate_cell)
+    let x = b.x - a.x
+    let y = b.y - a.y
+    let z = b.z - a.z
+    let d = x * x + y * y + z * z
+    if d == 0 || d > 9 {
+        return 0
+    }
+    1 + (x + 3) + (y + 3) * 7 + (z + 3) * 49
+}
+
+/// Whether a stored job can belong to a station of this kind.
+pub fn valid_job(kind: i32, job: u32) -> bool {
+    let m = decode(job)
+    if kind != BENCH && kind != FIRE && kind != FLOWERS || m.steps >= seconds(m.product) * 2 {
+        return false
+    }
+    if m.product == 0 {
+        if m.steps != 0 || m.paused || m.address == 0 {
+            return false
+        }
+    } else if !can_make(kind, m.product) {
+        return false
+    }
+    let a = m.address - 1
+    let x = a % 7 - 3
+    let y = a / 7 % 7 - 3
+    let z = a / 49 - 3
+    let d = x * x + y * y + z * z
+    m.address == 0 || d > 0 && d <= 9 && a < 343
+}
+
+/// Inputs are shared by every station in range, excluding the output selected
+/// for this particular job. The panel reads the same live totals.
+pub fn mill(g: Game, index: i32) -> Mill {
+    let own = g.vaults.rows[index.to_usize()]
+    let mut m = decode(own.job)
+    let r = mill_recipe(m.product)
+    for i in 0usize..g.vaults.count {
+        let place = address(own.cell, g.vaults.rows[i].cell)
+        if place == 0 || kind_of(g, i.to_i32()) != CRATE {
+            continue
+        }
+        m.outlets += 1
+        if place == m.address {
+            m.outlet = i.to_i32()
+            m.number = m.outlets
+            continue
+        }
+        for k in 0usize..4usize {
+            let need = r.parts[k * 2usize + 1usize]
+            if need > 0 {
+                m.parts[k] += min(need, holding(g.vaults, i.to_i32(), r.parts[k * 2usize]))
+            }
+        }
+    }
+    m
+}
+
+pub fn output_ready(g: Game, m: Mill) -> bool {
+    if m.outlet < 0 {
+        return false
+    }
+    let id = stored_item(g, m.outlet)
+    id == 0 || id == m.product && stored_count(g, m.outlet) <= MAX_STOCK - mill_recipe(m.product).count
+}
+
+// On first use prefer an existing compatible stack, then an empty crate.
+// Explicit cycling permits any crate, even one the player has yet to empty.
+fn choose_outlet(g: Game, station: u32, id: i32, ordinal: i32) -> i32 {
+    let mut n = 0
+    let mut first = 0
+    let mut empty = 0
+    for i in 0usize..g.vaults.count {
+        let code = address(station, g.vaults.rows[i].cell)
+        if code == 0 || kind_of(g, i.to_i32()) != CRATE {
+            continue
+        }
+        n += 1
+        if n == ordinal {
+            return code
+        }
+        if first == 0 {
+            first = code
+        }
+        let stored = stored_item(g, i.to_i32())
+        if stored == 0 && empty == 0 {
+            empty = code
+        }
+        if ordinal == 0 && id > 0 && stored == id && stored_count(g, i.to_i32()) <= MAX_STOCK - mill_recipe(id).count {
+            return code
+        }
+    }
+    if empty != 0 {
+        empty
+    } else {
+        first
+    }
+}
+
+pub fn configure(mut g: Game, command: i32) {
+    clear_events(mut g)
+    interrupt(mut g)
+    let index = nearby_station(g)
+    if index < 0 {
+        g.notice = 54
+        return
+    }
+    let cell = g.vaults.rows[index.to_usize()].cell
+    let mut m = mill(g, index)
+    if command == 1 {
+        if m.outlets == 0 {
+            g.notice = 55
+            return
+        }
+        m.address = choose_outlet(g, cell, m.product, m.number % m.outlets + 1)
+        g.notice = 56
+    } else if command == 0 && m.product != 0 {
+        m.paused = !m.paused
+        g.notice = if m.paused {
+            53
+        } else {
+            52
+        }
+    } else if can_make(kind_of(g, index), command) {
+        if m.product != command {
+            m.steps = 0
+        }
+        m.product = command
+        m.paused = false
+        if m.outlet < 0 {
+            m.address = choose_outlet(g, cell, command, 0)
+        }
+        g.notice = if m.address == 0 {
+            55
+        } else {
+            52
+        }
+    } else {
+        g.notice = 57
+        return
+    }
+    g.vaults.rows[index.to_usize()].job = encode(m)
+    g.sound = 8
+}
+
+// Consumption and deposit are atomic. A missing input, a full crate or a
+// paused station preserves both the ingredients and partial progress.
+fn finish_batch(mut g: Game, station: u32, m: Mill, r: Recipe) {
+    for k in 0usize..4usize {
+        let mut left = r.parts[k * 2usize + 1usize]
+        for i in 0usize..g.vaults.count {
+            if left == 0 {
+                break
+            }
+            if i.to_i32() == m.outlet || address(station, g.vaults.rows[i].cell) == 0 || kind_of(g, i.to_i32()) != CRATE {
+                continue
+            }
+            left -= withdraw(mut g.vaults, i.to_i32(), r.parts[k * 2usize], left)
+        }
+    }
+    deposit(mut g.vaults, m.outlet, m.product, r.count, 1usize, MAX_STOCK)
+}
+
+fn work(mut g: Game) -> bool {
+    let mut changed = false
+    for i in 0usize..g.vaults.count {
+        if g.vaults.rows[i].job == 0u32 {
+            continue
+        }
+        let mut m = mill(g, i.to_i32())
+        if m.paused || m.product == 0 || !output_ready(g, m) {
+            continue
+        }
+        let r = mill_recipe(m.product)
+        let mut fed = true
+        for k in 0usize..4usize {
+            fed = fed && m.parts[k] >= r.parts[k * 2usize + 1usize]
+        }
+        if !fed {
+            continue
+        }
+        m.steps += 1
+        if m.steps >= seconds(m.product) * 2 {
+            let cell = g.vaults.rows[i].cell
+            finish_batch(mut g, cell, m, r)
+            m.steps = 0
+            changed = true
+        }
+        g.vaults.rows[i].job = encode(m)
+    }
+    changed
+}
+
+/// Advance only the active simulation. A completed batch requests a save,
+/// without creating a mining event or forcing the world meshes to rebuild.
+pub fn produce(mut g: Game, dt: f32) -> bool {
+    g.mill_clock += dt
+    let mut changed = false
+    while g.mill_clock >= 0.5 {
+        g.mill_clock -= 0.5
+        if work(mut g) {
+            changed = true
+        }
+    }
+    changed
+}

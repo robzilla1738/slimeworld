@@ -1,0 +1,172 @@
+//! What a save tells of the journey around the sandbox: the hour, the vitals
+//! and the place. Versions before the fifth kept it as floats at their end.
+
+use sandbox.ledger.{append, modern, section, JOURNEY, KEPT}
+
+use crate.frontier.{Region, decode, encode, legacy, BELOW, LAKE, VEIL}
+
+@copy
+pub struct Journey {
+    pub hour: f32,
+    pub muted: bool,
+    pub region: Region,
+    pub trailhead: Region,
+    pub health: f32,
+    pub hunger: f32,
+    pub food: i32,
+}
+
+pub fn outset() -> Journey {
+    Journey {
+        hour: 7.21,
+        muted: false,
+        region: legacy(LAKE),
+        trailhead: Region { x: 6, z: -3, realm: 0 },
+        health: 1.0,
+        hunger: 1.0,
+        food: 3,
+    }
+}
+
+// The older ends: coordinates of both regions, then map numbers, then only
+// the hour and the sound switch.
+const EXPEDITION: f32 = -6.0
+
+const NUMBERED: f32 = -5.0
+
+/// How many words of a save belong to the sandbox.
+pub fn body(data: [u32]) -> usize {
+    let n = data.len()
+    if modern(data) || n == 0usize {
+        return n
+    }
+    let mark = f32.from_bits(data[n - 1usize])
+    if n > 15usize && mark == EXPEDITION {
+        n - 15usize
+    } else if n > 8usize && mark == NUMBERED {
+        n - 8usize
+    } else {
+        n.saturating_sub(2usize)
+    }
+}
+
+fn numbered(slot: f32, last: i32) -> Region {
+    if !(slot >= 2.0 && slot <= last.to_f32() && slot == floor(slot)) {
+        return legacy(0)
+    }
+    legacy(slot.trunc_i32())
+}
+
+/// The journey in a save. A region with a realm below zero says that it makes
+/// no sense.
+pub fn read(data: [u32]) -> Journey {
+    let words = if modern(data) {
+        section(data, JOURNEY)
+    } else {
+        data[body(data)..data.len()]
+    }
+    let mut v = [0.0; 15]
+    let n = min(words.len(), 15usize)
+    for i in 0usize..n {
+        v[i] = f32.from_bits(words[i])
+    }
+    let mut j = outset()
+    j.hour = v[0]
+    j.muted = v[1] == 1.0
+    if n >= 14usize {
+        j.region = decode(v[6usize..10usize], v[2])
+        j.trailhead = decode(v[10usize..14usize], 0.0)
+    } else if n == 8usize {
+        j.region = numbered(v[2], VEIL)
+        if v[6] >= 2.0 && v[6] < BELOW.to_f32() {
+            j.trailhead = legacy(v[6].trunc_i32())
+        }
+    }
+    let mut fits = n >= 2usize && v[0] >= 0.0 && v[0] < 24.0 && j.trailhead.realm == 0
+    if n >= 8usize {
+        fits = fits && v[3] > 0.0 && v[3] <= 1.0 && v[4] >= 0.0 && v[4] <= 1.0 && v[5] >= 0.0 && v[5] <= 999999.0
+        if fits {
+            j.health = v[3]
+            j.hunger = v[4]
+            j.food = v[5].trunc_i32()
+        }
+    }
+    if !fits {
+        j.region.realm = -1
+    }
+    j
+}
+
+/// Add the journey and the words other parts keep to a save of the sandbox.
+/// Returns the new length, or zero when it does not fit.
+pub fn write(j: Journey, kept: [u32], mut data: [u32], length: usize) -> i32 {
+    let mut v = [j.hour, if j.muted {
+        1.0
+    } else {
+        0.0
+    }, j.region.realm.to_f32(), j.health, j.hunger, j.food.to_f32(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    encode(j.region, mut v[6usize..10usize])
+    encode(j.trailhead, mut v[10usize..14usize])
+    let mut words = [0u32; 14]
+    for i in 0usize..14usize {
+        words[i] = v[i].to_bits()
+    }
+    let n = append(mut data, length, JOURNEY, words)
+    append(mut data, n, KEPT, kept).to_i32()
+}
+
+/// The words other parts wrote, none in older saves.
+pub fn kept(data: [u32], mut out: [u32]) {
+    let words = if modern(data) {
+        section(data, KEPT)
+    } else {
+        data[0usize..0usize]
+    }
+    for i in 0usize..out.len() {
+        out[i] = if i < words.len() {
+            words[i]
+        } else {
+            0u32
+        }
+    }
+}
+
+test "the journey survives in every form it was written in" {
+    let mut old = [0u32; 40]
+    let far = [21.5, 1.0, 0.0, 0.62, 0.41, 7.0, 3.0, 1.0, 65531.0, -1.0, 6.0, 0.0, 65533.0, -1.0, EXPEDITION]
+    for i in 0usize..far.len() {
+        old[25usize + i] = far[i].to_bits()
+    }
+    assert body(old) == 25usize
+    let a = read(old)
+    assert a.hour == 21.5 && a.muted && a.region.x == 65539 && a.region.z == -5 && a.trailhead.z == -3 && a.food == 7
+    let short = [9.0, 0.0, 4228.0, 0.5, 0.25, 2.0, 2114.0, NUMBERED]
+    for i in 0usize..short.len() {
+        old[32usize + i] = short[i].to_bits()
+    }
+    assert body(old) == 32usize
+    let b = read(old)
+    assert b.hour == 9.0 && b.region.realm == 2 && b.trailhead.realm == 0 && b.trailhead.x == 0 && b.health == 0.5
+    let brief: [f32; 2] = [12.25, 1.0]
+    old[38] = brief[0].to_bits()
+    old[39] = brief[1].to_bits()
+    let c = read(old)
+    assert body(old) == 38usize && c.hour == 12.25 && c.muted && c.region.realm == 0 && c.region.x == 0 && c.health == 1.0 && c.food == 3
+    let wrong: f32 = 31.0
+    old[38] = wrong.to_bits()
+    assert read(old).region.realm == -1
+    // The form it is written in now.
+    let mut words = [0u32; 400]
+    words[0] = 0x35574c53u32
+    words[1] = 3u32
+    words[2] = 5u32
+    let mut mine = [0u32; 256]
+    mine[255] = 77u32
+    let n = write(a, mine, mut words, 3usize).to_usize()
+    assert n == 3usize + 16usize + 258usize && body(words[0usize..n]) == n
+    let d = read(words[0usize..n])
+    assert d.region.x == 65539 && d.region.z == -5 && d.trailhead.x == 6 && d.hour == 21.5 && d.hunger == 0.41
+    let mut back = [1u32; 256]
+    kept(words[0usize..n], mut back)
+    assert back[255] == 77u32 && back[0] == 0u32
+}

@@ -1,0 +1,167 @@
+//! What each thing is also called, and one line about it. People look for
+//! things under the names that they know from other games and from life.
+
+use sandbox.catalogue.{
+    material_of,
+    ARCH,
+    BLOCK,
+    BRACE,
+    EAVE,
+    PANE,
+    PANEL,
+    PAVING,
+    PILLAR,
+    POST,
+    RAILING,
+    ROOF,
+    SLAB,
+    STAIR,
+    WALL,
+    WEDGE,
+}
+
+// Other names of the materials, in the order of the catalogue.
+const STUFF: [str; 37] = ["wood oak spruce trunk tree timber beam", "wood birch white trunk tree timber beam", "wood dark oak acacia jungle red trunk tree timber beam", "planks wood oak spruce timber floor", "planks wood birch timber floor", "planks wood acacia mangrove cherry red timber floor", "planks wood dark oak burnt black timber", "cobblestone cobble stone rock granite", "cobblestone cobble stone rock moss old", "stone limestone rock granite diorite", "stonebrick castle rock grey", "red desert stone", "quartz marble white stone smooth temple", "blackstone deepslate obsidian black stone rock dark", "cobblestone path road street paving stone", "bricks clay wall", "terracotta clay floor kitchen", "ceramic terracotta bath shiny porcelain floor", "concrete stucco white wall terracotta limewash calcite", "tudor framed wattle timber plaster wall", "hay straw bale reed", "shingles wood wooden", "clay tiles terracotta red", "slate tiles shingles grey", "metal verdigris brown", "dirt soil mud ground", "grass sod lawn green", "beach desert", "mud packed adobe clay", "snow igloo white", "blue packed frozen", "window clear stained", "amethyst crystal gem purple", "iron metal bars steel", "cloth carpet felt fabric", "bush leaves shrub green topiary", "leaf foliage autumn bush gold tree"]
+
+const ABOUT: [str; 37] = ["Barked trunk with a pale heart. Lies the way you aim.", "White bark with dark eyes.", "Red heartwood under stringy bark.", "Warm and knotty. Takes every colour.", "Pale and nearly without a knot.", "Deep red, for doors and decks.", "Burnt black, then oiled.", "Stones from the field, laid dry.", "The north side of an old wall.", "Pale rough stone in lime mortar.", "Dressed stone in even courses.", "Warm, banded and soft to cut.", "Smooth pale blocks with fine joints.", "Dark lava stone, cut square.", "Round stones for paths and yards.", "Fired clay in running bond.", "Unglazed floor tile, warm underfoot.", "Glossy tile in every colour.", "Limewashed by hand. Takes every colour.", "Dark frame, light plaster between.", "Reed in thick soft layers.", "Split cedar, silvered by the weather.", "Curved clay tiles in rows.", "Heavy slabs of slate, hand cut.", "Standing seams that catch the sun.", "Dark soil from the meadow.", "Earth with its grass still on.", "Fine sand from the shore.", "Clay and sand, pressed in bands.", "Cut from the ridge. Never melts.", "Clear blue ice, very old.", "Clear, or stained in ten colours.", "A crystal that holds the light.", "Forged black iron.", "Thick felt that swallows sound.", "Clipped green, always in leaf.", "A crown of golden aspen."]
+
+/// Other names of a thing in any shape.
+pub fn called(id: i32) -> str {
+    let m = material_of(id)
+    if m >= 0 {
+        return STUFF[m.to_usize()]
+    }
+    match id {
+        1 => "pickaxe axe shovel tool",
+        7 => "lamp light jack o",
+        8 => "fire bonfire light cook",
+        9 => "wood oak railing pasture",
+        10 => "box chest storage",
+        11 => "planter garden",
+        12 => "crafting table work",
+        32 => "fishing rod",
+        33 => "fishing rod",
+        64 => "light fire",
+        65 => "light wax",
+        66 => "light fire bowl",
+        67 => "chandelier light",
+        68 => "glowstone sea lantern redstone light",
+        96 => "wood oak wooden",
+        97 => "glass french",
+        98 => "fence wood oak",
+        99 => "trap door hatch",
+        100 => "window blinds",
+        101 => "glass pane",
+        102 => "climb",
+        103 => "desk",
+        104 => "seat stool",
+        105 => "bench sofa couch seat",
+        106 => "sleep",
+        107 => "bookshelf books rack",
+        108 => "storage box",
+        109 => "keg cask",
+        110 => "carpet mat",
+        111 => "painting tapestry picture banner",
+        112 => "plant",
+        113 => "fireplace oven",
+        114 => "flue smoke",
+        115 => "trophy",
+        116 => "wind arrow",
+        117 => "stones marker",
+        118 => "smelter blast forge anvil kiln oven",
+        119 => "weaving wool",
+        120 => "hide fish smoke",
+        121 => "cauldron colour color",
+        _ => "",
+    }
+}
+
+/// One line about it.
+pub fn about(id: i32) -> str {
+    let m = material_of(id)
+    if m >= 0 {
+        return ABOUT[m.to_usize()]
+    }
+    match id {
+        1 => "Breaks, digs and fells.",
+        7 => "Hangs, stands and glows till morning.",
+        8 => "Warmth, light and supper.",
+        9 => "Two rails between split posts.",
+        10 => "Holds a great deal of one thing.",
+        11 => "Alpine flowers for sill and step.",
+        12 => "Where most things are made.",
+        32 => "A light pole for the shallows.",
+        33 => "Casts far and holds a big fish.",
+        64 => "On the floor or on a wall.",
+        65 => "One to four on a spot.",
+        66 => "An iron bowl of coals.",
+        67 => "Eight candles on an iron ring.",
+        68 => "A cold violet glow.",
+        96 => "Ledged boards on iron straps.",
+        97 => "Six panes over a boarded foot.",
+        98 => "Five bars, for the pasture.",
+        99 => "Closes a stair or a cellar.",
+        100 => "A pair, for either side of a window.",
+        101 => "Two wings that open outward.",
+        102 => "Climb it with W.",
+        103 => "Joins its neighbours to a long one.",
+        104 => "Sit down for a while.",
+        105 => "A long seat with a high back.",
+        106 => "Linen, wool and a pine frame.",
+        107 => "Books, jars or nothing at all.",
+        108 => "Holds many things.",
+        109 => "Oak staves and iron hoops.",
+        110 => "Joins its neighbours to a large one.",
+        111 => "Six woven patterns.",
+        112 => "Eight plants from the valley.",
+        113 => "An open fire in fieldstone.",
+        114 => "Draws, when a fire burns below.",
+        115 => "Eleven kinds, at any size.",
+        116 => "Turns with the wind.",
+        117 => "Shows the way over bare ground.",
+        118 => "Smelts ore and fires clay.",
+        119 => "Makes cloth of wool.",
+        120 => "For fish and hides.",
+        121 => "Ten colours from the valley.",
+        _ => "",
+    }
+}
+
+/// Other names of a shape.
+pub fn cut(shape: i32) -> str {
+    match shape {
+        BLOCK => "block cube full",
+        SLAB => "slab half step",
+        PAVING => "paving carpet floor layer plate tile",
+        STAIR => "stairs stair steps",
+        PANEL => "thin wall panel partition",
+        POST => "post pole beam rod",
+        BRACE => "brace strut diagonal support",
+        RAILING => "fence railing rail",
+        WALL => "garden wall parapet",
+        PILLAR => "pillar column",
+        ARCH => "arch vault doorway",
+        WEDGE => "wedge slope ramp",
+        ROOF => "roof slope",
+        EAVE => "low roof slope eave",
+        PANE => "pane bars grille window",
+        _ => "",
+    }
+}
+
+/// Other names of the ten colours, of natural first.
+pub fn dye(tone: i32) -> str {
+    match tone {
+        1 => "chalk white",
+        2 => "slate gray grey",
+        3 => "charcoal black",
+        4 => "ochre yellow gold",
+        5 => "rust orange",
+        6 => "poppy red",
+        7 => "lupine blue",
+        8 => "moss green",
+        9 => "heather purple pink violet magenta",
+        10 => "bark brown",
+        _ => "",
+    }
+}

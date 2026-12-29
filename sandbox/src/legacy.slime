@@ -1,0 +1,247 @@
+//! Saves of the first four versions: floats in fixed places. Their bits are
+//! read here once and written again as version five.
+//! 
+//! Header of 18 or 32, terrain, felled trees, four numbers for each block, a
+//! bitmap of mined rocks, what crates hold and stations do, and tunnels.
+
+use crate.game.{equip, EDGE, Game, MAX_STOCK, Tree}
+
+use crate.volume.{insert}
+
+use crate.catalogue.{BENCH, CRATE, FIRE, LANTERN}
+
+use crate.piece.{key, look as compose, LIT}
+
+use crate.station.{decode, encode, valid_job, Mill}
+
+use crate.holds.{find, packed}
+
+use crate.jetty.{first}
+
+use crate.ledger.{stand}
+
+const LOG: i32 = 2
+
+const PICK: i32 = 18
+
+fn num(data: [u32], i: usize) -> f32 {
+    f32.from_bits(data[i])
+}
+
+fn int(data: [u32], i: usize) -> i32 {
+    num(data, i).trunc_i32()
+}
+
+fn counted(data: [u32], i: usize, low: i32, high: i32) -> bool {
+    let v = num(data, i)
+    v >= low.to_f32() && v <= high.to_f32() && v == v.floor()
+}
+
+// A crate wrote its count and item, a station its half seconds, pause,
+// product and outlet below zero.
+fn old_job(slot: i32) -> u32 {
+    let n = -slot / 344
+    encode(Mill {
+        product: n % 32,
+        paused: n / 32 % 2 == 1,
+        steps: n / 64,
+        address: -slot % 344,
+        ..decode(0u32),
+    })
+}
+
+/// Where the parts of a save lie.
+@copy
+struct Layout {
+    header: usize,
+    cuts: usize,
+    blocks: usize,
+    marks: usize,
+    cargo: usize,
+    /// End of the blocks' tail. Tunnels follow, then their number and -7.
+    end: usize,
+    /// Zero for a save that is not whole.
+    size: usize,
+}
+
+const BROKEN: Layout = Layout {
+    header: 0usize,
+    cuts: 0usize,
+    blocks: 0usize,
+    marks: 0usize,
+    cargo: 0usize,
+    end: 0usize,
+    size: 0usize,
+}
+
+fn layout(h: [f32], trees: [Tree], data: [u32]) -> Layout {
+    if data.len() < 18usize || !counted(data, 0usize, 1, 4) {
+        return BROKEN
+    }
+    let version = int(data, 0usize)
+    let header = if version == 1 {
+        18usize
+    } else {
+        32usize
+    }
+    if num(data, 1usize) != h.len().to_f32() || num(data, 2usize) != trees.len().to_f32() || !counted(data, 3usize, 0, 4096) {
+        return BROKEN
+    }
+    let count = int(data, 3usize).to_usize()
+    let cuts = header + h.len()
+    let blocks = cuts + trees.len()
+    let marks = blocks + count * 4usize
+    let tail = if version > 2 {
+        count
+    } else {
+        0usize
+    }
+    let mut end = data.len()
+    if end < marks {
+        return BROKEN
+    }
+    if num(data, end - 1usize) == -7.0 && !fits(end - marks, tail) {
+        if !counted(data, end - 2usize, 1, 49151) {
+            return BROKEN
+        }
+        let size = int(data, end - 2usize).to_usize() * 3usize + 2usize
+        if end < size + marks {
+            return BROKEN
+        }
+        end -= size
+    }
+    if !fits(end - marks, tail) {
+        return BROKEN
+    }
+    Layout { header, cuts, blocks, marks, cargo: end - tail, end, size: data.len() }
+}
+
+// The bitmap of rocks was written whole, by half or not at all.
+fn fits(words: usize, tail: usize) -> bool {
+    words == tail || words == 6144usize + tail || words == 12288usize + tail
+}
+
+/// Whether every number of an old save makes sense.
+pub fn whole(h: [f32], trees: [Tree], data: [u32]) -> bool {
+    let at = layout(h, trees, data)
+    if at.size == 0usize {
+        return false
+    }
+    let version = int(data, 0usize)
+    let last_piece = if version == 1 {
+        LANTERN
+    } else {
+        BENCH
+    }
+    if !(abs(num(data, 4usize)) <= EDGE && abs(num(data, 5usize)) <= 400.0 && abs(num(data, 6usize)) <= EDGE && abs(num(data, 7usize)) <= 3.142 && abs(num(data, 8usize)) <= 1.53) {
+        return false
+    }
+    if !counted(data, 9usize, 0, 1) || !counted(data, 10usize, 0, 1) || !counted(data, 11usize, 1, last_piece) {
+        return false
+    }
+    for i in 12usize..at.header {
+        let limit = if i >= 10usize + PICK.to_usize() {
+            1
+        } else {
+            MAX_STOCK
+        }
+        if !counted(data, i, 0, limit) {
+            return false
+        }
+    }
+    for i in at.header..at.cuts {
+        if !(abs(num(data, i)) <= 384.0) {
+            return false
+        }
+    }
+    for i in at.cuts..at.blocks {
+        if !counted(data, i, 0, 1) {
+            return false
+        }
+    }
+    for i in 0usize..(at.marks - at.blocks) / 4usize {
+        let j = at.blocks + i * 4usize
+        if !counted(data, j, -192, 191) || !counted(data, j + 1usize, -384, 379) || !counted(data, j + 2usize, -192, 191) || !counted(data, j + 3usize, 2, last_piece) {
+            return false
+        }
+    }
+    for i in at.marks..at.cargo {
+        if !counted(data, i, 0, 16777215) {
+            return false
+        }
+    }
+    for i in 0usize..(at.size - at.end) / 3usize {
+        let j = at.end + i * 3usize
+        if !counted(data, j, 0, 148224) || !(num(data, j + 1usize) >= -384.0 && num(data, j + 1usize) < num(data, j + 2usize) && num(data, j + 2usize) < 400.0) {
+            return false
+        }
+    }
+    let mut occupied = at.cargo == at.end
+    for i in at.cargo..at.end {
+        let slot = num(data, i)
+        if slot == 0.0 {
+            continue
+        }
+        let kind = int(data, at.blocks + (i - at.cargo) * 4usize + 3usize)
+        if slot < 0.0 {
+            if version != 4 || !counted(data, i, -16777215, -1) || !valid_job(kind, old_job(int(data, i))) {
+                return false
+            }
+        } else if kind != CRATE || !counted(data, i, 16, 15999999) {
+            return false
+        }
+        occupied = true
+    }
+    occupied
+}
+
+/// Fill a fresh world from a save that is `whole`.
+pub fn read(mut g: Game, mut h: [f32], mut trees: [Tree], data: [u32]) {
+    let at = layout(h, trees, data)
+    for i in at.marks..at.cargo {
+        g.rock_marks[i - at.marks] = int(data, i).to_u32()
+    }
+    for i in 0usize..(at.size - at.end) / 3usize {
+        let j = at.end + i * 3usize
+        insert(mut g.cuts, int(data, j).to_usize(), num(data, j + 1usize), num(data, j + 2usize))
+    }
+    for i in 0usize..h.len() {
+        h[i] = num(data, at.header + i)
+    }
+    for i in 0usize..trees.len() {
+        trees[i].cut = num(data, at.cuts + i) == 1.0
+    }
+    for i in 0usize..(at.marks - at.blocks) / 4usize {
+        let j = at.blocks + i * 4usize
+        let kind = int(data, j + 3usize)
+        let x = int(data, j)
+        let y = int(data, j + 1usize)
+        let z = int(data, j + 2usize)
+        let cell = key(x, y, z)
+        let id = first(g, kind, cell)
+        stand(mut g, cell, compose(id, 0, 0, 0) | if id == LANTERN || id == FIRE {
+            LIT
+        } else {
+            0u32
+        })
+        if at.cargo == at.end || num(data, at.cargo + i) == 0.0 {
+            continue
+        }
+        let slot = int(data, at.cargo + i)
+        let row = find(g.vaults, cell).to_usize()
+        if slot < 0 {
+            g.vaults.rows[row].job = old_job(slot)
+        } else {
+            g.vaults.rows[row].slots[0] = packed(slot % 16 + LOG, slot / 16)
+        }
+    }
+    g.eye = vec3(num(data, 4usize), num(data, 5usize), num(data, 6usize))
+    g.yaw = num(data, 7usize)
+    g.pitch = num(data, 8usize)
+    g.flying = num(data, 9usize) == 1.0
+    g.creative = num(data, 10usize) == 1.0
+    for i in 12usize..at.header {
+        g.stock[i - 10usize] = int(data, i)
+    }
+    equip(mut g, int(data, 11usize))
+}

@@ -1,0 +1,185 @@
+//! The surfaces of everything built. One row for each material: its colour in
+//! linear light and how rough it is. A vertex names a surface with 100 and
+//! more, see `src/masonry.slime`.
+
+use light.{
+    Frame,
+    atmosphere,
+    blend,
+    bounce,
+    develop,
+    lightning,
+    mist,
+    positive,
+    ramp,
+    sat,
+    storm,
+    sunlight,
+}
+
+use light.lamps.{received}
+
+@copy
+pub struct Clad {
+    @builtin(position)
+    pub clip: vec4,
+    @location(0)
+    pub point: vec3,
+    @location(1)
+    pub normal: vec3,
+    /// Surface, brightness, then the place on the face in metres.
+    @location(2)
+    pub mat: vec4,
+    /// Colour and roughness.
+    @location(3)
+    pub rgb: vec4,
+}
+
+const FIRST: f32 = 100.0
+
+const PLAIN: f32 = 163.0
+
+/// Colour in linear light and roughness.
+fn material(m: i32) -> vec4 {
+    match m {
+        0 => vec4(0.195, 0.093, 0.040, 0.8), // pine log
+        1 => vec4(0.624, 0.571, 0.456, 0.75), // aspen log
+        2 => vec4(0.205, 0.060, 0.030, 0.85), // cedar log
+        3 => vec4(0.485, 0.254, 0.091, 0.7), // pine boards
+        4 => vec4(0.687, 0.546, 0.328, 0.65), // aspen boards
+        5 => vec4(0.323, 0.102, 0.045, 0.7), // cedar boards
+        6 => vec4(0.040, 0.041, 0.042, 0.6), // charred boards
+        7 => vec4(0.262, 0.275, 0.266, 0.8), // fieldstone
+        8 => vec4(0.181, 0.216, 0.144, 0.85), // mossy fieldstone
+        9 => vec4(0.597, 0.509, 0.332, 0.85), // limestone rubble
+        10 => vec4(0.323, 0.332, 0.314, 0.7), // stone brick
+        11 => vec4(0.485, 0.141, 0.068, 0.8), // sandstone
+        12 => vec4(0.694, 0.610, 0.434, 0.65), // limestone ashlar
+        13 => vec4(0.091, 0.098, 0.107, 0.6), // basalt
+        14 => vec4(0.287, 0.279, 0.254, 0.6), // cobbles
+        15 => vec4(0.361, 0.084, 0.047, 0.85), // red brick
+        16 => vec4(0.434, 0.144, 0.065, 0.55), // quarry tile
+        17 => vec4(0.855, 0.807, 0.701, 0.12), // glazed tile
+        18 => vec4(0.791, 0.723, 0.578, 0.9), // lime plaster
+        19 => vec4(0.610, 0.497, 0.314, 0.85), // half timber
+        20 => vec4(0.451, 0.323, 0.112, 0.95), // thatch
+        21 => vec4(0.258, 0.156, 0.098, 0.8), // cedar shakes
+        22 => vec4(0.474, 0.120, 0.048, 0.75), // clay pantiles
+        23 => vec4(0.138, 0.150, 0.162, 0.7), // stone slates
+        24 => vec4(0.337, 0.202, 0.107, 0.45), // copper sheet
+        25 => vec4(0.156, 0.078, 0.040, 0.95), // earth
+        26 => vec4(0.150, 0.223, 0.054, 0.95), // turf
+        27 => vec4(0.610, 0.468, 0.254, 0.9), // sand
+        28 => vec4(0.397, 0.216, 0.107, 0.9), // rammed earth
+        29 => vec4(0.880, 0.905, 0.930, 0.7), // packed snow
+        30 => vec4(0.332, 0.584, 0.672, 0.08), // glacier ice
+        31 => vec4(0.624, 0.745, 0.716, 0.03), // glass
+        32 => vec4(0.205, 0.105, 0.462, 0.1), // fluorite
+        33 => vec4(0.058, 0.063, 0.068, 0.45), // wrought iron
+        34 => vec4(0.723, 0.651, 0.515, 0.98), // felted wool
+        35 => vec4(0.050, 0.105, 0.034, 0.8), // hedge
+        _ => vec4(0.571, 0.323, 0.045, 0.7), // leaves
+    }
+}
+
+fn dye(tone: i32) -> vec3 {
+    match tone {
+        1 => vec3(0.815, 0.776, 0.672), // chalk
+        2 => vec3(0.202, 0.227, 0.254), // slate
+        3 => vec3(0.027, 0.028, 0.031), // charcoal
+        4 => vec3(0.584, 0.314, 0.050), // ochre
+        5 => vec3(0.371, 0.082, 0.028), // rust
+        6 => vec3(0.462, 0.033, 0.024), // poppy
+        7 => vec3(0.050, 0.102, 0.309), // lupine
+        8 => vec3(0.114, 0.175, 0.056), // moss
+        9 => vec3(0.195, 0.102, 0.238), // heather
+        _ => vec3(0.147, 0.068, 0.032), // bark
+    }
+}
+
+// The colour of a surface with its pigment. Leaves and fluorite have tones of
+// their own.
+fn coat(m: i32, tone: i32) -> vec4 {
+    let own = material(m)
+    if tone == 0 {
+        return own
+    }
+    let rgb = if m == 36 {
+        if tone == 1 {
+            vec3(0.332, 0.107, 0.051)
+        } else {
+            vec3(0.791, 0.462, 0.527)
+        }
+    } else if m == 32 {
+        vec3(0.112, 0.527, 0.558)
+    } else {
+        dye(tone)
+    }
+    vec4(rgb, own.w)
+}
+
+fn linear_light(rgb: f32) -> vec3 {
+    let n = rgb.trunc_i32()
+    let v = vec3((n / 65536).to_f32(), (n / 256 % 256).to_f32(), (n % 256).to_f32()) * (1.0 / 255.0)
+    v * (v * (v * 0.305306 + vec3(0.682171)) + vec3(0.012523))
+}
+
+/// A vertex of a built surface, at its place in the world.
+pub fn dressed(p: vec3, n: vec3, m: vec4, f: Frame) -> Clad {
+    let v = vec3(p.x, p.y * f.front.w, p.z) - f.eye.xyz
+    let z = dot(v, f.front.xyz)
+    let clip = vec4(dot(v, f.east.xyz) * f.east.w, dot(v, f.up.xyz) * f.up.w, z - 0.14, z)
+    let tone = floor(m.y)
+    let rgb = if m.x == PLAIN {
+        vec4(linear_light(m.z), 0.7)
+    } else {
+        coat((m.x - FIRST).trunc_i32(), tone.trunc_i32())
+    }
+    Clad { clip: clip, point: p, normal: n, mat: vec4(m.x, (m.y - tone) * 2.0, m.zw), rgb: rgb }
+}
+
+@gpu(vertex)
+pub fn fitted(@location(0) p: vec3, @location(1) n: vec3, @location(2) m: vec4, @binding(0, 0) @uniform f: Frame) -> Clad {
+    dressed(p, n, m, f)
+}
+
+/// What reaches a surface: sky, sun, lamps and lightning. `local` is what
+/// `lamps.received` tells about the place.
+pub fn daylight(f: Frame, n: vec3, sh: f32, local: vec4) -> vec3 {
+    let skylight = mix(0.79, 1.0, sat(sh + 0.68 * storm(f))) * local.w
+    let bolt = vec3(sin(f.bolt.z) * 0.86, 0.51, cos(f.bolt.z) * -0.86)
+    bounce(f, n.y) * skylight + lightning(f) * (1.32 * positive(dot(n, bolt))) + f.source.xyz * (positive(dot(n, f.sun.xyz)) * sh * (1.0 - 0.31 * ramp(0.61, 0.94, f.sun.y))) + local.xyz
+}
+
+@gpu(fragment)
+pub fn clad(v: Clad, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: texture2d<f32>, @binding(0, 2) linear: sampler, @binding(0, 4) depth: depth_texture2d, @binding(0, 5) tap: comparison_sampler, @binding(0, 9) valley: depth_texture2d, @binding(0, 14) index: texture2d<f32>, @binding(0, 15) bricks: texture2d<f32>) -> @location(0) vec4 {
+    let p = v.point
+    let n = v.normal.normalize()
+    let d = p - f.eye.xyz * vec3(1.0, f.front.w, 1.0)
+    let cloud_uv = (p.xz + f.sun.xz * (151.0 - p.y) / max(0.13, f.sun.y)) * 0.00143
+    let patch = rock.sample_level(linear, cloud_uv + vec2(0.00051, 0.000134) * f.eye.w + vec2(0.0, 0.138), 2.0)
+    let shade = ramp(0.482, 0.742, patch.x + 0.15 * (patch.z - 0.5)) * ramp(8.0, 126.0, d.len())
+    let sh = sunlight(f, p + n * 0.059, depth, valley, tap) * (1.0 - 0.71 * shade) * (1.0 - 0.94 * storm(f))
+    // An even grain keeps large faces alive until each material has its own.
+    let place = if v.mat.x == PLAIN {
+        p.xz + vec2(p.y, p.y * 0.61)
+    } else {
+        v.mat.zw
+    }
+    let broad = rock.sample(linear, place * 0.113)
+    let fine = rock.sample(linear, place * 0.71 + vec2(0.31, 0.17))
+    if f.front.w < 0.0 && p.y < 0.0 {
+        discard()
+    }
+    let grain = 0.8 + 0.22 * broad.x + 0.18 * fine.y
+    let view = -d.normalize()
+    let grazing = pow(1.0 - sat(dot(n, view)), 5.0)
+    let gloss = 1.0 - v.rgb.w
+    let bounced = n * (2.0 * dot(n, view)) - view
+    let local = received(f, p, n, index, bricks, linear)
+    let sky = atmosphere(f, bounced) * (ramp(-0.28, 0.43, bounced.y) * (1.0 - f.world.y) * local.w)
+    let half = (f.sun.xyz + view).normalize()
+    let spark = pow(positive(dot(half, n)), 12.0 + 260.0 * gloss * gloss) * sh
+    let lit = v.rgb.xyz * daylight(f, n, sh, local) * (grain * v.mat.y) + (sky * (0.04 + 0.6 * grazing) + f.source.xyz * (spark * 0.5)) * (gloss * gloss)
+    vec4(develop(mist(f, lit, p, d)), 1.0)
+}

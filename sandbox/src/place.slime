@@ -1,0 +1,273 @@
+//! From the piece in the hand and the face aimed at to the piece that would
+//! stand there.
+
+use crate.game.{anchor, block, empty, ground, in_hand, Block, Game, Stroke}
+
+use crate.piece.{
+    at,
+    beside,
+    far,
+    flipped,
+    item,
+    key,
+    look as compose,
+    quarter,
+    spot,
+    step,
+    turn,
+    NOWHERE,
+    Spot,
+}
+
+use crate.belt.{copied, held, held_choice, held_item, held_spin, held_tone, joined}
+
+use crate.catalogue.{
+    is,
+    material_of,
+    placeable,
+    shape_of,
+    CANDLES,
+    CARRIES,
+    CHIMNEY,
+    CRATE,
+    EAVE,
+    FURNACE,
+    HEARTH,
+    PAVING,
+    ROOF,
+    POST,
+    SLAB,
+    STAIR,
+    BLOCK,
+}
+
+use crate.build.{meets_body}
+
+use crate.shapes.{pose, OVER}
+
+// Nothing is built against a lantern or a flower box, as ever.
+fn frail(look: u32) -> bool {
+    let id = item(look)
+    material_of(id) < 0 && id != CRATE && id != CHIMNEY && id != HEARTH && id != FURNACE && id < 96 && !is(id, CARRIES)
+}
+
+fn toward(cell: u32, normal: vec3) -> u32 {
+    if normal.y != 0.0 {
+        return beside(cell, 0, sign(normal.y).trunc_i32(), 0)
+    }
+    if abs(normal.x) > abs(normal.z) {
+        beside(cell, sign(normal.x).trunc_i32(), 0, 0)
+    } else {
+        beside(cell, 0, 0, sign(normal.z).trunc_i32())
+    }
+}
+
+/// The axis a face looks along most.
+pub fn facing(normal: vec3) -> Spot {
+    let n = abs(normal)
+    if n.y >= max(n.x, n.z) {
+        Spot { x: 0, y: sign(normal.y).trunc_i32(), z: 0 }
+    } else if n.x > n.z {
+        Spot { x: sign(normal.x).trunc_i32(), y: 0, z: 0 }
+    } else {
+        Spot { x: 0, y: 0, z: sign(normal.z).trunc_i32() }
+    }
+}
+
+// The cell the button in use would work on, if there is one.
+fn worked(g: Game, setting: bool) -> u32 {
+    if setting {
+        return if g.ghost.kind == 0 {
+            NOWHERE
+        } else {
+            key(g.ghost.x, g.ghost.y, g.ghost.z)
+        }
+    }
+    if g.hit > 0 {
+        g.object.to_u32()
+    } else {
+        NOWHERE
+    }
+}
+
+// The next course of a roof lies a step up and back, or down and forward.
+fn course(cell: u32, look: u32, shape: i32, height: f32) -> u32 {
+    let s = step(quarter(look))
+    let up = height > if shape == ROOF {
+        0.5
+    } else if far(look) {
+        0.75
+    } else {
+        0.25
+    }
+    let climbs = shape == ROOF || far(look) == up
+    let rise = if !climbs {
+        0
+    } else if up {
+        1
+    } else {
+        -1
+    }
+    let way = if up {
+        1
+    } else {
+        -1
+    }
+    beside(cell, s.x * way, rise, s.z * way)
+}
+
+/// The piece that would be set on the ground at a point.
+pub fn on_ground(g: Game, h: [f32], p: vec3, normal: vec3, carved: bool, ray: vec3) -> Block {
+    let slot = in_hand(g)
+    let id = held_item(slot)
+    let x = p.x.floor().trunc_i32()
+    let z = p.z.floor().trunc_i32()
+    let base = if carved {
+        p.y + min(0.0, normal.y) + 0.0001
+    } else if material_of(id) < 0 {
+        ground(h, x.to_f32() + 0.5, z.to_f32() + 0.5)
+    } else if shape_of(id) == PAVING {
+        // Low pieces lie on the ground, not in it.
+        (anchor(h, x, z) - 0.15).ceil()
+    } else if shape_of(id) == SLAB {
+        (anchor(h, x, z) - 0.53).ceil()
+    } else {
+        anchor(h, x, z)
+    }
+    let cell = key(x, base.floor().trunc_i32(), z)
+    settle(g, cell, slot, normal, 0.0, ray)
+}
+
+/// The piece that would be set against another one.
+pub fn on_piece(g: Game, cell: u32, look: u32, foot: vec3, p: vec3, normal: vec3, ray: vec3) -> Block {
+    let slot = in_hand(g)
+    let id = held_item(slot)
+    if frail(look) && material_of(id) >= 0 {
+        return empty()
+    }
+    let more = joined(look, slot)
+    if more != 0u32 && (id == CANDLES || (normal.y > 0.5) != flipped(look) && abs(normal.y) > 0.5) {
+        return block(cell, more)
+    }
+    let shape = shape_of(id)
+    if (shape == ROOF || shape == EAVE) && shape_of(item(look)) == shape && normal.y > 0.3 && normal.y < 0.99 {
+        let next = course(cell, look, shape, p.y - foot.y)
+        // A low roof takes turns: low half, high half, then a cell higher.
+        let half = shape == EAVE && next != NOWHERE && if spot(next).y == spot(cell).y {
+            !far(look)
+        } else {
+            spot(next).y < spot(cell).y
+        }
+        return block(next, compose(id, quarter(look), if half {
+            4
+        } else {
+            0
+        }, held_tone(slot)))
+    }
+    settle(g, toward(cell, normal), slot, normal, p.y - p.y.floor(), ray)
+}
+
+/// Note what a button works on now. The first of a row or a wall gives the
+/// face that all the rest keep to while the button is held.
+pub fn follow(mut g: Game, setting: bool, first: bool) {
+    let cell = worked(g, setting)
+    if first || g.stroke.first == NOWHERE {
+        g.stroke.first = cell
+        g.stroke.face = facing(g.normal)
+    }
+    g.stroke.last = cell
+    g.stroke.eye = g.eye
+}
+
+// How far a cell lies out of the plane that the held button began in.
+fn astray(s: Stroke, cell: u32) -> i32 {
+    let a = spot(s.first)
+    let b = spot(cell)
+    (b.x - a.x) * s.face.x + (b.y - a.y) * s.face.y + (b.z - a.z) * s.face.z
+}
+
+fn vector(s: Spot) -> vec3 {
+    vec3(s.x.to_f32(), s.y.to_f32(), s.z.to_f32())
+}
+
+/// Whether a held button may go on to what is aimed at now. It keeps to the
+/// plane of the first face. A row of new pieces may also come out from that
+/// face, one for each step the player takes along it.
+pub fn aligned(g: Game, setting: bool) -> bool {
+    let s = g.stroke
+    let cell = worked(g, setting)
+    // Land, trees and rock know no plane.
+    if !setting && cell == NOWHERE {
+        return true
+    }
+    if s.first == NOWHERE {
+        return cell != NOWHERE
+    }
+    if cell == NOWHERE || setting && at(g.pieces, cell) != 0u32 {
+        return false
+    }
+    astray(s, cell) == 0 || setting && cell == beside(s.last, s.face.x, s.face.y, s.face.z) && dot(g.eye - s.eye, vector(s.face)) > 0.6
+}
+
+/// While the button is held a row runs level over broken land, water and
+/// gaps: what would stand out of its plane becomes the next piece of the row,
+/// one cell nearer to where the player looks in that plane. A piece alone has
+/// no line yet, so a sweep over the `land` lays it level, whatever face it was
+/// set against.
+pub fn onward(mut g: Game, h: [f32], eye: vec3, ray: vec3, range: f32, next: Block, land: bool) -> Block {
+    let look = at(g.pieces, g.stroke.last)
+    if look == 0u32 || material_of(item(look)) < 0 || next.kind != 0 && astray(g.stroke, key(next.x, next.y, next.z)) == 0 {
+        return next
+    }
+    if land && g.stroke.first == g.stroke.last {
+        g.stroke.face = Spot { x: 0, y: 1, z: 0 }
+    }
+    let s = g.stroke
+    let last = spot(s.last)
+    let middle = vector(last) + vec3(0.5)
+    let d = dot(middle - eye, vector(s.face)) / dot(ray, vector(s.face))
+    if !(d > 0.0 && d < range) {
+        return next
+    }
+    let mut way = eye + ray * d - middle
+    // Straight on, or around what stands there.
+    for _ in 0..2 {
+        let to = facing(way)
+        let cell = beside(s.last, to.x, to.y, to.z)
+        if abs(dot(way, vector(to))) < 0.55 {
+            break
+        }
+        if cell != NOWHERE && at(g.pieces, cell) == 0u32 && !meets_body(g, h, cell, look) {
+            return block(cell, look)
+        }
+        way *= vec3(1.0) - abs(vector(to))
+    }
+    next
+}
+
+/// The slot that would set the piece aimed at once more, turned as it is.
+/// Where half of a cell is filled the aim still decides which.
+pub fn likeness(g: Game, look: u32) -> u32 {
+    let slot = copied(look)
+    let id = held_item(slot)
+    let cell = g.object.to_u32()
+    let c = g.pitch.cos()
+    let ray = vec3(g.yaw.sin() * c, g.pitch.sin(), -g.yaw.cos() * c)
+    let shape = shape_of(id)
+    let whole = shape == STAIR || shape == POST || shape == BLOCK
+    for spin in 0..OVER * 3 {
+        let next = pose(g.pieces, cell, id, held_tone(slot), held_choice(slot), g.normal, 0.0, ray, spin)
+        if turn(next) == turn(look) || !whole && spin < OVER && quarter(next) == quarter(look) {
+            return held(id, held_tone(slot), held_choice(slot), spin)
+        }
+    }
+    slot
+}
+
+fn settle(g: Game, cell: u32, slot: u32, normal: vec3, height: f32, ray: vec3) -> Block {
+    let id = held_item(slot)
+    if cell == NOWHERE || !placeable(id) {
+        return empty()
+    }
+    block(cell, pose(g.pieces, cell, id, held_tone(slot), held_choice(slot), normal, height, ray, held_spin(slot)))
+}

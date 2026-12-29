@@ -1,0 +1,1305 @@
+//! Taking back and bringing again, and works on a whole box at once.
+
+use crate.game.{fresh, radius, EYE, Game, Tree}
+
+use crate.piece.{
+    at,
+    clear,
+    corner,
+    empty,
+    far,
+    item,
+    key,
+    look as compose,
+    mount,
+    put,
+    quarter,
+    spot,
+    tone,
+    turn,
+    turned,
+    FAR,
+    LIT,
+    NOWHERE,
+    OPEN,
+    Pieces,
+    Spot,
+}
+
+use crate.catalogue.{
+    flags,
+    material_of,
+    shape_of,
+    shaped,
+    slot,
+    sound,
+    takes,
+    tones,
+    BLOCK,
+    BURNS,
+    CHEST,
+    CRATE,
+    FIELD_GATE,
+    GLAZED_DOOR,
+    LANTERN,
+    LONG,
+    OPENS,
+    PIER_DECK,
+    PIER_POST,
+    PLANK_DOOR,
+    POST,
+    STAIR,
+    TALL,
+    TRUNK,
+}
+
+use crate.build.{change, laden, meets_body, partner, place, stature, strip, swap, trunk, IN_THE_WAY}
+
+use crate.jetty.{native}
+
+use crate.journal.{begin, RING}
+
+use crate.recipes.{charge, covers, pay, settle, unpaid}
+
+use crate.holds.{packed}
+
+/// The largest change a tool makes, in pieces.
+pub const LARGEST: i32 = 20000
+
+/// The longest side of a box.
+pub const REACH: i32 = 64
+
+// Survival takes back what is near, and pays for it from the pack.
+const NEAR: f32 = 12.0
+
+const LATEST: usize = 32
+
+// Zero when the stroke can be played, else a notice.
+fn playable(g: Game, h: [f32], stroke: usize, back: bool) -> i32 {
+    if !g.creative && g.journal.count - stroke > LATEST {
+        return 3511
+    }
+    let mut bill = unpaid()
+    for n in g.journal.marks[stroke]..g.journal.marks[stroke + 1usize] {
+        let i = (n % RING).to_usize()
+        let cell = g.journal.cells[i]
+        let before = g.journal.before[i]
+        let after = g.journal.after[i]
+        let look = if back {
+            before
+        } else {
+            after
+        }
+        if look != 0u32 && meets_body(g, h, cell, look) {
+            return IN_THE_WAY
+        }
+        if !g.creative {
+            if (corner(cell) + vec3(0.5) - g.eye).len() > NEAR {
+                return 3513
+            }
+            charge(mut bill, before, after, back)
+        }
+    }
+    if g.creative || covers(g, bill) {
+        0
+    } else {
+        3514
+    }
+}
+
+fn play(mut g: Game, stroke: usize, back: bool) -> i32 {
+    let first = g.journal.marks[stroke]
+    let last = g.journal.marks[stroke + 1usize]
+    let mut bill = unpaid()
+    let mut changed = 0
+    for k in first..last {
+        let n = if back {
+            last - 1u32 - (k - first)
+        } else {
+            k
+        }
+        let i = (n % RING).to_usize()
+        let cell = g.journal.cells[i]
+        let before = g.journal.before[i]
+        let after = g.journal.after[i]
+        let from = if back {
+            after
+        } else {
+            before
+        }
+        let to = if back {
+            before
+        } else {
+            after
+        }
+        // Doors may have moved since. A crate with something in it stays.
+        let now = at(g.pieces, cell)
+        if item(now) != item(from) || laden(g, cell) || !change(mut g, cell, to, false) {
+            continue
+        }
+        changed += 1
+        charge(mut bill, before, after, back)
+    }
+    if !g.creative {
+        settle(mut g, bill)
+    }
+    changed
+}
+
+/// Take the last stroke back. Leaves a notice and returns how many pieces
+/// changed.
+pub fn undo(mut g: Game, h: [f32]) -> i32 {
+    if g.journal.done == 0usize || g.journal.marks[g.journal.done] == g.journal.marks[0] {
+        g.notice = 3511
+        return 0
+    }
+    let stroke = g.journal.done - 1usize
+    let why = playable(g, h, stroke, true)
+    if why != 0 {
+        g.notice = why
+        return 0
+    }
+    g.journal.done = stroke
+    g.notice = 3509
+    play(mut g, stroke, true)
+}
+
+/// Bring the stroke that was taken back last.
+pub fn redo(mut g: Game, h: [f32]) -> i32 {
+    let stroke = g.journal.done
+    if stroke == g.journal.count {
+        g.notice = 3515
+        return 0
+    }
+    let why = playable(g, h, stroke, false)
+    if why != 0 {
+        g.notice = why
+        return 0
+    }
+    g.journal.done = stroke + 1usize
+    g.notice = 3510
+    play(mut g, stroke, false)
+}
+
+// ---- Turning and mirroring looks ----
+fn lies(look: u32) -> bool {
+    let shape = shape_of(item(look))
+    shape == POST || shape == BLOCK && sound(item(look)) == TRUNK
+}
+
+/// The look after the whole work turns by quarters, clockwise from above.
+pub fn spun(look: u32, quarters: i32) -> u32 {
+    if lies(look) {
+        let axis = mount(look)
+        return turned(look, if axis == 0 || quarters % 2 == 0 {
+            axis << 3
+        } else {
+            3 - axis << 3
+        })
+    }
+    turned(look, turn(look) & ~3 | quarter(look) + quarters & 3)
+}
+
+/// The look seen in a mirror that stands across X, or across Z.
+pub fn mirrored(look: u32, across_x: bool) -> u32 {
+    if lies(look) {
+        return look
+    }
+    let q = quarter(look)
+    let swapped = if q % 2 == if across_x {
+        1
+    } else {
+        0
+    } {
+        q ^ 2
+    } else {
+        q
+    }
+    let id = item(look)
+    let hinge = if id == PLANK_DOOR || id == GLAZED_DOOR || id == FIELD_GATE {
+        4
+    } else {
+        0
+    }
+    turned(look, (turn(look) & ~3 | swapped) ^ hinge)
+}
+
+// ---- Works ----
+@copy
+pub struct Region {
+    pub low: Spot,
+    pub high: Spot,
+}
+
+/// The box between two corners, both within it.
+pub fn region(a: Spot, b: Spot) -> Region {
+    Region {
+        low: Spot { x: min(a.x, b.x), y: min(a.y, b.y), z: min(a.z, b.z) },
+        high: Spot { x: max(a.x, b.x), y: max(a.y, b.y), z: max(a.z, b.z) },
+    }
+}
+
+pub fn extent(r: Region) -> Spot {
+    Spot { x: r.high.x - r.low.x + 1, y: r.high.y - r.low.y + 1, z: r.high.z - r.low.z + 1 }
+}
+
+pub const SOLID: i32 = 0
+
+pub const SHELL: i32 = 1
+
+pub const WALLS: i32 = 2
+
+pub const OUTLINE: i32 = 3
+
+/// A full round of every course, a round wall, half a ball and a ball.
+pub const DISC: i32 = 4
+
+pub const TOWER: i32 = 5
+
+pub const DOME: i32 = 6
+
+pub const BALL: i32 = 7
+
+/// The straight way from one corner to the other.
+pub const LINE: i32 = 8
+
+// How far a cell lies from the middle of its row, where the rim is at one.
+fn off(n: i32, low: i32, high: i32) -> f32 {
+    (2 * n - low - high).to_f32() / (high - low + 1).to_f32()
+}
+
+fn round(r: Region, x: i32, y: i32, z: i32, form: i32) -> bool {
+    let u = off(x, r.low.x, r.high.x)
+    let w = off(z, r.low.z, r.high.z)
+    let v = match form {
+        DOME => (y - r.low.y).to_f32() / (r.high.y - r.low.y + 1).to_f32(),
+        BALL => off(y, r.low.y, r.high.y),
+        _ => 0.0,
+    }
+    u * u + v * v + w * w <= 1.0
+}
+
+fn in_form(r: Region, x: i32, y: i32, z: i32, form: i32) -> bool {
+    if form >= DISC {
+        if form == DISC || !round(r, x, y, z, form) {
+            return form == DISC && round(r, x, y, z, form)
+        }
+        let level = round(r, x - 1, y, z, form) && round(r, x + 1, y, z, form) && round(r, x, y, z - 1, form) && round(r, x, y, z + 1, form)
+        return !level || form != TOWER && !round(r, x, y + 1, z, form) || form == BALL && !round(r, x, y - 1, z, form)
+    }
+    let u = x == r.low.x || x == r.high.x
+    let v = y == r.low.y || y == r.high.y
+    let w = z == r.low.z || z == r.high.z
+    match form {
+        SHELL => u || v || w,
+        WALLS => u || w,
+        OUTLINE => u && v || v && w || u && w,
+        _ => true,
+    }
+}
+
+/// The cells a tool works on. Only a line cares which corner came first.
+@copy
+pub struct Order {
+    pub from: Spot,
+    pub to: Spot,
+    pub form: i32,
+}
+
+/// How many places an order runs through, in or out of its form.
+pub fn length(o: Order) -> i32 {
+    let e = extent(region(o.from, o.to))
+    if o.form == LINE {
+        max(e.x, max(e.y, e.z))
+    } else {
+        e.x * e.y * e.z
+    }
+}
+
+fn between(a: i32, b: i32, t: f32) -> i32 {
+    (a.to_f32() + (b - a).to_f32() * t + 0.5).floor().trunc_i32()
+}
+
+/// One of these places, from the ground up, or `NOWHERE` when the form leaves
+/// it out.
+pub fn stop(o: Order, n: i32) -> u32 {
+    if o.form == LINE {
+        let t = n.to_f32() / max(1, length(o) - 1).to_f32()
+        return key(between(o.from.x, o.to.x, t), between(o.from.y, o.to.y, t), between(o.from.z, o.to.z, t))
+    }
+    let r = region(o.from, o.to)
+    let e = extent(r)
+    let x = r.low.x + n % e.x
+    let z = r.low.z + n / e.x % e.z
+    let y = r.low.y + n / (e.x * e.z)
+    if in_form(r, x, y, z, o.form) {
+        key(x, y, z)
+    } else {
+        NOWHERE
+    }
+}
+
+/// What a tool did, or would do.
+@copy
+pub struct Work {
+    pub count: i32,
+    /// Of these, how many stand where nothing stood.
+    pub fresh: i32,
+    /// Full crates and chests that were left alone.
+    pub spared: i32,
+    /// Cells left out because a tree or the player stands there.
+    pub missed: i32,
+}
+
+pub const NONE: Work = Work { count: 0, fresh: 0, spared: 0, missed: 0 }
+
+// The columns that a standing trunk reaches into, one bit each.
+struct Grove {
+    columns: [u32; 4608],
+}
+
+fn wooded(mut w: Grove, trees: [Tree]) {
+    for i in 0usize..w.columns.len() {
+        w.columns[i] = 0u32
+    }
+    for i in 0usize..trees.len() {
+        let t = trees[i]
+        if t.cut {
+            continue
+        }
+        let r = radius(t)
+        for x in (t.x - r).floor().trunc_i32()..(t.x + r).floor().trunc_i32() + 1 {
+            for z in (t.z - r).floor().trunc_i32()..(t.z + r).floor().trunc_i32() + 1 {
+                if x >= -192 && x < 192 && z >= -192 && z < 192 {
+                    let n = ((z + 192) * 384 + x + 192).to_usize()
+                    w.columns[n / 32usize] |= 1u32 << (n % 32usize).to_u32()
+                }
+            }
+        }
+    }
+}
+
+// Whether a tree or the player stands where a piece would.
+fn occupied(g: Game, h: [f32], trees: [Tree], w: Grove, cell: u32, look: u32) -> bool {
+    let s = spot(cell)
+    let n = ((s.z + 192) * 384 + s.x + 192).to_usize()
+    if w.columns[n / 32usize] >> (n % 32usize).to_u32() & 1u32 != 0u32 && trunk(h, trees, cell, s.y.to_f32(), s.y.to_f32() + stature(look)) {
+        return true
+    }
+    meets_body(g, h, cell, look)
+}
+
+fn halved(look: u32) -> bool {
+    flags(item(look)) & (TALL | LONG) != 0u32
+}
+
+/// What a tool finds where it wants to set a look, or to clear with zero.
+pub const LEFT: i32 = 0
+
+pub const SET: i32 = 1
+
+pub const SPARED: i32 = 2
+
+pub const MISSED: i32 = 3
+
+fn outcome(g: Game, h: [f32], trees: [Tree], w: Grove, cell: u32, look: u32) -> i32 {
+    let own = at(g.pieces, cell)
+    // The far half of a door or bed comes with the near one.
+    if cell == NOWHERE || own == look || halved(look) && far(look) {
+        return LEFT
+    }
+    let more = partner(cell, look)
+    if laden(g, cell) || laden(g, partner(cell, own)) || laden(g, more) {
+        return SPARED
+    }
+    if look != 0u32 && (occupied(g, h, trees, w, cell, look) || more != NOWHERE && occupied(g, h, trees, w, more, look | FAR)) {
+        return MISSED
+    }
+    if halved(look) && more == NOWHERE {
+        LEFT
+    } else {
+        SET
+    }
+}
+
+// Set one piece as part of a larger work, over whatever stands there.
+fn lay(mut g: Game, h: [f32], cell: u32, look: u32) -> bool {
+    if !swap(mut g, h, cell, look) {
+        return false
+    }
+    let more = partner(cell, look)
+    if more != NOWHERE && !swap(mut g, h, more, look | FAR) {
+        swap(mut g, h, cell, 0u32)
+        return false
+    }
+    true
+}
+
+/// The same piece of another stuff. It keeps its shape and turn, so stairs go
+/// on rising where they rose, doors stay open and lamps stay lit. Zero when
+/// the stuff has no such shape. Things take the place of their like only.
+pub fn restyled(look: u32, id: i32, tone: i32) -> u32 {
+    let m = material_of(id)
+    let own = item(look)
+    if m >= 0 && material_of(own) >= 0 {
+        return if takes(m, shape_of(own)) {
+            let next = shaped(m, shape_of(own))
+            compose(next, turn(look), 0, min(tone, tones(next))) | look & FAR
+        } else {
+            0u32
+        }
+    }
+    let flag = flags(id)
+    if m >= 0 || material_of(own) >= 0 || (flag ^ flags(own)) & (TALL | LONG) != 0u32 {
+        return 0u32
+    }
+    let mut keep = 0u32
+    if flag & OPENS != 0u32 {
+        keep |= OPEN
+    }
+    if flag & BURNS != 0u32 {
+        keep |= LIT
+    }
+    if flag & (TALL | LONG) != 0u32 {
+        keep |= FAR
+    }
+    compose(id, turn(look), 0, min(tone, tones(id))) | look & keep
+}
+
+/// Fill the cells of an order with one look.
+pub const FILL: i32 = 1
+
+/// Give the pieces there another stuff.
+pub const RESTYLE: i32 = 2
+
+/// Take the pieces there away. Never land.
+pub const WIPE: i32 = 3
+
+/// Set down what is in the clip.
+pub const PASTE: i32 = 4
+
+/// Take what is in the clip away from where it came, then set it down.
+pub const MOVE: i32 = 5
+
+/// A work that may be spread over several frames. All of it is one stroke.
+pub struct Job {
+    /// Zero when there is nothing to do.
+    pub kind: i32,
+    pub order: Order,
+    /// What to fill or restyle with.
+    pub look: u32,
+    /// The kind to change or to take, or zero for all of them. Every shape of
+    /// a material is one kind.
+    pub kin: i32,
+    /// Where the lowest corner of the clip goes.
+    pub to: Spot,
+    pub done: Work,
+    next: i32,
+    woods: Grove,
+}
+
+pub fn unemployed() -> Job {
+    let none = Spot { x: 0, y: 0, z: 0 }
+    Job {
+        kind: 0,
+        order: Order { from: none, to: none, form: SOLID },
+        look: 0u32,
+        kin: 0,
+        to: none,
+        done: NONE,
+        next: 0,
+        woods: Grove { columns: [0u32; 4608] },
+    }
+}
+
+fn kindred(look: u32, kin: i32) -> bool {
+    let id = item(look)
+    look != 0u32 && (kin == 0 || id == kin || material_of(kin) >= 0 && material_of(id) == material_of(kin))
+}
+
+fn steps(j: Job, c: Clip) -> i32 {
+    match j.kind {
+        PASTE => c.count.to_i32(),
+        MOVE => c.count.to_i32() + length(j.order),
+        _ => length(j.order),
+    }
+}
+
+/// One change: a cell and the look it should have, zero for none.
+@copy
+pub struct Change {
+    pub cell: u32,
+    pub look: u32,
+    pub outcome: i32,
+}
+
+/// What a step of a work comes to as things stand now.
+pub fn change_of(g: Game, h: [f32], trees: [Tree], j: Job, c: Clip, step: i32) -> Change {
+    let clears = if j.kind == MOVE {
+        length(j.order)
+    } else {
+        0
+    }
+    let mut cell = NOWHERE
+    let mut look = 0u32
+    if j.kind >= PASTE && step >= clears {
+        let i = (step - clears).to_usize()
+        let p = place_of(c.places[i])
+        cell = key(j.to.x + p.x, j.to.y + p.y, j.to.z + p.z)
+        look = native(g, cell, c.looks[i])
+    } else {
+        cell = stop(j.order, step)
+        let own = at(g.pieces, cell)
+        if j.kind == FILL {
+            look = j.look
+        } else if !kindred(own, j.kin) {
+            return Change { cell: NOWHERE, look: 0u32, outcome: LEFT }
+        } else if j.kind == RESTYLE {
+            look = restyled(own, item(j.look), tone(j.look))
+            // Both halves keep their place, so nothing has to give way.
+            return Change {
+                cell,
+                look,
+                outcome: if look == 0u32 || look == own {
+                    LEFT
+                } else if laden(g, cell) {
+                    SPARED
+                } else {
+                    SET
+                },
+            }
+        }
+    }
+    Change { cell, look, outcome: outcome(g, h, trees, j.woods, cell, look) }
+}
+
+// Both halves of a door or bed change together.
+fn dress(mut g: Game, next: Change) -> bool {
+    let own = at(g.pieces, next.cell)
+    let more = partner(next.cell, own)
+    let half = at(g.pieces, more)
+    if item(half) == item(own) && far(half) != far(own) {
+        change(mut g, more, restyled(half, item(next.look), tone(next.look)), true)
+    }
+    change(mut g, next.cell, next.look, true)
+}
+
+fn count_in(mut w: Work, g: Game, change: Change) {
+    match change.outcome {
+        SET => {
+            w.count += 1
+            if at(g.pieces, change.cell) == 0u32 {
+                w.fresh += 1
+            }
+        },
+        SPARED => {
+            w.spared += 1
+        },
+        MISSED => {
+            w.missed += 1
+        },
+        _ => {},
+    }
+}
+
+// Beds and doors come as a whole.
+fn show(mut plan: Pieces, cell: u32, look: u32) {
+    put(mut plan, cell, look);
+    if halved(look) && !far(look) {
+        put(mut plan, partner(cell, look), look | FAR);
+    }
+}
+
+/// Begin to find out what a work would do.
+pub fn begin_survey(mut j: Job, trees: [Tree], mut plan: Pieces) {
+    wooded(mut j.woods, trees)
+    clear(mut plan)
+    j.next = 0
+    j.done = NONE
+}
+
+/// Look at so many places of a work, without touching the world. `plan` gets
+/// every piece that would be set, or taken when the work is to clear, and
+/// `done` counts them. True at the end, which comes early for a work that is
+/// too large.
+pub fn survey(g: Game, h: [f32], trees: [Tree], mut j: Job, c: Clip, mut plan: Pieces, budget: i32) -> bool {
+    let end = steps(j, c)
+    let last = min(end, j.next + budget)
+    for n in j.next..last {
+        let next = change_of(g, h, trees, j, c, n)
+        count_in(mut j.done, g, next)
+        if j.done.count > LARGEST {
+            return true
+        }
+        if next.outcome != SET {
+            continue
+        }
+        let look = if j.kind == WIPE {
+            at(g.pieces, next.cell)
+        } else {
+            next.look
+        }
+        if look != 0u32 {
+            show(mut plan, next.cell, look)
+        }
+    }
+    j.next = last
+    last == end
+}
+
+/// Begin the work that was surveyed last.
+pub fn begin_work(mut g: Game, mut j: Job) {
+    begin(mut g.journal)
+    j.next = 0
+    j.done = NONE
+}
+
+/// Do so many steps of it. The kind is zero again once all is done.
+pub fn advance(mut g: Game, h: [f32], trees: [Tree], mut j: Job, c: Clip, budget: i32) {
+    let end = steps(j, c)
+    let last = min(end, j.next + budget)
+    for n in j.next..last {
+        let next = change_of(g, h, trees, j, c, n)
+        count_in(mut j.done, g, next)
+        if next.outcome != SET {
+            continue
+        }
+        let set = if j.kind == RESTYLE {
+            dress(mut g, next)
+        } else {
+            lay(mut g, h, next.cell, next.look)
+        }
+        if !set {
+            j.done.count -= 1
+        }
+    }
+    j.next = last
+    if last == end {
+        j.kind = 0
+    }
+}
+
+// ---- Mirrors ----
+pub const ONE_LINE: i32 = 0
+
+pub const CROSS: i32 = 1
+
+pub const FOUR_TURNS: i32 = 2
+
+/// Lines that repeat all that is built. `x` and `z` are the sums of a place
+/// and its image, so a line runs through cells or between them.
+@copy
+pub struct Mirror {
+    pub form: i32,
+    /// Of one line, whether it runs from north to south.
+    pub across_x: bool,
+    pub x: i32,
+    pub z: i32,
+}
+
+pub fn images(m: Mirror) -> i32 {
+    if m.form == ONE_LINE {
+        1
+    } else {
+        3
+    }
+}
+
+/// One of the images of a piece, or of the place it was taken from.
+pub fn image(m: Mirror, cell: u32, look: u32, n: i32) -> [u32; 2] {
+    let s = spot(cell)
+    if m.form == FOUR_TURNS {
+        let mut x = s.x
+        let mut z = s.z
+        for i in 0..n + 1 {
+            let next = (m.x + m.z) / 2 - z
+            z = (m.z - m.x) / 2 + x
+            x = next
+        }
+        return [key(x, s.y, z), if look == 0u32 {
+            0u32
+        } else {
+            spun(look, n + 1)
+        }]
+    }
+    let flip_x = if m.form == ONE_LINE {
+        m.across_x
+    } else {
+        n != 1
+    }
+    let flip_z = if m.form == ONE_LINE {
+        !m.across_x
+    } else {
+        n != 0
+    }
+    let mut x = s.x
+    let mut z = s.z
+    let mut seen = look
+    if flip_x {
+        x = m.x - x
+        seen = mirrored(seen, true)
+    }
+    if flip_z {
+        z = m.z - z
+        seen = mirrored(seen, false)
+    }
+    [key(x, s.y, z), if look == 0u32 {
+        0u32
+    } else {
+        seen
+    }]
+}
+
+/// A piece that is about to be set, with all its images that find room.
+pub fn echoes(g: Game, h: [f32], trees: [Tree], m: Mirror, cell: u32, look: u32, mut plan: Pieces) {
+    clear(mut plan)
+    if look == 0u32 {
+        return
+    }
+    show(mut plan, cell, look)
+    let mut woods = Grove { columns: [0u32; 4608] }
+    wooded(mut woods, trees)
+    for k in 0..images(m) {
+        let twin = image(m, cell, look, k)
+        if outcome(g, h, trees, woods, twin[0], twin[1]) == SET {
+            show(mut plan, twin[0], twin[1])
+        }
+    }
+}
+
+/// Repeat in the mirror what was noted since `from`, as part of the same
+/// stroke. Returns how far the notes go now.
+pub fn echo(mut g: Game, h: [f32], trees: [Tree], m: Mirror, from: u32) -> u32 {
+    let last = g.journal.marks[g.journal.done]
+    let mut woods = Grove { columns: [0u32; 4608] }
+    wooded(mut woods, trees)
+    for n in from..last {
+        let i = (n % RING).to_usize()
+        let cell = g.journal.cells[i]
+        let look = g.journal.after[i]
+        for k in 0..images(m) {
+            let twin = image(m, cell, look, k)
+            if twin[0] != cell && outcome(g, h, trees, woods, twin[0], twin[1]) == SET {
+                lay(mut g, h, twin[0], twin[1]);
+            }
+        }
+    }
+    g.journal.marks[g.journal.done]
+}
+
+/// How many pieces stand in a box.
+pub fn tally(g: Game, r: Region) -> i32 {
+    let mut n = 0
+    for x in r.low.x..r.high.x + 1 {
+        for y in r.low.y..r.high.y + 1 {
+            for z in r.low.z..r.high.z + 1 {
+                if at(g.pieces, key(x, y, z)) != 0u32 {
+                    n += 1
+                }
+            }
+        }
+    }
+    n
+}
+
+/// Pieces taken into the hand, each by its place from the lowest corner.
+// ---- Copies ----
+pub struct Clip {
+    pub count: usize,
+    pub size: Spot,
+    /// Six bits for each of x, y and z.
+    pub places: [u32; 20000],
+    pub looks: [u32; 20000],
+}
+
+pub fn blank() -> Clip {
+    Clip {
+        count: 0usize,
+        size: Spot { x: 0, y: 0, z: 0 },
+        places: [0u32; 20000],
+        looks: [0u32; 20000],
+    }
+}
+
+// The part of a box that pieces fill.
+fn filled(g: Game, r: Region) -> Region {
+    let mut low = r.high
+    let mut high = r.low
+    for y in r.low.y..r.high.y + 1 {
+        for z in r.low.z..r.high.z + 1 {
+            for x in r.low.x..r.high.x + 1 {
+                if at(g.pieces, key(x, y, z)) != 0u32 {
+                    low = Spot { x: min(low.x, x), y: min(low.y, y), z: min(low.z, z) }
+                    high = Spot { x: max(high.x, x), y: max(high.y, y), z: max(high.z, z) }
+                }
+            }
+        }
+    }
+    Region { low, high }
+}
+
+/// Copy a box. Crates and stations are copied empty. The air around the pieces
+/// stays behind, so that a copy stands on the ground it is set down on. False
+/// when the box is empty or holds too much.
+pub fn copy(g: Game, box: Region, mut c: Clip) -> bool {
+    let held = tally(g, box)
+    if held == 0 || held > LARGEST {
+        return false
+    }
+    let r = filled(g, box)
+    c.count = 0usize
+    c.size = extent(r)
+    for y in 0..c.size.y {
+        for z in 0..c.size.z {
+            for x in 0..c.size.x {
+                let look = at(g.pieces, key(r.low.x + x, r.low.y + y, r.low.z + z))
+                if look != 0u32 {
+                    c.places[c.count] = x.to_u32() | y.to_u32() << 6u32 | z.to_u32() << 12u32
+                    c.looks[c.count] = look
+                    c.count += 1usize
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Turn the copy by a quarter, clockwise from above.
+pub fn rotate(mut c: Clip) {
+    for i in 0usize..c.count {
+        let p = place_of(c.places[i])
+        let q = Spot { x: c.size.z - 1 - p.z, y: p.y, z: p.x }
+        c.places[i] = q.x.to_u32() | q.y.to_u32() << 6u32 | q.z.to_u32() << 12u32
+        c.looks[i] = spun(c.looks[i], 1)
+    }
+    c.size = Spot { x: c.size.z, y: c.size.y, z: c.size.x }
+}
+
+/// Turn the copy into its mirror image across X.
+pub fn reflect(mut c: Clip) {
+    for i in 0usize..c.count {
+        let p = place_of(c.places[i])
+        c.places[i] = (c.size.x - 1 - p.x).to_u32() | c.places[i] & ~63u32
+        c.looks[i] = mirrored(c.looks[i], true)
+    }
+}
+
+pub fn place_of(n: u32) -> Spot {
+    Spot {
+        x: (n & 63u32).to_i32(),
+        y: (n >> 6u32 & 63u32).to_i32(),
+        z: (n >> 12u32 & 63u32).to_i32(),
+    }
+}
+
+// ---- Tests ----
+const BARE: [Tree; 1] = [Tree { x: 0.0, z: 0.0, height: 9.0, cut: true }]
+
+// Survey a work, do it in several turns, and see that it kept its word.
+fn finish(mut g: Game, h: [f32], trees: [Tree], mut j: Job, c: Clip) -> Work {
+    let mut plan = empty()
+    begin_survey(mut j, trees, mut plan)
+    while !survey(g, h, trees, mut j, c, mut plan, 7) {
+    }
+    let told = j.done
+    let kind = j.kind
+    begin_work(mut g, mut j)
+    while j.kind != 0 {
+        advance(mut g, h, trees, mut j, c, 700)
+    }
+    assert j.done.spared == told.spared && j.done.missed == told.missed
+    if kind != WIPE {
+        // What was drawn is what stands there now.
+        for i in 0usize..plan.count {
+            assert at(g.pieces, plan.cells[i]) == plan.looks[i]
+        }
+    }
+    j.done
+}
+
+fn treat(mut g: Game, h: [f32], trees: [Tree], r: Region, kind: i32, look: u32, detail: i32) -> Work {
+    let mut j = unemployed()
+    j.kind = kind
+    j.look = look
+    j.order = Order {
+        from: r.low,
+        to: r.high,
+        form: if kind == FILL {
+            detail
+        } else {
+            SOLID
+        },
+    }
+    if kind != FILL {
+        j.kin = detail
+    }
+    finish(mut g, h, trees, mut j, blank())
+}
+
+fn fill(mut g: Game, h: [f32], trees: [Tree], r: Region, look: u32, form: i32) -> Work {
+    treat(mut g, h, trees, r, FILL, look, form)
+}
+
+fn wipe(mut g: Game, h: [f32], r: Region) -> Work {
+    treat(mut g, h, BARE, r, WIPE, 0u32, 0)
+}
+
+fn paste(mut g: Game, h: [f32], c: Clip, to: Spot) -> Work {
+    let mut j = unemployed()
+    j.kind = PASTE
+    j.to = to
+    finish(mut g, h, BARE, mut j, c)
+}
+
+// How many cells a form takes of a box.
+fn size(r: Region, form: i32) -> i32 {
+    let o = Order { from: r.low, to: r.high, form }
+    let mut n = 0
+    for i in 0..length(o) {
+        if stop(o, i) != NOWHERE {
+            n += 1
+        }
+    }
+    n
+}
+
+fn studio() -> Game {
+    let mut g = fresh()
+    g.creative = true
+    g.eye = vec3(0.5, 40.0, 30.5)
+    g
+}
+
+fn same(g: Game, looks: [u32], r: Region) -> bool {
+    let mut i = 0usize
+    for x in r.low.x..r.high.x + 1 {
+        for y in r.low.y..r.high.y + 1 {
+            for z in r.low.z..r.high.z + 1 {
+                if at(g.pieces, key(x, y, z)) != looks[i] {
+                    return false
+                }
+                i += 1usize
+            }
+        }
+    }
+    true
+}
+
+fn note(g: Game, mut looks: [u32], r: Region) {
+    let mut i = 0usize
+    for x in r.low.x..r.high.x + 1 {
+        for y in r.low.y..r.high.y + 1 {
+            for z in r.low.z..r.high.z + 1 {
+                looks[i] = at(g.pieces, key(x, y, z))
+                i += 1usize
+            }
+        }
+    }
+}
+
+// A corner of a house: walls, a stair, an open door, a lit lamp and a chest.
+fn house(mut g: Game, h: [f32]) -> Region {
+    let r = region(Spot { x: 6, y: 5, z: -3 }, Spot { x: 0, y: 2, z: 3 })
+    fill(mut g, h, BARE, r, compose(4, 0, 0, 0), WALLS);
+    begin(mut g.journal)
+    swap(mut g, h, key(3, 2, 3), 0u32);
+    swap(mut g, h, key(3, 3, 3), 0u32);
+    place(mut g, key(3, 2, 3), compose(PLANK_DOOR, 1, 0, 0) | OPEN);
+    place(mut g, key(2, 2, 0), compose(shaped(3, STAIR), 5, 0, 0));
+    place(mut g, key(4, 3, -2), compose(LANTERN, 2 | 1 << 3, 0, 0) | LIT);
+    place(mut g, key(1, 2, 1), compose(CHEST, 3, 0, 0));
+    r
+}
+
+test "a stroke is taken back and brought again, piece for piece" {
+    let mut g = studio()
+    let h = [1.0; 148225]
+    let mut bare = [0u32; 256]
+    let mut built = [0u32; 256]
+    let mut now = [0u32; 256]
+    let r = house(mut g, h)
+    let count = g.pieces.count
+    note(g, mut built, r)
+    assert g.lamps.count == 1usize && g.vaults.count == 1usize
+    assert undo(mut g, h) == 7 && g.notice == 3509
+    assert g.lamps.count == 0usize && g.vaults.count == 0usize
+    note(g, mut now, r)
+    assert undo(mut g, h) == 96 && g.pieces.count == 0usize && same(g, bare, r)
+    assert undo(mut g, h) == 0 && g.notice == 3511
+    assert redo(mut g, h) == 96 && same(g, now, r)
+    assert redo(mut g, h) == 7 && same(g, built, r) && g.pieces.count == count
+    assert g.lamps.count == 1usize && g.vaults.count == 1usize
+    assert redo(mut g, h) == 0 && g.notice == 3515
+    // A door that swung since still goes, and a new stroke ends the way forward.
+    undo(mut g, h);
+    begin(mut g.journal)
+    place(mut g, key(20, 2, 20), compose(4, 0, 0, 0));
+    assert redo(mut g, h) == 0
+}
+
+test "more strokes than are kept still take back the latest ones" {
+    let mut g = studio()
+    let h = [1.0; 148225]
+    for n in 0..300 {
+        begin(mut g.journal)
+        place(mut g, key(n % 60, 3 + n / 60, 0), compose(4, 0, 0, 0));
+    }
+    let mut back = 0
+    while undo(mut g, h) == 1 {
+        back += 1
+    }
+    assert back >= 100 && back <= 128 && g.pieces.count == 300usize - back.to_usize()
+    // One stroke larger than half of everything kept.
+    let r = region(Spot { x: 0, y: 20, z: 0 }, Spot { x: 24, y: 44, z: 24 })
+    for n in 0..5 {
+        assert fill(mut g, h, BARE, r, compose(4 + n % 2, 0, 0, 0), SOLID).count == 15625
+    }
+    let kept = undo(mut g, h)
+    assert kept == 15625 && item(at(g.pieces, key(3, 25, 3))) == 5
+}
+
+test "survival takes back what is near and pays for bringing it again" {
+    let mut g = studio()
+    let h = [1.0; 148225]
+    g.creative = false
+    g.eye = vec3(0.5, 3.0, 2.5)
+    g.stock[4] = 3
+    for n in 0..3 {
+        begin(mut g.journal)
+        place(mut g, key(n, 2, -1), compose(4, 0, 0, 0));
+        pay(mut g, 0u32, compose(4, 0, 0, 0))
+    }
+    assert g.stock[4] == 0 && undo(mut g, h) == 1 && g.stock[4] == 1
+    assert redo(mut g, h) == 1 && g.stock[4] == 0 && undo(mut g, h) == 1
+    g.stock[4] = 0
+    assert redo(mut g, h) == 0 && g.notice == 3514
+    g.stock[4] = 1
+    g.eye.z = 40.0
+    assert redo(mut g, h) == 0 && g.notice == 3513 && undo(mut g, h) == 0
+}
+
+test "the pack pays for a whole stroke or for none of it" {
+    let mut g = studio()
+    let h = [1.0; 148225]
+    g.creative = false
+    g.eye = vec3(0.5, 3.0, 2.5)
+    let red = compose(shaped(18, BLOCK), 0, 0, 5)
+    g.stock[3] = 2
+    g.stock[4] = 2
+    begin(mut g.journal)
+    for n in 0..4 {
+        place(mut g, key(n, 2, -1), compose(3 + n % 2, 0, 0, 0));
+        pay(mut g, 0u32, compose(3 + n % 2, 0, 0, 0))
+    }
+    assert undo(mut g, h) == 4 && g.stock[3] == 2 && g.stock[4] == 2
+    g.stock[4] = 1
+    assert redo(mut g, h) == 0 && g.notice == 3514 && g.stock[3] == 2 && g.stock[4] == 1
+    // Colour goes and comes with its piece.
+    begin(mut g.journal)
+    g.stock[slot(shaped(18, BLOCK))] = 1
+    g.stock[165] = 1
+    place(mut g, key(0, 2, -1), red);
+    pay(mut g, 0u32, red)
+    assert g.stock[165] == 0 && undo(mut g, h) == 1 && g.stock[165] == 1
+    g.stock[165] = 0
+    assert redo(mut g, h) == 0 && g.notice == 3514 && g.stock[165] == 0
+    g.stock[165] = 1
+    g.eye = vec3(0.5, 2.0 + EYE, -0.5)
+    assert redo(mut g, h) == 0 && g.notice == 3502 && g.pieces.count == 0usize
+}
+
+test "boxes fill, change their stuff and empty, and spare what holds goods" {
+    let mut g = studio()
+    let h = [1.0; 148225]
+    let r = region(Spot { x: 0, y: 2, z: 0 }, Spot { x: 4, y: 5, z: 6 })
+    assert size(r, SOLID) == 140 && size(r, SHELL) == 140 - 30 && size(r, WALLS) == 140 - 60 && size(r, OUTLINE) == 8 + 4 * (3 + 2 + 5)
+    let stair = compose(shaped(3, STAIR), 2, 0, 0)
+    assert fill(mut g, h, BARE, r, stair, SHELL).count == 110 && tally(g, r) == 110
+    // Set over it, a crate with goods is spared and the rest is replaced.
+    place(mut g, key(2, 3, 3), compose(CRATE, 0, 0, 0));
+    g.vaults.rows[0].slots[0] = packed(4, 9)
+    let over = fill(mut g, h, BARE, r, compose(4, 0, 0, 0), SOLID)
+    assert over.count == 139 && over.spared == 1 && item(at(g.pieces, key(2, 3, 3))) == CRATE
+    undo(mut g, h);
+    assert tally(g, r) == 111
+    let restyle = treat(mut g, h, BARE, r, RESTYLE, compose(shaped(16, BLOCK), 0, 0, 9), 3)
+    assert restyle.count == 110 && turn(at(g.pieces, key(0, 2, 0))) == 2 && item(at(g.pieces, key(0, 2, 0))) == shaped(16, STAIR)
+    assert treat(mut g, h, BARE, r, RESTYLE, compose(PLANK_DOOR, 0, 0, 0), shaped(16, STAIR)).count == 0
+    let gone = wipe(mut g, h, r)
+    assert gone.count == 110 && gone.spared == 1 && g.pieces.count == 1usize
+    // Nothing is set into the player or a tree.
+    g.eye = vec3(2.5, 2.0 + EYE, 5.5)
+    let woods = [Tree { x: 1.0, z: 2.5, height: 3.4, cut: false }, Tree {
+        x: 3.5,
+        z: 2.5,
+        height: 9.0,
+        cut: true,
+    }]
+    let last = fill(mut g, h, woods, r, compose(4, 0, 0, 0), SOLID)
+    assert last.count == 140 - 1 - 2 - 6 && last.spared == 1 && last.missed == 2 + 6
+}
+
+test "a copy turns and mirrors with every stair, door and lamp in it" {
+    let mut g = studio()
+    let h = [1.0; 148225]
+    let mut c = blank()
+    let mut kept = [0u32; 256]
+    let mut now = [0u32; 256]
+    let r = house(mut g, h)
+    note(g, mut kept, r)
+    assert copy(g, r, mut c) && c.count == g.pieces.count && c.size.x == 7
+    rotate(mut c)
+    let east = Spot { x: 40, y: 2, z: 0 }
+    assert paste(mut g, h, c, east).count == g.pieces.count.to_i32() / 2 - 1
+    // The door on the south side now stands on the west side, whole and open.
+    let low = at(g.pieces, key(40, 2, 3))
+    let high = at(g.pieces, key(40, 3, 3))
+    assert item(low) == PLANK_DOOR && item(high) == PLANK_DOOR && far(high) && !far(low) && quarter(low) == 2 && low & OPEN != 0u32
+    // A lamp keeps to its wall and its light, a stair stays upside down.
+    let stair = at(g.pieces, key(43, 2, 2))
+    assert shape_of(item(stair)) == STAIR && turn(stair) == 6
+    for n in 0..3 {
+        rotate(mut c)
+    }
+    reflect(mut c)
+    reflect(mut c)
+    wipe(mut g, h, r);
+    paste(mut g, h, c, r.low);
+    note(g, mut now, r)
+    assert same(g, kept, r)
+    assert g.lamps.count == 2usize && g.vaults.count == 2usize
+}
+
+test "the jetty copied elsewhere is logs and boards, and undo puts the old one back" {
+    let mut g = studio()
+    let h = [1.0; 148225]
+    let mut c = blank()
+    let post = key(-8, 0, -8)
+    let deck = key(-7, 0, -8)
+    assert place(mut g, post, compose(PIER_POST, 0, 0, 0)) && place(mut g, deck, compose(PIER_DECK, 0, 0, 0))
+    assert copy(g, region(Spot { x: -12, y: -3, z: -12 }, Spot { x: 0, y: 9, z: 0 }), mut c) && c.count == 2usize
+    assert c.size.x == 2 && c.size.y == 1 && c.size.z == 1
+    paste(mut g, h, c, Spot { x: 20, y: 3, z: 0 });
+    assert item(at(g.pieces, key(20, 3, 0))) == 2 && item(at(g.pieces, key(21, 3, 0))) == 3
+    begin(mut g.journal)
+    assert strip(mut g, h, deck) != 0u32 && at(g.pieces, deck) == 0u32
+    undo(mut g, h);
+    assert item(at(g.pieces, deck)) == PIER_DECK && item(at(g.pieces, post)) == PIER_POST
+}
+
+test "round forms are round, closed and the same from every side" {
+    for n in 3..18 {
+        let r = region(Spot { x: 0, y: 2, z: 0 }, Spot { x: n - 1, y: n + 1, z: n - 1 })
+        let area = size(region(r.low, Spot { x: n - 1, y: 2, z: n - 1 }), DISC)
+        assert abs(area.to_f32() / (n * n).to_f32() - 0.785) < 0.22
+        assert size(r, DISC) == area * n && size(r, TOWER) < size(r, DISC) && size(r, BALL) > size(r, TOWER) / 3
+        for form in DISC..LINE {
+            for i in 0..n * n * n {
+                let x = i % n
+                let y = i / n / n + 2
+                let z = i / n % n
+                let own = in_form(r, x, y, z, form)
+                assert own == in_form(r, n - 1 - x, y, z, form) && own == in_form(r, z, y, x, form)
+                // No course of a hollow form lets a step pass from the middle.
+                if form != DISC && own && x < n / 2 && z == n / 2 {
+                    let mut walls = 0
+                    for k in 0..n / 2 + 1 {
+                        if in_form(r, k, y, z, form) {
+                            walls += 1
+                        }
+                    }
+                    assert walls > 0
+                }
+            }
+        }
+    }
+}
+
+test "a line joins its corners in any direction" {
+    let a = Spot { x: -3, y: 4, z: 9 }
+    for x in -9..10 {
+        for y in -5..6 {
+            let b = Spot { x: a.x + x, y: a.y + y, z: a.z + 7 }
+            let o = Order { from: a, to: b, form: LINE }
+            let last = length(o) - 1
+            assert stop(o, 0) == key(a.x, a.y, a.z) && stop(o, last) == key(b.x, b.y, b.z)
+            for i in 0..last {
+                let p = spot(stop(o, i))
+                let q = spot(stop(o, i + 1))
+                assert max(abs(p.x - q.x), max(abs(p.y - q.y), abs(p.z - q.z))) == 1
+            }
+        }
+    }
+    let alone = Order { from: a, to: a, form: LINE }
+    assert length(alone) == 1 && stop(alone, 0) == key(a.x, a.y, a.z)
+}
+
+test "a moved house leaves nothing behind and comes back in one step" {
+    let mut g = studio()
+    let h = [1.0; 148225]
+    let mut c = blank()
+    let mut kept = [0u32; 256]
+    let mut now = [0u32; 256]
+    let r = house(mut g, h)
+    let count = g.pieces.count
+    note(g, mut kept, r)
+    assert copy(g, r, mut c)
+    let mut j = unemployed()
+    j.kind = MOVE
+    j.order = Order { from: r.low, to: r.high, form: SOLID }
+    // Two metres on, so the old place and the new one overlap.
+    j.to = Spot { x: r.low.x + 2, y: r.low.y, z: r.low.z }
+    finish(mut g, h, BARE, mut j, c);
+    let next = region(j.to, Spot { x: r.high.x + 2, y: r.high.y, z: r.high.z })
+    note(g, mut now, next)
+    assert g.pieces.count == count && same(g, kept, next) && at(g.pieces, key(0, 2, 0)) == 0u32
+    undo(mut g, h);
+    assert g.pieces.count == count && same(g, kept, r)
+}
+
+test "a door changes whole, even when the box holds half of it" {
+    let mut g = studio()
+    let h = [1.0; 148225]
+    begin(mut g.journal)
+    place(mut g, key(0, 2, 0), compose(PLANK_DOOR, 1, 0, 0) | OPEN);
+    let foot = region(Spot { x: 0, y: 2, z: 0 }, Spot { x: 0, y: 2, z: 0 })
+    treat(mut g, h, BARE, foot, RESTYLE, compose(GLAZED_DOOR, 0, 0, 0), 0);
+    let low = at(g.pieces, key(0, 2, 0))
+    let high = at(g.pieces, key(0, 3, 0))
+    assert item(low) == GLAZED_DOOR && item(high) == GLAZED_DOOR && far(high) && !far(low) && low & high & OPEN != 0u32
+    assert undo(mut g, h) == 2 && item(at(g.pieces, key(0, 3, 0))) == PLANK_DOOR
+}
+
+test "a mirror repeats each piece, turned as a mirror would show it" {
+    let mut g = studio()
+    let h = [1.0; 148225]
+    let stair = compose(shaped(3, STAIR), 1, 0, 0)
+    let forms = [Mirror { form: ONE_LINE, across_x: true, x: 1, z: 0 }, Mirror {
+        form: CROSS,
+        across_x: true,
+        x: 0,
+        z: 0,
+    }, Mirror { form: FOUR_TURNS, across_x: true, x: 0, z: 0 }]
+    for k in 0usize..3usize {
+        begin(mut g.journal)
+        let from = g.journal.marks[g.journal.done]
+        place(mut g, key(5, 2, 3), stair);
+        place(mut g, key(7, 2, 3), compose(PLANK_DOOR, 0, 0, 0));
+        assert echo(mut g, h, BARE, forms[k], from) == g.journal.marks[g.journal.done]
+        let copies = images(forms[k]) + 1
+        assert g.pieces.count == (copies * 3).to_usize()
+        if k == 0usize {
+            assert at(g.pieces, key(-4, 2, 3)) == turned(stair, 3)
+            assert turn(at(g.pieces, key(-6, 2, 3))) == 4
+        } else if k == 2usize {
+            assert at(g.pieces, key(-3, 2, 5)) == turned(stair, 2) && at(g.pieces, key(-5, 2, -3)) == turned(stair, 3)
+        }
+        // Taking one away takes its images too, and one step brings all back.
+        begin(mut g.journal)
+        let mark = g.journal.marks[g.journal.done]
+        strip(mut g, h, key(7, 2, 3));
+        echo(mut g, h, BARE, forms[k], mark);
+        assert g.pieces.count == copies.to_usize()
+        assert undo(mut g, h) == copies * 2 && undo(mut g, h) == copies * 3 && g.pieces.count == 0usize
+    }
+}

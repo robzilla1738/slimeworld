@@ -7,5 +7,12 @@ targets = ["native", "web"]
 name = "alpine"
 version = "1.0.0"
 source = "path:alpine"
-sha256 = "bbf553150e247ae5499d2a2f44a653ef3e6d7cee965b15a5cd657ebd511ed45c"
+sha256 = "4096d342eded1d3212e625ffbde34fad38d7105721e710129ee2e174355be02c"
+dependencies = ["light"]
+
+[[package]]
+name = "light"
+version = "1.0.0"
+source = "path:light"
+sha256 = "570ac2078e3dee8190e38fcad57e63f0deafa95230b3776a0bde3c5d43258f99"
 dependencies = []

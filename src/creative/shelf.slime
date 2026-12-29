@@ -1,0 +1,184 @@
+//! What the palette remembers between two looks at it, and what it wants
+//! done with the hotbar.
+
+use cues.{SELECT}
+
+use sandbox.{Game}
+
+use sandbox.game.{grasp, take_up}
+
+use sandbox.belt.{held_choice, held_item, held_tone, held, valid_slot}
+
+use crate.sound.{Sound, play}
+
+/// Pages of the palette: all, twelve groups of the catalogue, and what was
+/// used last.
+pub const ALL: i32 = 1
+
+pub const RECENT: i32 = 14
+
+/// What the arrow keys move in.
+pub const THINGS: i32 = 0
+
+pub const PAGES: i32 = 1
+
+pub const COLOURS: i32 = 2
+
+pub const SHAPES: i32 = 3
+
+pub struct Shelf {
+    pub page: i32,
+    pub scroll: i32,
+    pub query: [u32; 24],
+    pub letters: usize,
+    /// Letters go to the search field.
+    pub writing: bool,
+    /// Slots without their turn, the latest first. Zero is empty.
+    pub recent: [u32; 18],
+    /// The list has been open since the last frame.
+    pub open: bool,
+    /// The thing that the arrow keys have reached, or -1.
+    pub focus: i32,
+    pub area: i32,
+    /// The slot described at the side.
+    pub shown: u32,
+    /// The hotbar as it shall be.
+    pub belt: [u32; 18],
+    pub slot: i32,
+    pub changed: bool,
+    /// Something pressed that may become a drag: what, from where, and the
+    /// slot it came from or -1.
+    pub grip: u32,
+    pub from: vec2,
+    pub source: i32,
+    pub lifted: bool,
+    /// The first row when a finger came down, and how long it has rested.
+    pub start: i32,
+    pub rest: f32,
+    /// Seconds since the last choice, to know a double click.
+    pub since: f32,
+    revision: i32,
+}
+
+/// The slot that keys and clicks fill.
+pub fn target(g: Game) -> i32 {
+    if g.slot < 0 {
+        -1 - g.slot
+    } else {
+        g.slot
+    }
+}
+
+fn plain(slot: u32) -> u32 {
+    held(held_item(slot), held_tone(slot), held_choice(slot), 0)
+}
+
+/// Move something to the front of what was used last.
+pub fn remember(mut s: Shelf, slot: u32) {
+    let own = plain(slot)
+    if held_item(own) == 0 || s.recent[0] == own {
+        return
+    }
+    let mut last = s.recent.len() - 1usize
+    for i in 0usize..s.recent.len() {
+        if s.recent[i] == own {
+            last = i
+            break
+        }
+    }
+    while last > 0usize {
+        s.recent[last] = s.recent[last - 1usize]
+        last -= 1usize
+    }
+    s.recent[0] = own
+}
+
+/// What is built with counts as used.
+pub fn watch(mut s: Shelf, g: Game, slot: u32) {
+    s.open = false
+    if g.revision != s.revision && held_item(slot) > 1 {
+        remember(mut s, slot)
+    }
+    s.revision = g.revision
+}
+
+/// Give the player the hotbar that was put together in the palette.
+pub fn settle(mut s: Shelf, mut g: Game, mut sound: Sound) {
+    if !s.changed {
+        return
+    }
+    s.changed = false
+    for i in 0..18 {
+        grasp(mut g, i)
+        take_up(mut g, s.belt[i.to_usize()])
+    }
+    grasp(mut g, s.slot)
+    play(mut sound, SELECT)
+}
+
+pub fn keep(s: Shelf, mut words: [u32]) {
+    words[0] = s.page.to_u32()
+    for i in 0usize..18usize {
+        words[i + 1usize] = s.recent[i]
+    }
+}
+
+pub fn restore(mut s: Shelf, words: [u32]) {
+    s.page = clamp(words[0], ALL.to_u32(), RECENT.to_u32()).to_i32()
+    for i in 0usize..18usize {
+        s.recent[i] = if valid_slot(words[i + 1usize]) {
+            words[i + 1usize]
+        } else {
+            0u32
+        }
+    }
+}
+
+fn bare() -> Shelf {
+    Shelf {
+        page: ALL,
+        scroll: 0,
+        query: [0u32; 24],
+        letters: 0usize,
+        writing: false,
+        recent: [0u32; 18],
+        open: false,
+        focus: -1,
+        area: THINGS,
+        shown: 0u32,
+        belt: [0u32; 18],
+        slot: 0,
+        changed: false,
+        grip: 0u32,
+        from: vec2(0.0),
+        source: -1,
+        lifted: false,
+        start: 0,
+        rest: 0.0,
+        since: 0.0,
+        revision: 0,
+    }
+}
+
+test "the last things come first, each once, and survive a save" {
+    let mut s = bare()
+    for i in 2..13 {
+        remember(mut s, held(i, 0, 0, 3))
+    }
+    remember(mut s, held(5, 0, 0, 1))
+    assert s.recent[0] == held(5, 0, 0, 0) && s.recent[1] == held(12, 0, 0, 0)
+    for i in 1usize..18usize {
+        assert s.recent[i] != s.recent[0]
+    }
+    let mut words = [0u32; 19]
+    keep(s, mut words)
+    let mut t = bare()
+    restore(mut t, words)
+    assert t.recent[0] == s.recent[0]
+    // A spoilt save is no trouble.
+    for i in 0usize..19usize {
+        words[i] = 0xffffffffu32
+    }
+    restore(mut t, words)
+    assert t.page == RECENT && t.recent[5] == 0u32
+}

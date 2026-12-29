@@ -1,0 +1,171 @@
+//! Tab shows every shape of the material in the hand in a strip above the
+//! hotbar, in both worlds.
+
+use cues.{SELECT}
+
+use sandbox.{in_hand, Game, Input}
+
+use sandbox.belt.{held, held_item, held_tone}
+
+use sandbox.game.{take_up}
+
+use sandbox.catalogue.{
+    material_of,
+    shape_name,
+    shape_of,
+    shaped,
+    takes,
+    tool_for,
+    CHISEL,
+    SAW,
+    SPADE,
+}
+
+use crate.moment.{Moment}
+
+use crate.paint.{picture, rect, text, GOLD, INK, WHITE}
+
+use crate.panels.{hit, rack, Hud, MUTED}
+
+use crate.sound.{play, Sound}
+
+/// The first of the commands that choose a shape.
+pub const CHOOSE: i32 = 4035
+
+/// The strip leaves after this many seconds without a choice.
+const STAY: f32 = 4.0
+
+pub struct Strip {
+    /// Seconds it will still be shown.
+    left: f32,
+}
+
+pub fn shown(s: Strip, g: Game) -> bool {
+    s.left > 0.0 && material_of(held_item(in_hand(g))) >= 0
+}
+
+pub fn close(mut s: Strip) {
+    s.left = 0.0
+}
+
+// The shape at a place in the strip, or -1.
+fn shape_at(m: i32, place: i32) -> i32 {
+    let mut left = place
+    for i in 0..15 {
+        if takes(m, i) {
+            if left == 0 {
+                return i
+            }
+            left -= 1
+        }
+    }
+    -1
+}
+
+fn tool_word(id: i32) -> str {
+    match id {
+        SAW => "Needs a saw",
+        CHISEL => "Needs a chisel",
+        SPADE => "Needs a spade",
+        _ => "",
+    }
+}
+
+pub fn step(mut s: Strip, mut g: Game, mut input: Input, keys: [f32], now: Moment, mut sound: Sound) {
+    let slot = in_hand(g)
+    let m = material_of(held_item(slot))
+    if keys[137] != 0.0 || now.cmd == CHOOSE - 1 {
+        s.left = if s.left > 0.0 || m < 0 {
+            0.0
+        } else {
+            STAY
+        }
+        play(mut sound, SELECT)
+        return
+    }
+    if s.left <= 0.0 {
+        return
+    }
+    s.left -= now.dt
+    if m < 0 || keys[141] != 0.0 || input.place {
+        s.left = 0.0
+        return
+    }
+    if keys[11] != 0.0 {
+        input.shape = sign(keys[11]).trunc_i32()
+    }
+    let mut wanted = -1
+    for i in 0..15 {
+        if i < 9 && keys[(177 + i).to_usize()] != 0.0 || now.cmd == CHOOSE + i {
+            wanted = shape_at(m, i)
+        }
+    }
+    if wanted >= 0 {
+        take_up(mut g, held(shaped(m, wanted), held_tone(slot), 0, 0))
+        play(mut sound, SELECT)
+    }
+    if wanted >= 0 || input.shape != 0 {
+        s.left = STAY
+    }
+}
+
+pub fn draw(mut p: Hud, mut q: [f32], g: Game) {
+    let slot = in_hand(g)
+    let own = shape_of(held_item(slot))
+    let m = material_of(held_item(slot))
+    let mut n = 0
+    while shape_at(m, n) >= 0 {
+        n += 1
+    }
+    // One row, or two on a phone.
+    let across = min(n, max(6, ((p.w - 20.0) / 52.0).trunc_i32()))
+    let rows = (n + across - 1) / across
+    let bar = rack(p)
+    let left = (p.w - across.to_f32() * 52.0 + 6.0) * 0.5
+    // On a phone held upright the buttons are in the way below.
+    let top = if p.touch && p.w < 480.0 {
+        98.0
+    } else {
+        bar.y - 19.0 - rows.to_f32() * 52.0 + 6.0
+    }
+    rect(mut q, left - 8.0, top - 31.0, across.to_f32() * 52.0 + 10.0, rows.to_f32() * 52.0 + 33.0, 13.0, INK, 0.82, 0.0)
+    rect(mut q, left - 8.0, top - 31.0, across.to_f32() * 52.0 + 10.0, rows.to_f32() * 52.0 + 33.0, 13.0, WHITE, 0.24, 1.0)
+    let mut named = own
+    for i in 0..n {
+        let shape = shape_at(m, i)
+        let x = left + (i % across).to_f32() * 52.0
+        let y = top + (i / across).to_f32() * 52.0
+        let hot = hit(mut p, CHOOSE + i, x, y, 46.0, 46.0)
+        if hot {
+            named = shape
+        }
+        rect(mut q, x, y, 46.0, 46.0, 9.0, if shape == own {
+            GOLD
+        } else {
+            WHITE
+        }, if shape == own {
+            0.18
+        } else if hot {
+            0.14
+        } else {
+            0.06
+        }, 0.0)
+        if shape == own {
+            rect(mut q, x, y, 46.0, 46.0, 9.0, GOLD, 0.95, 1.5)
+        }
+        picture(mut q, held(shaped(m, shape), held_tone(slot), 0, 0), x + 23.0, y + 23.0, 42.0)
+        let tool = tool_for(shaped(m, shape))
+        if !g.creative && tool > 0 && g.stock[tool.to_usize()] == 0 {
+            // Out of reach until the tool is made.
+            rect(mut q, x, y, 46.0, 46.0, 9.0, INK, 0.62, 0.0)
+        }
+    }
+    let tool = tool_for(shaped(m, named))
+    let locked = !g.creative && tool > 0 && g.stock[tool.to_usize()] == 0
+    text(mut q, left, top - 15.0, 13.0, 620, -1, WHITE, shape_name(named))
+    if locked {
+        text(mut q, left + across.to_f32() * 52.0 - 6.0, top - 15.0, 12.0, 560, 1, 0xffaa84, tool_word(tool))
+    } else if !p.touch {
+        text(mut q, left + across.to_f32() * 52.0 - 6.0, top - 15.0, 12.0, 540, 1, MUTED, "Wheel · 1 to 9")
+    }
+}

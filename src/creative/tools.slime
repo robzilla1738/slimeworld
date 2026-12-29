@@ -1,0 +1,934 @@
+//! The building tools: a box between two corners and what is done in it, a
+//! copy in the hand, and mirrors. Nothing changes before the player says so,
+//! and one step takes back all that a tool did.
+
+use cues.{SELECT, PLACE}
+
+use crate.moment.{Moment}
+
+use crate.sound.{Sound, play}
+
+use sandbox.{equip, fresh, idle, in_hand, Game, Input, Tree}
+
+use sandbox.belt.{held, held_choice, held_item, held_spin, held_tone}
+
+use sandbox.build.{sight}
+
+use sandbox.catalogue.{flags, placeable, LONG, TALL}
+
+use sandbox.edit.{
+    advance,
+    begin_work,
+    blank,
+    copy,
+    echo,
+    echoes,
+    extent,
+    length,
+    place_of,
+    reflect,
+    region,
+    rotate,
+    begin_survey,
+    survey,
+    tally,
+    unemployed,
+    Clip,
+    Job,
+    Mirror,
+    Order,
+    Region,
+    Work,
+    BALL,
+    DISC,
+    DOME,
+    FILL,
+    FOUR_TURNS,
+    LARGEST,
+    LINE,
+    MOVE,
+    NONE,
+    OUTLINE,
+    PASTE,
+    REACH,
+    RESTYLE,
+    SHELL,
+    SOLID,
+    TOWER,
+    WALLS,
+    WIPE,
+}
+
+use sandbox.game.{anchor}
+
+use sandbox.piece.{
+    at,
+    clear,
+    empty,
+    item,
+    key,
+    look as compose,
+    spot,
+    valid,
+    Pieces,
+    Spot,
+    LIMIT,
+    NOWHERE,
+}
+
+use sandbox.place.{facing}
+
+use sandbox.shapes.{pose}
+
+use sandbox.volume.{intersect}
+
+pub const BOX: i32 = 0
+
+pub const WALL: i32 = 1
+
+pub const FLOOR: i32 = 2
+
+pub const BEAM: i32 = 3
+
+pub const REPLACE: i32 = 4
+
+pub const COPY: i32 = 5
+
+pub const MIRROR: i32 = 6
+
+pub const CLEAR: i32 = 7
+
+pub const TOOLS: i32 = 8
+
+/// Commands of the ribbon: eight tools, five ways to use one, and the button.
+pub const PICK: i32 = 4010
+
+pub const WAY: i32 = 4020
+
+// Places that a plan looks at in one frame while it is laid out.
+const STRIDE: i32 = 4096
+
+const AT_ONCE: i32 = 1048576
+
+pub const DO: i32 = 4028
+
+/// Puts the tools away.
+pub const SHUT: i32 = 4029
+
+/// What a tool waits for.
+pub const FIRST: i32 = 0
+
+pub const SECOND: i32 = 1
+
+pub const READY: i32 = 2
+
+pub const CARRIED: i32 = 3
+
+// How far a tool reaches, and how far ahead a corner hangs in clear air.
+const SIGHT: f32 = 160.0
+
+const AIR: f32 = 6.0
+
+/// Why nothing can be done, see `reason`.
+const NO_PIECE: i32 = 1
+
+const WHOLE: i32 = 2
+
+const TOO_MANY: i32 = 3
+
+const FULL: i32 = 4
+
+const NOTHING: i32 = 5
+
+const SAME: i32 = 6
+
+pub struct Tools {
+    pub open: bool,
+    pub tool: i32,
+    /// The way each tool was used last.
+    pub ways: [i32; 8],
+    pub stage: i32,
+    pub order: Order,
+    /// Steps the wheel has raised the second corner or the copy.
+    lift: i32,
+    /// The cell aimed at.
+    pub aim: Spot,
+    /// Where the player looked when the first corner was set. Stairs keep
+    /// that way however one walks around the box.
+    ray: vec3,
+    /// The face of the box aimed at, from 0 to 5, or -1.
+    pub face: i32,
+    pub clip: Clip,
+    pub job: Job,
+    /// What the work would do, and why not.
+    pub told: Work,
+    pub why: i32,
+    pub plan: Pieces,
+    /// Changes with the plan.
+    pub stamp: i32,
+    traits: [i32; 13],
+    /// The plan is not yet complete.
+    counting: bool,
+    /// Where the lowest corner of a carried copy is.
+    place: Spot,
+    /// The kind one tool changes and another takes: the first corner's, or
+    /// that of the piece looked at in the box.
+    kin: i32,
+    /// Turns and mirrorings of the copy.
+    turns: i32,
+    /// Pieces in the box when a copy is to be made of it.
+    pub held: i32,
+    /// The work is under way.
+    pub busy: bool,
+    pub mirror: Mirror,
+    pub mirrored: bool,
+    /// How far the journal was repeated, and whether it was wound since.
+    noted: u32,
+    wound: bool,
+    /// Buttons that were down already, and whether they must first come up.
+    left: bool,
+    right: bool,
+    spent: bool,
+    /// Seconds until the wheel moves the next step.
+    rest: f32,
+    /// What the last work did, and how long it is still told.
+    pub done: Work,
+    pub since: f32,
+}
+
+pub fn title(tool: i32) -> str {
+    match tool {
+        BOX => "Box",
+        WALL => "Walls",
+        FLOOR => "Floor",
+        BEAM => "Line",
+        REPLACE => "Replace",
+        COPY => "Copy",
+        MIRROR => "Mirror",
+        _ => "Clear",
+    }
+}
+
+pub fn ways(tool: i32) -> i32 {
+    match tool {
+        BOX => 5,
+        BEAM => 1,
+        MIRROR => 3,
+        _ => 2,
+    }
+}
+
+pub fn way_title(tool: i32, way: i32) -> str {
+    match tool * 8 + way {
+        0 => "Solid",
+        1 => "Hollow",
+        2 => "Frame",
+        3 => "Dome",
+        4 => "Ball",
+        8 => "Square",
+        9 => "Round",
+        16 => "Square",
+        17 => "Round",
+        32 => "This kind",
+        33 => "All pieces",
+        40 => "Copy",
+        41 => "Move",
+        48 => "One line",
+        49 => "Cross",
+        50 => "Four turns",
+        56 => "All pieces",
+        57 => "This kind",
+        _ => "",
+    }
+}
+
+pub fn reason(why: i32) -> str {
+    match why {
+        NO_PIECE => "Hold a piece to build with",
+        WHOLE => "Doors and beds are set one by one",
+        TOO_MANY => "Too large · 20,000 pieces at once",
+        FULL => "The valley holds no more than 65,536 pieces",
+        NOTHING => "No pieces in here",
+        SAME => "It is like that already",
+        _ => "",
+    }
+}
+
+/// A box is laid out and can still change.
+pub fn boxed(t: Tools) -> bool {
+    t.open && !t.busy && (t.stage == SECOND || t.stage == READY)
+}
+
+/// Whether the wheel moves a corner, a face or a copy.
+pub fn wheeled(t: Tools) -> bool {
+    t.open && t.stage != FIRST
+}
+
+/// Let go of everything that belongs to a place.
+pub fn drop(mut t: Tools) {
+    t.counting = false
+    t.stage = FIRST
+    t.job.kind = 0
+    t.mirrored = false
+    t.busy = false
+    t.lift = 0
+    t.why = 0
+    t.kin = 0
+    t.told = NONE
+    t.traits[0] = -1
+    if t.plan.count > 0usize {
+        clear(mut t.plan)
+        t.stamp += 1
+    }
+}
+
+fn cell_of(p: vec3) -> Spot {
+    Spot { x: p.x.floor().trunc_i32(), y: p.y.floor().trunc_i32(), z: p.z.floor().trunc_i32() }
+}
+
+fn heading_of(g: Game) -> vec3 {
+    let c = g.pitch.cos()
+    vec3(g.yaw.sin() * c, g.pitch.sin(), -g.yaw.cos() * c)
+}
+
+/// What the tool points at.
+@copy
+struct Target {
+    /// Where a piece would stand, and the piece itself if there is one.
+    front: Spot,
+    body: Spot,
+    point: vec3,
+    firm: bool,
+}
+
+fn target(g: Game, h: [f32], ray: vec3) -> Target {
+    // From above, water is as good as ground: one builds where one looks.
+    let water = if g.eye.y > 0.0 && ray.y < 0.0 && g.realm == 0 {
+        -g.eye.y / ray.y
+    } else {
+        SIGHT
+    }
+    let land = min(intersect(g.cuts, h, g.eye, ray, SIGHT), water)
+    let seen = sight(g, h, g.eye, ray, land)
+    if seen.look != 0u32 {
+        let p = g.eye + ray * seen.distance
+        let body = spot(seen.cell)
+        let n = facing(seen.normal)
+        return Target {
+            front: Spot { x: body.x + n.x, y: body.y + n.y, z: body.z + n.z },
+            body,
+            point: p,
+            firm: true,
+        }
+    }
+    if land >= SIGHT {
+        let p = g.eye + ray * AIR
+        return Target { front: cell_of(p), body: cell_of(p), point: p, firm: false }
+    }
+    let p = g.eye + ray * land
+    let mut s = cell_of(p)
+    if land == water {
+        s.y = 0
+        return Target { front: s, body: s, point: p, firm: true }
+    }
+    s.y = anchor(h, clamp(s.x, -192, 191), clamp(s.z, -192, 191)).floor().trunc_i32()
+    // Dug ground lies lower than the surface that once was.
+    if p.y < s.y.to_f32() - 1.0 {
+        s.y = p.y.floor().trunc_i32()
+    }
+    Target { front: s, body: s, point: p, firm: true }
+}
+
+// The nearest corner to `b` that keeps the box within its longest side.
+fn kept(a: Spot, b: Spot) -> Spot {
+    let far = REACH - 1
+    Spot {
+        x: clamp(clamp(b.x, a.x - far, a.x + far), -192, 191),
+        y: clamp(b.y, a.y - far, a.y + far),
+        z: clamp(clamp(b.z, a.z - far, a.z + far), -192, 191),
+    }
+}
+
+// The second corner, by what each tool is for: floors and walls stay level
+// with the first corner, a line in clear air follows the nearest axis.
+fn second(g: Game, t: Tools, seen: Target, ray: vec3) -> Spot {
+    let a = t.order.from
+    let middle = vec3(a.x.to_f32(), a.y.to_f32(), a.z.to_f32()) + vec3(0.5)
+    if t.tool == FLOOR || t.tool == WALL {
+        let drop = middle.y - 0.5 - g.eye.y
+        let far = if drop * ray.y > 0.0 {
+            min(drop / ray.y, SIGHT)
+        } else {
+            SIGHT
+        }
+        let mut b = cell_of(g.eye + ray * far)
+        b.y = a.y + t.lift + if t.tool == WALL {
+            2
+        } else {
+            0
+        }
+        return kept(a, b)
+    }
+    if seen.firm {
+        let mut b = if t.tool >= REPLACE {
+            seen.body
+        } else {
+            seen.front
+        }
+        b.y += t.lift
+        return kept(a, b)
+    }
+    if t.tool == BEAM {
+        let mut best = a
+        let mut least = 1000000.0
+        let way = middle - g.eye
+        for i in 0usize..3usize {
+            let axis = [vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0)][i]
+            // Where the axis through the first corner and the ray come closest.
+            let k = dot(axis, ray)
+            let square = 1.0 - k * k
+            if square < 0.001 {
+                continue
+            }
+            let run = (dot(way, ray) * k - dot(way, axis)) / square
+            let reach = (dot(way, ray) - dot(way, axis) * k) / square
+            let gap = (middle + axis * run - g.eye - ray * reach).len()
+            if reach > 0.0 && gap < least {
+                least = gap
+                best = cell_of(middle + axis * run)
+            }
+        }
+        return kept(a, best)
+    }
+    let mut b = cell_of(g.eye + ray * max(AIR, (middle - g.eye).len()))
+    b.y += t.lift
+    kept(a, b)
+}
+
+/// The box as it stands.
+pub fn bounds(t: Tools) -> Region {
+    if t.stage == CARRIED {
+        let to = t.place
+        let s = t.clip.size
+        return Region {
+            low: to,
+            high: Spot { x: to.x + s.x - 1, y: to.y + s.y - 1, z: to.z + s.z - 1 },
+        }
+    }
+    region(t.order.from, t.order.to)
+}
+
+// The face where the view enters the box, or leaves it from within.
+fn faced(r: Region, eye: vec3, ray: vec3) -> i32 {
+    let lo = [r.low.x, r.low.y, r.low.z]
+    let hi = [r.high.x + 1, r.high.y + 1, r.high.z + 1]
+    let from = [eye.x, eye.y, eye.z]
+    let way = [ray.x, ray.y, ray.z]
+    let mut enter = -1000000.0
+    let mut leave = 1000000.0
+    let mut near = -1
+    let mut far = -1
+    for i in 0usize..3usize {
+        let k = i.to_i32() * 2
+        if abs(way[i]) < 0.00001 {
+            if from[i] < lo[i].to_f32() || from[i] > hi[i].to_f32() {
+                return -1
+            }
+            continue
+        }
+        let a = (lo[i].to_f32() - from[i]) / way[i]
+        let b = (hi[i].to_f32() - from[i]) / way[i]
+        if min(a, b) > enter {
+            enter = min(a, b)
+            near = if a < b {
+                k
+            } else {
+                k + 1
+            }
+        }
+        if max(a, b) < leave {
+            leave = max(a, b)
+            far = if a < b {
+                k + 1
+            } else {
+                k
+            }
+        }
+    }
+    if leave < max(enter, 0.0) {
+        -1
+    } else if enter > 0.0 {
+        near
+    } else {
+        far
+    }
+}
+
+fn along(a: i32, b: i32, t: f32) -> i32 {
+    a + ((b - a).to_f32() * t).round().trunc_i32()
+}
+
+// Push a face of the box out by so many cells, or pull it in.
+fn push(mut t: Tools, by: i32) {
+    if t.tool == BEAM {
+        // A line grows and shrinks at its far end.
+        let a = t.order.from
+        let b = t.order.to
+        let n = length(t.order) - 1
+        let next = clamp(n + by, 0, REACH - 1)
+        let t1 = if n == 0 {
+            0.0
+        } else {
+            next.to_f32() / n.to_f32()
+        }
+        t.order.to = Spot { x: along(a.x, b.x, t1), y: along(a.y, b.y, t1), z: along(a.z, b.z, t1) }
+        return
+    }
+    if t.face < 0 {
+        return
+    }
+    let mut r = region(t.order.from, t.order.to)
+    let out = t.face % 2 == 1
+    let step = if out {
+        by
+    } else {
+        -by
+    }
+    let axis = t.face / 2
+    let mut lo = [r.low.x, r.low.y, r.low.z]
+    let mut hi = [r.high.x, r.high.y, r.high.z]
+    let i = axis.to_usize()
+    if out {
+        hi[i] = clamp(hi[i] + step, lo[i], lo[i] + REACH - 1)
+    } else {
+        lo[i] = clamp(lo[i] + step, hi[i] - REACH + 1, hi[i])
+    }
+    t.order.from = Spot { x: max(lo[0], -192), y: lo[1], z: max(lo[2], -192) }
+    t.order.to = Spot { x: min(hi[0], 191), y: hi[1], z: min(hi[2], 191) }
+}
+
+fn form(t: Tools) -> i32 {
+    let way = t.ways[t.tool.to_usize()]
+    match t.tool {
+        BOX => match way {
+            1 => SHELL,
+            2 => OUTLINE,
+            3 => DOME,
+            4 => BALL,
+            _ => SOLID,
+        },
+        WALL => if way == 1 {
+            TOWER
+        } else {
+            WALLS
+        },
+        FLOOR => if way == 1 {
+            DISC
+        } else {
+            SOLID
+        },
+        BEAM => LINE,
+        _ => SOLID,
+    }
+}
+
+// Everything that a plan depends on.
+fn traits(t: Tools, g: Game) -> [i32; 13] {
+    let a = t.order.from
+    let b = if t.stage == CARRIED {
+        t.place
+    } else {
+        t.order.to
+    }
+    [t.tool, t.ways[t.tool.to_usize()], t.stage, a.x, a.y, a.z, b.x, b.y, b.z, in_hand(g).to_i32(), g.revision, t.turns, t.kin]
+}
+
+// Show nothing, for a reason or because there is nothing to show yet.
+fn show_nothing(mut t: Tools, why: i32) {
+    clear(mut t.plan)
+    t.told = NONE
+    t.why = why
+    t.stamp += 1
+}
+
+// Set down what the work is. False when it needs no counting.
+fn prepare(mut t: Tools, g: Game) -> bool {
+    t.order.form = form(t)
+    if t.stage == FIRST {
+        show_nothing(mut t, 0)
+        return false
+    }
+    if t.tool == COPY && t.stage != CARRIED {
+        // Nothing changes when a copy is made, so there is nothing to show.
+        t.held = tally(g, bounds(t))
+        let why = if t.held == 0 {
+            NOTHING
+        } else if t.held > LARGEST {
+            TOO_MANY
+        } else {
+            0
+        }
+        show_nothing(mut t, why)
+        return false
+    }
+    let builds = t.tool < REPLACE
+    if builds || t.tool == REPLACE {
+        let slot = in_hand(g)
+        let id = held_item(slot)
+        let why = if !placeable(id) {
+            NO_PIECE
+        } else if builds && flags(id) & (TALL | LONG) != 0u32 {
+            WHOLE
+        } else {
+            0
+        }
+        if why != 0 {
+            show_nothing(mut t, why)
+            return false
+        }
+        t.job.look = pose(g.pieces, NOWHERE, id, held_tone(slot), held_choice(slot), vec3(0.0, 1.0, 0.0), 0.0, t.ray, held_spin(slot))
+    }
+    t.job.kind = if t.stage == CARRIED {
+        if t.ways[COPY.to_usize()] == 1 {
+            MOVE
+        } else {
+            PASTE
+        }
+    } else if builds {
+        FILL
+    } else if t.tool == REPLACE {
+        RESTYLE
+    } else {
+        WIPE
+    }
+    if t.stage == CARRIED {
+        t.job.to = t.place
+    } else {
+        t.job.order = t.order
+    }
+    let one = t.tool == REPLACE && t.ways[REPLACE.to_usize()] == 0 || t.tool == CLEAR && t.ways[CLEAR.to_usize()] == 1
+    t.job.kin = if one {
+        t.kin
+    } else {
+        0
+    }
+    true
+}
+
+// Lay the work out again when anything it depends on has changed. A large one
+// is counted over some frames, and what was known before stands until then.
+fn draft(mut t: Tools, g: Game, h: [f32], trees: [Tree], budget: i32) {
+    let now = traits(t, g)
+    if now != t.traits && (!t.counting || budget == AT_ONCE) {
+        t.traits = now
+        t.counting = prepare(mut t, g)
+        if t.counting {
+            begin_survey(mut t.job, trees, mut t.plan)
+        }
+    }
+    if !t.counting || !survey(g, h, trees, mut t.job, t.clip, mut t.plan, budget) {
+        return
+    }
+    t.counting = false
+    t.told = t.job.done
+    t.stamp += 1
+    t.why = if t.told.count > LARGEST {
+        TOO_MANY
+    } else if g.pieces.count.to_i32() + t.told.fresh > LIMIT.to_i32() {
+        FULL
+    } else if t.told.count > 0 {
+        0
+    } else if t.tool >= REPLACE && tally(g, bounds(t)) == 0 {
+        NOTHING
+    } else {
+        SAME
+    }
+    if t.why != 0 {
+        clear(mut t.plan)
+    }
+}
+
+/// The kinds of a tool that work on pieces which stand already.
+fn takes_pieces(tool: i32) -> bool {
+    tool == REPLACE || tool == COPY || tool == CLEAR
+}
+
+fn choose(mut t: Tools, tool: i32, mut sound: Sound) {
+    // The box stays for another tool, so one can be cleared, then filled.
+    if t.tool == MIRROR || tool == MIRROR || t.stage == CARRIED {
+        drop(mut t)
+    }
+    t.tool = tool
+    t.since = 0.0
+    play(mut sound, SELECT)
+}
+
+fn begin_box(mut t: Tools, g: Game, ray: vec3, mut sound: Sound) {
+    t.order = Order { from: t.aim, to: t.aim, form: SOLID }
+    t.ray = ray
+    t.lift = 0
+    t.kin = item(at(g.pieces, key(t.aim.x, t.aim.y, t.aim.z)))
+    t.stage = SECOND
+    t.since = 0.0
+    play(mut sound, SELECT)
+}
+
+fn act(mut t: Tools, mut g: Game, h: [f32], trees: [Tree], mut sound: Sound) {
+    draft(mut t, g, h, trees, AT_ONCE)
+    if t.why != 0 {
+        play(mut sound, SELECT)
+        return
+    }
+    if t.tool == COPY && t.stage == READY {
+        copy(g, bounds(t), mut t.clip);
+        t.job.order = t.order
+        t.stage = CARRIED
+        t.lift = 0
+        t.turns = 0
+        play(mut sound, SELECT)
+        return
+    }
+    begin_work(mut g, mut t.job)
+    t.busy = true
+    play(mut sound, PLACE)
+}
+
+// A work rises from the ground in a wave of less than half a second.
+fn work(mut t: Tools, mut g: Game, h: [f32], trees: [Tree]) {
+    let share = max(200, max(length(t.job.order), t.clip.count.to_i32()) / 20)
+    advance(mut g, h, trees, mut t.job, t.clip, share)
+    if t.job.kind != 0 {
+        return
+    }
+    t.busy = false
+    t.done = t.job.done
+    t.since = 3.0
+    if t.stage != CARRIED || t.ways[COPY.to_usize()] == 1 {
+        drop(mut t)
+    }
+}
+
+// The piece in the hand and its images.
+fn repeat(mut t: Tools, g: Game, h: [f32], trees: [Tree]) {
+    let next = g.ghost
+    let now = [MIRROR, t.mirror.form, next.x, next.y, next.z, g.revision, (next.look >> 16u32).to_i32(), (next.look & 65535u32).to_i32(), 0, 0, 0, 0, 0]
+    if now == t.traits {
+        return
+    }
+    t.traits = now
+    t.stamp += 1
+    t.aim = Spot { x: next.x, y: next.y, z: next.z }
+    echoes(g, h, trees, t.mirror, key(next.x, next.y, next.z), next.look, mut t.plan)
+}
+
+fn reflecting(mut t: Tools, g: Game, seen: Target, ray: vec3) {
+    let x = (seen.point.x * 2.0 - 1.0).round().trunc_i32()
+    let z = (seen.point.z * 2.0 - 1.0).round().trunc_i32()
+    let form = t.ways[MIRROR.to_usize()]
+    t.aim = seen.front
+    t.mirror = Mirror {
+        form,
+        across_x: abs(ray.z) >= abs(ray.x),
+        x,
+        // Quarter turns need a middle that all four share.
+        z: if form == FOUR_TURNS && (x + z) % 2 != 0 {
+            z + 1
+        } else {
+            z
+        },
+    }
+}
+
+/// Runs once a frame before the world moves. While a tool is out the buttons
+/// of the mouse are its own.
+pub fn step(mut t: Tools, mut g: Game, h: [f32], trees: [Tree], mut input: Input, keys: [f32], now: Moment, mut sound: Sound) {
+    t.since = max(0.0, t.since - now.dt)
+    t.rest = max(0.0, t.rest - now.dt)
+    if g.creative && (keys[199] != 0.0 || t.open && now.cmd == SHUT) {
+        t.open = !t.open
+        t.spent = true
+        drop(mut t)
+        play(mut sound, SELECT)
+    }
+    if t.open && !g.creative {
+        t.open = false
+        drop(mut t)
+    }
+    let left = input.mine && !t.left && !t.spent
+    let right = input.place && !t.right && !t.spent
+    t.left = input.mine
+    t.right = input.place
+    t.spent = t.spent && (input.mine || input.place)
+    if t.spent || t.open && !t.mirrored {
+        input.mine = false
+        input.place = false
+    }
+    if !t.open {
+        return
+    }
+    if t.busy {
+        input.undo = false
+        input.redo = false
+        work(mut t, mut g, h, trees)
+        return
+    }
+    let tool = tool_asked(keys, now.cmd)
+    if tool >= 0 {
+        choose(mut t, tool, mut sound)
+    }
+    let own = t.tool.to_usize()
+    let way = if keys[137] != 0.0 {
+        (t.ways[own] + 1) % ways(t.tool)
+    } else if now.cmd >= WAY && now.cmd < WAY + ways(t.tool) {
+        now.cmd - WAY
+    } else {
+        t.ways[own]
+    }
+    if way != t.ways[own] {
+        t.ways[own] = way
+        play(mut sound, SELECT)
+    }
+    let ray = heading_of(g)
+    if t.mirrored {
+        // What was built since the last frame is repeated as part of it.
+        let mark = g.journal.marks[g.journal.done]
+        t.mirror.form = t.ways[own]
+        t.noted = if t.wound || mark < t.noted {
+            mark
+        } else if mark > t.noted {
+            echo(mut g, h, trees, t.mirror, t.noted)
+        } else {
+            mark
+        }
+        t.wound = input.undo || input.redo
+        repeat(mut t, g, h, trees)
+        return
+    }
+    let seen = target(g, h, ray)
+    if t.tool == MIRROR {
+        reflecting(mut t, g, seen, ray)
+        if left || right {
+            t.mirrored = true
+            t.spent = true
+            t.wound = false
+            t.noted = g.journal.marks[g.journal.done]
+            play(mut sound, PLACE)
+        }
+        return
+    }
+    let mut by = 0
+    if t.stage != FIRST {
+        by = input.shape
+        input.shape = 0
+        if keys[11] != 0.0 && t.rest == 0.0 {
+            by -= sign(keys[11]).trunc_i32()
+            t.rest = 0.04
+        }
+    }
+    if keys[136] != 0.0 && t.stage != FIRST {
+        drop(mut t)
+        play(mut sound, SELECT)
+        return
+    }
+    let go = right || keys[141] != 0.0 || now.cmd == DO
+    t.aim = if takes_pieces(t.tool) && t.stage != CARRIED {
+        seen.body
+    } else {
+        seen.front
+    }
+    let looked = at(g.pieces, key(seen.body.x, seen.body.y, seen.body.z))
+    match t.stage {
+        FIRST => {
+            if left || right {
+                begin_box(mut t, g, ray, mut sound)
+            }
+        },
+        SECOND => {
+            t.lift += by
+            t.order.to = second(g, t, seen, ray)
+            if left || go {
+                t.stage = READY
+                play(mut sound, SELECT)
+            }
+        },
+        READY => {
+            let r = bounds(t)
+            t.face = faced(r, g.eye, ray)
+            if by != 0 {
+                push(mut t, by)
+            }
+            if looked != 0u32 && within(r, seen.body) {
+                t.kin = item(looked)
+            }
+            if left {
+                begin_box(mut t, g, ray, mut sound)
+            } else if keys[140] != 0.0 {
+                t.tool = CLEAR
+                t.ways[CLEAR.to_usize()] = 0
+                act(mut t, mut g, h, trees, mut sound)
+            } else if go {
+                act(mut t, mut g, h, trees, mut sound)
+            }
+        },
+        _ => {
+            if input.turn {
+                rotate(mut t.clip)
+                t.turns += 1
+                t.counting = false
+            }
+            if input.flip {
+                reflect(mut t.clip)
+                t.turns += 100
+                t.counting = false
+            }
+            input.turn = false
+            input.flip = false
+            t.lift += by
+            let size = t.clip.size
+            t.place = Spot {
+                x: clamp(t.aim.x - size.x / 2, -192, 192 - size.x),
+                y: t.aim.y + t.lift,
+                z: clamp(t.aim.z - size.z / 2, -192, 192 - size.z),
+            }
+            if left {
+                drop(mut t)
+                play(mut sound, SELECT)
+            } else if go {
+                act(mut t, mut g, h, trees, mut sound)
+            }
+        },
+    }
+    if !t.busy {
+        draft(mut t, g, h, trees, STRIDE)
+    }
+}
+
+fn within(r: Region, s: Spot) -> bool {
+    s.x >= r.low.x && s.x <= r.high.x && s.y >= r.low.y && s.y <= r.high.y && s.z >= r.low.z && s.z <= r.high.z
+}
+
+// The tool whose number was pressed or whose button was touched, or -1.
+fn tool_asked(keys: [f32], cmd: i32) -> i32 {
+    for i in 0..TOOLS {
+        if keys[(177 + i).to_usize()] != 0.0 || cmd == PICK + i {
+            return i
+        }
+    }
+    -1
+}
+
+/// The tool in use and the way of each, three bits for every one.
+pub fn keep(t: Tools) -> u32 {
+    let mut word = t.tool.to_u32()
+    for i in 0usize..8usize {
+        word |= t.ways[i].to_u32() << 3u32 + 3u32 * i.to_u32()
+    }
+    word
+}
+
+pub fn restore(mut t: Tools, word: u32) {
+    t.tool = (word & 7u32).to_i32()
+    for i in 0..TOOLS {
+        t.ways[i.to_usize()] = min((word >> 3u32 + 3u32 * i.to_u32() & 7u32).to_i32(), ways(i) - 1)
+    }
+}

@@ -1,0 +1,295 @@
+//! Finds things by what people call them. Every word that was typed must fit
+//! the name, another name, the shape or the colour of a thing.
+
+use sandbox.belt.{held, held_item}
+
+use sandbox.catalogue.{
+    choices,
+    first_shape,
+    group,
+    material_of,
+    name,
+    placeable,
+    shape_of,
+    shaped,
+    takes,
+    tones,
+    BLOCK,
+    GOODS,
+    MATERIALS,
+    PIER_DECK,
+    PIER_POST,
+    ROOF,
+    ROOFING,
+    SHAPED,
+    SHAPES,
+    PINE_BOARDS,
+    ASPEN_BOARDS,
+    PINE_LOG,
+    FIELDSTONE,
+    RED_BRICK,
+    STONE_BRICK,
+    GLASS,
+    WOOL,
+    EARTH,
+    TORCH,
+    FIELD_GATE,
+    BENCH,
+    FURNACE,
+    CHEST,
+    BED,
+    TRAPDOOR,
+    LADDER,
+    FIRE,
+    LANTERN,
+    PANE,
+    STAIR,
+    SHELF as BOOKS,
+    TOOLS,
+}
+
+use crate.palette.lore.{called, cut, dye}
+
+/// Letters a query may have.
+pub const LETTERS: usize = 24
+
+/// Things a list may show.
+pub const SHELF: usize = 320
+
+fn small(c: u32) -> u32 {
+    if c >= 65u32 && c <= 90u32 {
+        c + 32u32
+    } else {
+        c
+    }
+}
+
+// How well a typed word fits one of several words: 3 the first of them as a
+// whole, 2 another one, 1 the beginning of one, 0 none.
+fn fit(query: [u32], from: usize, to: usize, words: str) -> i32 {
+    let text = words.as_bytes()
+    let mut best = 0
+    let mut start = 0usize
+    while start < text.len() {
+        let mut n = 0usize
+        while from + n < to && start + n < text.len() && small(text[start + n].to_u32()) == query[from + n] {
+            n += 1usize
+        }
+        let whole = start + n == text.len() || text[start + n].to_u32() == 32u32
+        if from + n == to {
+            best = max(best, if !whole {
+                1
+            } else if start == 0usize {
+                3
+            } else {
+                2
+            })
+        }
+        while start < text.len() && text[start].to_u32() != 32u32 {
+            start += 1usize
+        }
+        start += 1usize
+    }
+    best
+}
+
+// The same for the plural of a word, which fits less well.
+fn meets(query: [u32], from: usize, to: usize, words: str) -> i32 {
+    let best = fit(query, from, to, words)
+    if best > 0 || to - from < 4usize || query[to - 1usize] != 115u32 {
+        return best
+    }
+    let less = fit(query, from, to - 1usize, words)
+    min(1, if less > 0 || query[to - 2usize] != 101u32 {
+        less
+    } else {
+        fit(query, from, to - 2usize, words)
+    })
+}
+
+/// The shape a material is shown in when none was asked for.
+pub fn usual(m: i32) -> i32 {
+    if group(shaped(m, BLOCK)) == ROOFING && takes(m, ROOF) {
+        ROOF
+    } else {
+        first_shape(m)
+    }
+}
+
+/// Whether Creative can hold it.
+pub fn holds(id: i32) -> bool {
+    if material_of(id) >= 0 {
+        return placeable(id)
+    }
+    id == 1 || id == 32 || id == 33 || placeable(id) && id != PIER_POST && id != PIER_DECK && group(id) != GOODS
+}
+
+/// All things of a group in the order of the catalogue, or of every group
+/// with zero. Returns how many.
+pub fn list(wanted: i32, mut out: [u32]) -> usize {
+    let mut n = 0usize
+    for g in 1..TOOLS + 1 {
+        if wanted != 0 && g != wanted {
+            continue
+        }
+        for k in 0..MATERIALS + SHAPED {
+            let id = if k < MATERIALS {
+                shaped(k, usual(k))
+            } else {
+                k - MATERIALS
+            }
+            if group(id) == g && holds(id) && (k < MATERIALS || material_of(id) < 0) {
+                out[n] = held(id, 0, 0, 0)
+                n += 1usize
+            }
+        }
+    }
+    n
+}
+
+// What all words together make of one thing in one shape: its colour and how
+// well it fits, or zero.
+fn weigh(query: [u32], count: usize, id: i32, shape: i32) -> [i32; 2] {
+    let m = material_of(id)
+    let mut score = 0
+    let mut tone = 0
+    let mut asked = false
+    let mut from = 0usize
+    while from < count {
+        if query[from] == 32u32 {
+            from += 1usize
+            continue
+        }
+        let mut to = from
+        while to < count && query[to] != 32u32 {
+            to += 1usize
+        }
+        let own = meets(query, from, to, name(id))
+        let other = meets(query, from, to, called(id))
+        let form = if shape >= 0 {
+            meets(query, from, to, cut(shape))
+        } else {
+            0
+        }
+        let mut best = max(own * 5, max(other * 3, form * 4))
+        asked = asked || form > 0
+        if tones(id) == 10 {
+            for t in 1..11 {
+                let fits = meets(query, from, to, dye(t))
+                if fits * 2 > best {
+                    best = fits * 2
+                    tone = t
+                }
+            }
+        }
+        if best == 0 {
+            return [0, 0]
+        }
+        score += best
+        from = to
+    }
+    // A shape is only shown for itself when somebody asked for it.
+    if shape >= 0 && !asked && shape != usual(m) {
+        return [0, 0]
+    }
+    [score, tone]
+}
+
+/// Everything that fits, the best first. Returns how many.
+pub fn matching(query: [u32], count: usize, mut out: [u32]) -> usize {
+    let mut scores = [0; 320]
+    let mut n = 0usize
+    for k in 0..MATERIALS * SHAPES + SHAPED {
+        let shape = if k < MATERIALS * SHAPES {
+            k % SHAPES
+        } else {
+            -1
+        }
+        if shape >= 0 && !takes(k / SHAPES, shape) {
+            continue
+        }
+        let id = if shape >= 0 {
+            shaped(k / SHAPES, shape)
+        } else {
+            k - MATERIALS * SHAPES
+        }
+        if !holds(id) || shape < 0 && material_of(id) >= 0 {
+            continue
+        }
+        let found = weigh(query, count, id, shape)
+        if found[0] == 0 || n == SHELF {
+            continue
+        }
+        // Equals keep the order of the catalogue.
+        let mut at = n
+        while at > 0usize && scores[at - 1usize] < found[0] {
+            scores[at] = scores[at - 1usize]
+            out[at] = out[at - 1usize]
+            at -= 1usize
+        }
+        scores[at] = found[0]
+        out[at] = held(id, found[1], 0, 0)
+        n += 1usize
+    }
+    n
+}
+
+fn find(words: str, mut out: [u32]) -> usize {
+    let bytes = words.as_bytes()
+    let mut query = [0u32; 24]
+    for i in 0usize..bytes.len() {
+        query[i] = bytes[i].to_u32()
+    }
+    matching(query, bytes.len(), mut out)
+}
+
+// Whether the first thing found is this one, and none is found twice.
+fn leads(words: str, id: i32, tone: i32) -> bool {
+    let mut out = [0u32; 320]
+    let n = find(words, mut out)
+    for a in 0usize..n {
+        for b in a + 1usize..n {
+            if out[a] == out[b] {
+                return false
+            }
+        }
+    }
+    n > 0usize && out[0] == held(id, tone, 0, 0)
+}
+
+test "the words that people bring from other games find the right thing first" {
+    assert leads("planks", shaped(PINE_BOARDS, BLOCK), 0) && leads("birch planks", shaped(ASPEN_BOARDS, BLOCK), 0)
+    assert leads("oak log", shaped(PINE_LOG, BLOCK), 0) && leads("cobble", shaped(FIELDSTONE, BLOCK), 0)
+    assert leads("bricks", shaped(RED_BRICK, BLOCK), 0) && leads("stone bricks", shaped(STONE_BRICK, BLOCK), 0)
+    assert leads("glass pane", shaped(GLASS, PANE), 0) && leads("red glass", shaped(GLASS, BLOCK), 6)
+    assert leads("blue wool", shaped(WOOL, BLOCK), 7) && leads("dirt", shaped(EARTH, BLOCK), 0)
+    assert leads("torch", TORCH, 0) && leads("torches", TORCH, 0) && leads("fence gate", FIELD_GATE, 0)
+    assert leads("crafting table", BENCH, 0) && leads("furnace", FURNACE, 0) && leads("chest", CHEST, 0)
+    assert leads("bed", BED, 0) && leads("trapdoor", TRAPDOOR, 0) && leads("ladder", LADDER, 0)
+    assert leads("campfire", FIRE, 0) && leads("lantern", LANTERN, 0) && leads("bookshelf", BOOKS, 0)
+    let mut out = [0u32; 320]
+    let n = find("stairs", mut out)
+    assert n > 10usize
+    for i in 0usize..n {
+        assert shape_of(held_item(out[i])) == STAIR
+    }
+    assert find("xyzzy", mut out) == 0usize && find("", mut out) == 0usize
+}
+
+test "every thing that Creative can hold is on one page and on the page of all" {
+    let mut all = [0u32; 320]
+    let mut page = [0u32; 320]
+    let n = list(0, mut all)
+    let mut sum = 0usize
+    for g in 1..TOOLS + 1 {
+        sum += list(g, mut page)
+    }
+    assert n == sum && n < SHELF
+    let mut wanted = MATERIALS.to_usize()
+    for id in 1..SHAPED {
+        if material_of(id) < 0 && holds(id) {
+            wanted += 1usize
+        }
+    }
+    assert n == wanted
+}

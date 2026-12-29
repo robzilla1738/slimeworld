@@ -1,0 +1,397 @@
+//! The hour and the weather of a Creative world, set by hand. The panel lies
+//! in a corner without a veil, so one sees the sky change behind it.
+
+use crate.paint.{circle, line, number, poly, rect, text, GOLD, INK, WHITE}
+
+use crate.panels.{over, Hud, BG, MUTED, RESUME}
+
+/// Also the page of the panel.
+pub const SKY: i32 = 4008
+
+/// What the weather shall be. Zero leaves it to itself.
+const FREE: i32 = 0
+
+const FAIR: i32 = 1
+
+const RAIN: i32 = 2
+
+const STORM: i32 = 3
+
+pub struct Sky {
+    pub weather: i32,
+    pub still: bool,
+    /// Where the hour is going, or -1.
+    goal: f32,
+    /// How much of the weather is set by hand, and how much storm.
+    share: f32,
+    storm: f32,
+    sliding: bool,
+    /// What the arrow keys move: the hour, the weather, the switch.
+    part: i32,
+}
+
+/// How much of the weather is set by hand and what storm that is.
+pub fn mood(s: Sky) -> vec2 {
+    vec2(s.share, s.storm)
+}
+
+fn wanted(weather: i32) -> f32 {
+    match weather {
+        RAIN => 0.6,
+        STORM => 1.0,
+        _ => 0.0,
+    }
+}
+
+fn apart(a: f32, b: f32) -> f32 {
+    let d = (b - a + 36.0) % 24.0 - 12.0
+    if d < -12.0 {
+        d + 24.0
+    } else {
+        d
+    }
+}
+
+/// Every change takes about a second and a half. Runs in every frame, also
+/// while the panel is open and the world stands still.
+pub fn drift(mut s: Sky, mut hour: f32, dt: f32) {
+    let ease = 1.0 - exp(-3.0 * dt)
+    let hand = if s.weather == FREE {
+        0.0
+    } else {
+        1.0
+    }
+    s.share += (hand - s.share) * ease
+    if s.weather != FREE {
+        s.storm += (wanted(s.weather) - s.storm) * ease
+    }
+    if abs(hand - s.share) < 0.002 {
+        s.share = hand
+    }
+    if s.goal >= 0.0 {
+        let left = apart(hour, s.goal)
+        if abs(left) < 0.004 {
+            hour = s.goal
+            s.goal = -1.0
+        } else {
+            hour = (hour + left * (1.0 - exp(-7.0 * dt)) + 24.0) % 24.0
+        }
+    }
+}
+
+/// Colours of the sky from midnight to midnight, one for each two hours.
+const DAY: [i32; 13] = [0x0d1626, 0x0f1a2d, 0x1b2a44, 0xc98a5e, 0x8fb2cf, 0x7fb0d8, 0x79aedb, 0x7fb0d8, 0x8cb4d0, 0xd9935a, 0x31344f, 0x121d31, 0x0d1626]
+
+fn blend(a: i32, b: i32, t: f32) -> i32 {
+    let mut c = 0
+    for i in 0..3 {
+        let shift = (16 - 8 * i).to_u32()
+        let from = (a >> shift & 255).to_f32()
+        let to = (b >> shift & 255).to_f32()
+        c = c << 8u32 | (from + (to - from) * t).trunc_i32()
+    }
+    c
+}
+
+fn clock(mut q: [f32], hour: f32, x: f32, y: f32) {
+    let minutes = (hour * 60.0 + 0.5).trunc_i32() % 1440
+    let h = minutes / 60 % 12
+    number(mut q, x - 33.0, y, 19.0, 1, GOLD, if h == 0 {
+        12
+    } else {
+        h
+    }, 1usize)
+    text(mut q, x - 30.0, y - 1.0, 19.0, 620, 0, GOLD, ":")
+    number(mut q, x - 27.0, y, 19.0, -1, GOLD, minutes % 60, 2usize)
+    text(mut q, x + 1.0, y + 1.0, 12.5, 620, -1, GOLD, if minutes < 720 {
+        "AM"
+    } else {
+        "PM"
+    })
+}
+
+fn cloud(mut q: [f32], x: f32, y: f32, c: i32) {
+    circle(mut q, x - 4.5, y, 4.2, 0.0, c, 1.0)
+    circle(mut q, x + 1.0, y - 2.8, 5.4, 0.0, c, 1.0)
+    circle(mut q, x + 6.0, y + 0.4, 3.8, 0.0, c, 1.0)
+    rect(mut q, x - 5.0, y, 11.5, 4.2, 2.0, c, 1.0, 0.0)
+}
+
+fn sign_of(mut q: [f32], weather: i32, x: f32, y: f32, c: i32) {
+    match weather {
+        FREE => {
+            circle(mut q, x - 3.5, y - 3.0, 4.6, 0.0, c, 0.75)
+            cloud(mut q, x + 2.0, y + 2.0, c)
+        },
+        FAIR => {
+            circle(mut q, x, y, 4.6, 0.0, c, 1.0)
+            for i in 0..8 {
+                let a = i.to_f32() * 0.785398
+                line(mut q, x + a.cos() * 7.2, y + a.sin() * 7.2, x + a.cos() * 9.6, y + a.sin() * 9.6, 1.6, c, 1.0)
+            }
+        },
+        RAIN => {
+            cloud(mut q, x, y - 3.0, c)
+            for i in 0..3 {
+                let a = x - 5.0 + 5.0 * i.to_f32()
+                line(mut q, a + 1.0, y + 4.6, a - 1.0, y + 9.0, 1.5, c, 1.0)
+            }
+        },
+        _ => {
+            cloud(mut q, x, y - 3.5, c)
+            poly(mut q, x, y, 1.0, GOLD, [1, 2, -4, 8, 0, 7, -2, 12, 5, 5, 1, 6])
+        },
+    }
+}
+
+fn weather_name(weather: i32) -> str {
+    match weather {
+        FREE => "Natural",
+        FAIR => "Clear",
+        RAIN => "Rain",
+        _ => "Storm",
+    }
+}
+
+fn move_by(mut s: Sky, hour: f32, by: f32) {
+    let from = if s.goal >= 0.0 {
+        s.goal
+    } else {
+        hour
+    }
+    // On even steps, whatever the clock shows now.
+    let step = abs(by)
+    let next = if by > 0.0 {
+        (from / step + 0.001).floor() * step + step
+    } else {
+        (from / step - 0.001).ceil() * step - step
+    }
+    s.goal = (next + 24.0) % 24.0
+}
+
+pub fn panel(mut p: Hud, mut q: [f32], mut s: Sky, hour: f32, keys: [f32]) {
+    let w = min(356.0, p.w - 16.0)
+    let h = 232.0
+    let x = p.w - w - if p.w < 480.0 {
+        8.0
+    } else {
+        20.0
+    }
+    let y = min(if p.w < 480.0 {
+        58.0
+    } else {
+        76.0
+    }, p.h - h - 8.0)
+    if keys[84 + 128] > 0.0 || p.pressed && !over(p, x, y, w, h) {
+        p.command = RESUME
+    }
+    rect(mut q, x, y, w, h, 19.0, BG, 0.94, 0.0)
+    rect(mut q, x, y, w, h, 19.0, WHITE, 0.21, 1.0)
+    text(mut q, x + 20.0, y + 27.0, 19.0, 660, -1, WHITE, "Sky")
+    clock(mut q, hour, x + w - 44.0, y + 27.0)
+    // Tab goes from one part to the next.
+    if keys[137] > 0.0 {
+        s.part = (s.part + 1) % 3
+    }
+    if keys[166] > 0.0 {
+        s.part = (s.part + 2) % 3
+    }
+    if keys[168] > 0.0 {
+        s.part = (s.part + 1) % 3
+    }
+    let way = if keys[167] > 0.0 {
+        1
+    } else if keys[165] > 0.0 {
+        -1
+    } else {
+        0
+    }
+    let left = x + 20.0
+    let wide = w - 40.0
+    let top = y + 50.0
+    slider(mut p, mut q, mut s, hour, keys, vec4(left, top, wide, 44.0))
+    if way != 0 && s.part == 0 {
+        move_by(mut s, hour, way.to_f32() * if keys[16] > 0.0 {
+            1.0
+        } else {
+            1.0 / 6.0
+        })
+    }
+    if way != 0 && s.part == 1 {
+        s.weather = (s.weather + way + 4) % 4
+    }
+    let step = (wide + 6.0) / 4.0
+    for i in 0..4 {
+        let a = left + i.to_f32() * step
+        let b = top + 58.0
+        let on = i == s.weather
+        let hot = over(p, a, b, step - 6.0, 50.0)
+        if hot {
+            p.cursor = 1
+            if p.pressed {
+                s.weather = i
+                s.part = 1
+            }
+        }
+        rect(mut q, a, b, step - 6.0, 50.0, 10.0, if on {
+            GOLD
+        } else {
+            WHITE
+        }, if on {
+            0.17
+        } else if hot {
+            0.14
+        } else {
+            0.06
+        }, 0.0)
+        if on {
+            rect(mut q, a, b, step - 6.0, 50.0, 10.0, GOLD, 0.95, 1.4)
+        }
+        if on && s.part == 1 && keys[9] == 0.0 {
+            rect(mut q, a - 2.5, b - 2.5, step - 1.0, 55.0, 12.0, GOLD, 0.6, 1.2)
+        }
+        sign_of(mut q, i, a + (step - 6.0) * 0.5, b + 17.0, if on {
+            GOLD
+        } else {
+            WHITE
+        })
+        text(mut q, a + (step - 6.0) * 0.5, b + 38.0, 11.5, 600, 0, if on {
+            GOLD
+        } else {
+            WHITE
+        }, weather_name(i))
+    }
+    let base = top + 120.0
+    let hot = over(p, left - 6.0, base, wide + 12.0, 42.0)
+    if hot {
+        p.cursor = 1
+    }
+    if hot && p.pressed || s.part == 2 && (way != 0 || keys[141] > 0.0 || keys[160] > 0.0) {
+        s.still = !s.still
+        s.part = 2
+    }
+    text(mut q, left, base + 21.0, 14.0, 600, -1, if s.part == 2 {
+        GOLD
+    } else {
+        WHITE
+    }, "Hold the hour")
+    let knob = left + wide - 44.0
+    rect(mut q, knob, base + 9.0, 44.0, 24.0, 12.0, if s.still {
+        GOLD
+    } else {
+        WHITE
+    }, if s.still {
+        0.95
+    } else {
+        0.17
+    }, 0.0)
+    circle(mut q, knob + if s.still {
+        32.0
+    } else {
+        12.0
+    }, base + 21.0, 9.0, 0.0, if s.still {
+        INK
+    } else {
+        WHITE
+    }, 1.0)
+}
+
+fn slider(mut p: Hud, mut q: [f32], mut s: Sky, hour: f32, keys: [f32], area: vec4) {
+    let finger = keys[220] > 0.0
+    let at = if finger {
+        keys[223]
+    } else {
+        p.x
+    }
+    let hot = over(p, area.x - 8.0, area.y, area.z + 16.0, area.w)
+    if hot {
+        p.cursor = 1
+    }
+    if p.pressed && hot {
+        s.sliding = true
+        s.part = 0
+    }
+    if s.sliding {
+        // Steps of five minutes.
+        s.goal = clamp((at - area.x) / area.z, 0.0, 0.9999) * 288.0
+        s.goal = s.goal.floor() / 12.0
+        if !p.pressed && !(finger && keys[220] == 1.0) && keys[21] == 0.0 {
+            s.sliding = false
+        }
+    }
+    let n = 48
+    let step = area.z / n.to_f32()
+    rect(mut q, area.x, area.y + 6.0, area.z, 32.0, 9.0, DAY[0], 1.0, 0.0)
+    for i in 1..n - 1 {
+        let t = (i.to_f32() + 0.5) / n.to_f32() * 12.0
+        let k = t.floor()
+        let c = blend(DAY[k.trunc_i32().to_usize()], DAY[k.trunc_i32().to_usize() + 1usize], t - k)
+        rect(mut q, area.x + i.to_f32() * step, area.y + 6.0, step + 0.6, 32.0, 0.0, c, 1.0, 0.0)
+    }
+    // Sunrise, noon and sunset.
+    for i in 1..4 {
+        let x = area.x + area.z * i.to_f32() * 0.25
+        line(mut q, x, area.y + 32.0, x, area.y + 36.0, 1.2, WHITE, 0.55)
+    }
+    rect(mut q, area.x, area.y + 6.0, area.z, 32.0, 9.0, WHITE, 0.3, 1.0)
+    let x = area.x + area.z * hour / 24.0
+    line(mut q, x, area.y + 3.0, x, area.y + 41.0, 6.0, INK, 0.7)
+    line(mut q, x, area.y + 3.0, x, area.y + 41.0, 3.0, GOLD, 1.0)
+    let day = hour > 5.6 && hour < 18.6
+    circle(mut q, x, area.y + 22.0, 9.0, 0.0, INK, 0.85)
+    circle(mut q, x, area.y + 22.0, 7.0, 0.0, GOLD, 1.0)
+    if !day {
+        circle(mut q, x + 3.0, area.y + 20.0, 5.6, 0.0, INK, 1.0)
+    }
+    if s.part == 0 && !finger && keys[9] == 0.0 {
+        rect(mut q, area.x - 2.5, area.y + 3.5, area.z + 5.0, 37.0, 11.0, GOLD, 0.6, 1.2)
+    }
+}
+
+pub fn keep(s: Sky) -> u32 {
+    s.weather.to_u32() | if s.still {
+        4u32
+    } else {
+        0u32
+    }
+}
+
+pub fn restore(mut s: Sky, word: u32) {
+    s.weather = (word & 3u32).to_i32()
+    s.still = word & 4u32 != 0u32
+    s.goal = -1.0
+    s.storm = wanted(s.weather)
+    s.share = if s.weather == FREE {
+        0.0
+    } else {
+        1.0
+    }
+}
+
+test "an hour goes the short way round and stops where it was sent" {
+    let mut s = Sky {
+        weather: 0,
+        still: false,
+        goal: 1.0,
+        share: 0.0,
+        storm: 0.0,
+        sliding: false,
+        part: 0,
+    }
+    let mut hour = 23.0
+    let mut steps = 0
+    while s.goal >= 0.0 {
+        let last = hour
+        drift(mut s, mut hour, 1.0 / 60.0)
+        assert apart(last, hour) >= 0.0 && hour >= 0.0 && hour < 24.0
+        steps += 1
+    }
+    assert hour == 1.0 && steps < 90
+    move_by(mut s, 7.21, 1.0 / 6.0)
+    assert abs(s.goal - 7.3333) < 0.001
+    move_by(mut s, 7.21, -1.0)
+    assert abs(s.goal - 6.3333) < 0.7
+    s.goal = -1.0
+    move_by(mut s, 0.0, -1.0)
+    assert s.goal == 23.0
+}

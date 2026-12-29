@@ -1,103 +1,75 @@
-//! Wildlife stays local to each valley. Positions, gait, survival and strikes
-//! advance at the simulation rate, independently of geometry uploads.
+//! Animals with lives of their own. They feed, drink, sleep, hunt and flee
+//! whether or not the player is near. The parts are kept apart: what they
+//! sense, how they move, what they do all day and how they fight.
 
-use crate.frontier.{seed as region_seed}
+use anatomy.{Plan, BOAR, BEAR, WOLF}
 
-use sandbox.{Game, Input, Tree, ground, vault}
+use sandbox.{Game, Input, Tree, biome}
 
-use sandbox.volume.{natural, density, opening}
+use crate.herd.{Guise, Herd, HEADS, advance, stage as draw}
 
-use crate.mesh.{Mesh, vertex, face}
+use crate.sound.{Sound, emit}
 
-use crate.shaft.{enclosed}
+use crate.stratum.{burial}
 
 use crate.valley.{hash, ramp}
 
-use crate.sound.{Sound, animal_sound, strike_sound}
+use crate.weather.{climate}
 
-const STAG: i32 = 1
+use motion.{Drive, Rig, place, STAND, WATCH, STRIKE}
 
-const WOLF: i32 = 2
+mod compass
 
-const BOAR: i32 = 3
+mod terrain
 
-const SPIDER: i32 = 4
+mod being
 
-const ASH: i32 = 5
+mod species
 
-@copy
-struct Animal {
-    kind: i32,
-    p: vec3,
-    home: vec2,
-    dir: vec2,
-    slope: vec2,
-    scale: f32,
-    gait: f32,
-    speed: f32,
-    alert: f32,
-    bite: f32,
-    health: f32,
-    flash: f32,
-    down: f32,
-    voice: f32,
-    seed: u32,
-    stun: f32,
-    push: vec2,
-}
+mod voice
 
-@copy
-struct Guard {
-    facing: vec2,
-    held: bool,
-    window: f32,
-    recovery: f32,
-    recoil: f32,
-    raise: f32,
-}
+mod flesh
 
-pub struct Wild {
-    pub health: f32,
-    pub hunger: f32,
-    pub food: i32,
-    pub hurt: f32,
-    pub phase: f32,
-    pub focus: i32,
-    pub enemy_hp: f32,
-    pub notice: i32,
-    pub guard: f32,
-    animals: [Animal; 18],
-    trunks: [u32; 4608],
-    clock: f32,
-    rest: f32,
-    breath: f32,
-    peak: f32,
-    swing: i32,
-    attacking: bool,
-    host: Guard,
-}
+mod gait
 
-pub fn name(id: i32) -> str {
-    match id {
-        STAG => "Red deer",
-        WOLF => "Timber wolf",
-        BOAR => "Wild boar",
-        SPIDER => "Cave spider",
-        ASH => "Ash wolf",
-        _ => "",
-    }
-}
+mod senses
+
+mod fear
+
+mod combat
+
+mod survival
+
+mod band
+
+mod life
+
+mod pack
+
+mod quarrel
+
+mod trials
+
+use being.{Animal, Errand, Mode, Target, PLAYER, NOBODY, TARGETS, alive, body, keep}
+
+pub use being.{Wild, Moment}
+
+pub use combat.{pierce}
+
+pub use species.{name}
+
+pub use survival.{rescue}
+
+pub use voice.{stage}
 
 pub fn message(id: i32) -> str {
     match id {
         1 => "Ate a ration",
         2 => "No rations left",
         3 => "Already full",
-        4 => "Gathered 2 rations",
-        5 => "Gathered 3 rations",
-        6 => "Predator defeated",
+        5 => "Hold strike on the carcass",
         7 => "Get to the surface",
-        8 => "Eat a ration to recover",
+        8 => "Starving · Eat a ration",
         9 => "Hard landing",
         10 => "Spider defeated",
         11 => "Parried · Strike now",
@@ -107,1998 +79,274 @@ pub fn message(id: i32) -> str {
     }
 }
 
-fn heading(seed: u32) -> vec2 {
-    let a = vec2(hash(seed), hash(seed + 1u32)) - vec2(0.5)
-    if dot(a, a) < 0.00001 {
-        vec2(1.0, 0.0)
-    } else {
-        a.normalize()
-    }
+/// What the animals need to know about the hour and the sky.
+pub fn moment(g: Game, h: [f32], time: f32, hour: f32, daylight: f32, mood: vec2) -> Moment {
+    let depth = burial(g, h)
+    Moment { hour, daylight, burial: depth, sky: climate(time, g.realm, depth, mood) }
 }
 
-fn lowered() -> Guard {
-    Guard { facing: vec2(0.0), held: false, window: 0.0, recovery: 0.0, recoil: 0.0, raise: 0.0 }
-}
-
-// Keep the surface herd and the cave population alive at the same time.
-// A hind foot cannot gain altitude by switching to the roof of a passage.
-fn footing(g: Game, h: [f32], kind: i32, p: vec2) -> f32 {
-    if max(abs(p.x), abs(p.y)) >= 190.0 {
-        return 400.0
-    }
-    let y = ground(h, p.x, p.y)
-    if g.realm == 1 {
-        return if y > 0.38 && y < 5.3 && vault(p) - y > 2.4 {
-            y
-        } else {
-            400.0
-        }
-    }
-    if kind != SPIDER {
-        if y < 0.19 || density(g.cuts, h, vec3(p.x, y - 0.32, p.y)) > 0.0 {
-            return 400.0
-        }
-        return y
-    }
-    let i = (p.x + 192.0).trunc_i32().to_usize() + (p.y + 192.0).trunc_i32().to_usize() * 385usize
-    let span = natural(h, i)
-    if span.y < span.x + 2.1 || span.x > y - 3.0 {
-        return 400.0
-    }
-    let gap = opening(g.cuts, h, vec3(p.x, span.x + 0.91, p.y))
-    if abs(gap.x - span.x) > 1.05 || gap.y - gap.x < 1.0 || g.region_x == 0 && g.region_z == 0 && gap.x < 23.9 && (p - vec2(-137.0, -151.0)).len_sq() < 95.0 {
-        return 400.0
-    }
-    gap.x
-}
-
-// One bit per square metre. Rebuild after felling so a path through a
-// thicket opens immediately without scanning the whole forest per animal.
-fn trunk_cell(p: vec2) -> usize {
-    let x = clamp(p.x.floor() + 192.0, 0.0, 383.0).trunc_i32().to_usize()
-    let z = clamp(p.y.floor() + 192.0, 0.0, 383.0).trunc_i32().to_usize()
-    x + z * 384usize
-}
-
-pub fn cover(mut w: Wild, trees: [Tree]) {
-    for i in 0usize..w.trunks.len() {
-        w.trunks[i] = 0u32
-    }
-    for i in 0usize..trees.len() {
-        let tree = trees[i]
-        if !tree.cut {
-            let k = trunk_cell(vec2(tree.x, tree.z))
-            w.trunks[k / 32usize] |= 1u32 << (k % 32usize).to_u32()
-        }
-    }
-}
-
-fn blocked(trunks: [u32], g: Game, p: vec3, kind: i32) -> bool {
-    if enclosed(g, p.xz) {
-        return true
-    }
-    let k = trunk_cell(p.xz)
-    if kind != SPIDER && trunks[k / 32usize] & 1u32 << (k % 32usize).to_u32() != 0u32 {
-        return true
-    }
-    for j in 0usize..g.rock_count {
-        let rock = g.rocks[j]
-        let radius = rock.size * 0.74 + 0.17
-        let d = p.xz - rock.center.xz
-        if abs(p.y - rock.center.y) < 1.3 && rock.size > 0.39 && dot(d, d) < radius * radius {
-            return true
-        }
-    }
-    for j in 0usize..g.count.to_usize() {
-        let b = g.blocks[j]
-        let y = b.y.to_f32()
-        if y + 1.0 < p.y + 0.06 || y > p.y + 1.2 {
-            continue
-        }
-        if abs(p.x - b.x.to_f32() - 0.5) < 0.77 && abs(p.z - b.z.to_f32() - 0.5) < 0.77 {
-            return true
-        }
-    }
-    false
-}
-
-fn spawn(mut a: Animal, g: Game, h: [f32], trunks: [u32], i: usize, anchor: vec2, initial: bool) {
-    let group = (i / 3usize).to_u32()
-    let region = region_seed(g).wrapping_sub(2u32) & 1048575u32
-    let key = group * 1517u32 + 152u32 + a.seed % 307u32 + (region ^ 2112u32) * 3119u32
-    let pack = if g.realm == 1 || group >= 4u32 {
-        SPIDER
-    } else if g.realm == 2 {
-        ASH
-    } else if group % 3u32 == 0u32 {
-        STAG
-    } else if group % 3u32 == 1u32 {
-        BOAR
-    } else {
-        WOLF
-    }
-    let offset = i.to_u32() * 97u32
-    let first = initial && group == 0u32 && g.realm == 0 && g.offset == vec2(0.0) && g.eye.xz.len() < 2.0
-    let mine = initial && group == 4u32 && g.realm == 0 && g.region_x == 0 && g.region_z == 0 && (g.eye.xz - vec2(-150.0, -126.0)).len_sq() < 625.0
-    let home = if mine {
-        vec2(-145.9, -144.3)
-    } else if first {
-        g.eye.xz + vec2(1.08, -6.1)
-    } else if initial && group == 0u32 && g.realm == 1 {
-        g.eye.xz + vec2(-1.52, -8.91)
-    } else if initial && i % 3usize == 0usize {
-        let dist = if group == 0u32 {
-            10.4
-        } else {
-            14.0 + 3.18 * group.to_f32()
-        }
-        g.eye.xz + heading(key) * dist
-    } else {
-        anchor
-    }
-    for j in 0usize..32usize {
-        let k = key + offset + j.to_u32() * 713u32
-        let spread = if j > 13usize {
-            19.0
-        } else {
-            4.8
-        }
-        let shift = if first && j == 0usize {
-            [vec2(0.0), vec2(3.84, 4.73), vec2(2.98, -1.33)][i]
-        } else if j == 0usize && i % 3usize == 0usize {
-            vec2(0.0)
-        } else {
-            heading(k) * (1.93 + spread * hash(k + 46u32))
-        }
-        let q = home + shift
-        let d = (q - g.eye.xz).len()
-        if d < if first {
-            4.4
-        } else if initial {
-            8.0
-        } else {
-            22.0
-        } {
-            continue
-        }
-        let p = vec3(q.x, footing(g, h, pack, q), q.y)
-        if p.y > 390.0 || blocked(trunks, g, p, pack) {
-            continue
-        }
-        let rise = footing(g, h, pack, q + vec2(0.47, 0.0)) - footing(g, h, pack, q - vec2(0.47, 0.0))
-        if abs(rise) > 0.83 {
-            continue
-        }
-        a.kind = pack
-        a.seed = k + 517u32
-        a.p = p
-        a.home = q
-        a.dir = if first && i == 0usize {
-            vec2(-0.946, 0.324)
-        } else if first && i == 2usize {
-            vec2(-0.714, 0.7)
-        } else {
-            heading(k + 51u32)
-        }
-        a.scale = 0.84 + 0.19 * hash(k + 23u32)
-        if pack == ASH {
-            a.scale *= 1.23
-        }
-        if i % 3usize == 0usize {
-            a.scale *= 1.12
-        }
-        a.gait = 6.28 * hash(k)
-        a.speed = 0.0
-        a.health = 1.0
-        a.alert = 0.0
-        a.down = 0.0
-        a.bite = 0.0
-        a.flash = 0.0
-        a.stun = 0.0
-        a.push = vec2(0.0)
-        a.voice = 1.3 + 17.0 * hash(k + 8u32)
-        a.slope = vec2(0.0)
-        return
-    }
-    a.kind = 0
-    a.down = 1.0 + hash(key) * 4.0
+/// Take stock of the country around the player after something was felled,
+/// broken, dug or built.
+pub fn cover(mut w: Wild, g: Game, h: [f32], trees: [Tree]) {
+    terrain.survey(mut w.land, g, h, trees, g.eye.xz - vec2(14.0), g.eye.xz + vec2(14.0))
+    terrain.tend(mut w.land, g)
 }
 
 pub fn reset(mut w: Wild, g: Game, h: [f32], trees: [Tree]) {
-    cover(mut w, trees)
-    w.focus = 0
-    w.enemy_hp = 0.0
-    w.hurt = 0.0
-    w.phase = 0.0
+    for form in 0usize..w.builds.len() {
+        w.builds[form] = being.measure(form.to_i32())
+    }
+    terrain.survey(mut w.land, g, h, trees, vec2(-192.0), vec2(192.0))
+    terrain.tend(mut w.land, g)
+    combat.disengage(mut w)
+    w.notice = 0
+    w.menace = 0.0
     w.rest = 0.0
     w.breath = 0.0
     w.peak = g.eye.y
-    w.notice = 0
-    w.swing = -1
-    w.attacking = false
-    w.host = lowered()
-    w.guard = 0.0
-    for i in 0usize..w.animals.len() {
-        let home = w.animals[i / 3usize * 3usize].home
-        let mut a = w.animals[i]
-        a.seed = 0u32
-        spawn(mut a, g, h, w.trunks, i, home, true)
-        w.animals[i] = a
-    }
+    w.echo = 0.0
+    w.tended = 0.0
+    w.you.eye = g.eye
+    w.you.velocity = vec2(0.0)
+    band.found(mut w, g)
+    band.populate(mut w, g, h)
 }
 
-fn wound(mut w: Wild, mut sound: Sound, amount: f32) {
-    if w.hurt > 0.08 {
-        return
-    }
-    w.health = max(0.0, w.health - amount)
-    w.hurt = 1.0
-    w.rest = 8.0
-    animal_sound(mut sound, 7, 0.75, 0.0)
+/// Open a brand-new world on deer beside the lake.
+pub fn welcome(mut w: Wild, h: [f32]) {
+    band.greet(mut w, h)
 }
 
-// One draw of the pick per press. A short tap can complete its deflection
-// after release. Holding it up catches a weaker blow after the opening closes.
-fn defend(mut d: Guard, g: Game, mut input: Input, mut sound: Sound, phase: f32, dt: f32) -> f32 {
-    let pick = if input.select > 0 {
-        input.select == 1
-    } else {
-        g.selected == 1
+pub fn step(mut w: Wild, g: Game, h: [f32], mut input: Input, mut sound: Sound, dt: f32, m: Moment, eat: bool) {
+    tick(mut w, g, h, mut input, dt, m, eat)
+    for k in 0usize..w.calls.pending {
+        let c = w.calls.cues[k]
+        emit(mut sound, c.id, c.emitter, c.at, c.gain, c.size, c.detail)
     }
-    let down = pick && input.place
-    if pick {
-        input.place = false
-    }
-    d.facing = vec2(g.yaw.sin(), -g.yaw.cos())
-    d.recovery = max(0.0, d.recovery - dt)
-    d.window = max(0.0, d.window - dt)
-    d.recoil = max(0.0, d.recoil - 6.1 * dt)
-    if down && !d.held && phase == 0.0 && d.recovery <= 0.0 {
-        d.window = 0.36
-        d.recovery = 0.81
-        animal_sound(mut sound, 10, 0.56, 0.0)
-    }
-    d.held = down
-    if !pick || input.mine && d.recovery < 0.7 {
-        d.window = 0.0
-    }
-    let braced = (down && !input.mine || d.window > 0.0) && phase == 0.0
-    if braced {
-        input.mine = false
-        d.raise = min(1.0, d.raise + 12.3 * dt)
-    } else {
-        d.raise = max(0.0, d.raise - 6.9 * dt)
-    }
-    d.raise * (1.0 - 0.38 * d.recoil)
+    w.calls.pending = 0usize
 }
 
-fn bite(mut w: Wild, mut a: Animal, mut sound: Sound, toward: vec2, pan: f32) {
-    let defense = w.host
-    let front = dot(defense.facing, toward) < -0.42
-    if front && defense.window > 0.0 {
-        a.stun = 1.14
-        a.push = -toward * 8.38
-        a.bite = 0.0
-        a.speed = 0.0
-        a.flash = 0.51
-        w.host.recoil = 1.0
-        w.notice = 11
-        animal_sound(mut sound, 11, 0.88, pan)
-        return
-    }
-    let power = if a.kind == SPIDER {
-        0.091
-    } else if a.kind == ASH {
-        0.201
-    } else {
-        0.157
-    }
-    if front && defense.held && defense.raise > 0.6 {
-        wound(mut w, mut sound, power * 0.32)
-        w.notice = 12
-        animal_sound(mut sound, 11, 0.34, pan)
-    } else {
-        wound(mut w, mut sound, power)
-    }
-}
-
-fn survival(mut w: Wild, g: Game, input: Input, mut sound: Sound, eat: bool, dt: f32) {
-    w.rest = max(0.0, w.rest - dt)
-    w.hurt = max(0.0, w.hurt - dt * 1.94)
-    if g.creative {
-        w.peak = g.eye.y
-        w.breath = 0.0
-        return
-    }
-    if eat {
-        if w.food == 0 {
-            w.notice = 2
-        } else if w.hunger > 0.98 && w.health > 0.98 {
-            w.notice = 3
-        } else {
-            w.food -= 1
-            w.hunger = min(1.0, w.hunger + 0.43)
-            w.health = min(1.0, w.health + 0.17)
-            w.notice = 1
-            animal_sound(mut sound, 8, 0.54, 0.0)
-        }
-    }
-    let sprint = input.sprint && abs(input.forward) + abs(input.strafe) > 0.1
-    let needs = if sprint || g.swimming {
-        0.0028
-    } else {
-        0.00106
-    }
-    w.hunger = max(0.0, w.hunger - needs * dt)
-    if w.hunger < 0.001 && w.rest == 0.0 {
-        w.notice = 8
-        wound(mut w, mut sound, 0.061)
-    }
-    if w.hunger > 0.51 && w.rest == 0.0 && w.health < 1.0 {
-        w.health = min(1.0, w.health + 0.018 * dt)
-        w.hunger -= 0.004 * dt
-    }
-    if g.eye.y < -0.07 && g.swimming {
-        w.breath += dt
-        if w.breath > 11.0 && w.hurt == 0.0 {
-            wound(mut w, mut sound, 0.095)
-            w.notice = 7
-        }
-    } else {
-        w.breath = max(0.0, w.breath - dt * 4.0)
-    }
-    if g.flying || g.swimming || g.gliding {
-        w.peak = g.eye.y
-    } else if g.grounded {
-        let fall = w.peak - g.eye.y
-        if fall > 4.7 {
-            let cushion = if g.stock[19] > 0 {
-                0.53
-            } else {
-                1.0
-            }
-            wound(mut w, mut sound, (fall - 4.7) * 0.069 * cushion)
-            w.notice = 9
-        }
-        w.peak = g.eye.y
-    } else {
-        w.peak = max(w.peak, g.eye.y)
-    }
-}
-
-// Three overlapping volumes follow the rump, shoulders and head. Check the
-// whole flight segment, including a spear which starts inside a volume.
-fn trace(w: Wild, origin: vec3, ray: vec3, range: f32, pad: f32) -> i32 {
-    let mut nearest = range
-    let mut target = -1
-    for i in 0usize..w.animals.len() {
-        let a = w.animals[i]
-        if a.kind == 0 || a.health <= 0.0 || (a.p - origin).len() > range + 2.7 {
-            continue
-        }
-        let y = if a.kind == STAG {
-            1.02
-        } else if a.kind == SPIDER {
-            0.35
-        } else {
-            0.64
-        }
-        let up = vec3(0.0, 1.0, 0.0)
-        for j in 0usize..3usize {
-            let ahead = j.to_f32() * 0.46 - 0.31
-            let rise = if j == 2usize && a.kind == STAG {
-                0.44
-            } else {
-                0.0
-            }
-            let center = a.p + (vec3(a.dir.x, 0.0, a.dir.y) * ahead + up * (y + rise)) * a.scale
-            let delta = center - origin
-            let reach = dot(delta, ray)
-            let radius = if j == 2usize {
-                0.239
-            } else {
-                0.344
-            } * a.scale + pad
-            let side = dot(delta, delta) - reach * reach
-            if side < radius * radius {
-                let half = sqrt(max(0.0, radius * radius - side))
-                if reach + half < 0.0 {
-                    continue
-                }
-                let t = max(0.0, reach - half)
-                if t < nearest {
-                    nearest = t
-                    target = i.to_i32()
-                }
-            }
-        }
-    }
-    target
-}
-
-fn damage(mut w: Wild, mut sound: Sound, index: usize, force: f32) {
-    let mut a = w.animals[index]
-    if a.health <= 0.0 {
-        return
-    }
-    let armor = if a.kind == ASH {
-        0.72
-    } else if a.kind == BOAR {
-        0.91
-    } else {
-        1.0
-    }
-    let counter = a.stun > 0.0
-    a.health = max(0.0, a.health - force * armor * if counter {
-        1.86
-    } else {
-        1.0
-    })
-    a.flash = 1.0
-    a.alert = 7.4
-    a.bite = 0.73
-    animal_sound(mut sound, 6, if counter {
-        1.18
-    } else {
-        0.81
-    }, 0.0)
-    if counter {
-        a.stun = 0.0
-        w.notice = 14
-    }
-    if a.health <= 0.0 {
-        a.down = 0.0
-        if a.kind == STAG || a.kind == BOAR {
-            let meat = if a.kind == STAG {
-                2
-            } else {
-                3
-            }
-            w.food = min(999999, w.food + meat)
-            w.notice = if a.kind == STAG {
-                4
-            } else {
-                5
-            }
-        } else {
-            w.notice = if a.kind == SPIDER {
-                10
-            } else {
-                6
-            }
-        }
-    }
-    w.animals[index] = a
-}
-
-pub fn pierce(mut w: Wild, mut sound: Sound, a: vec3, b: vec3, power: f32) -> bool {
-    let delta = b - a
-    let distance = delta.len()
-    if distance < 0.00001 {
-        return false
-    }
-    let target = trace(w, a, delta / distance, distance, 0.041)
-    if target < 0 {
-        return false
-    }
-    let index = target.to_usize()
-    let kind = w.animals[index].kind
-    let speed = clamp(power, 0.0, 1.0)
-    let force = 0.263 + speed * if kind == STAG || kind == SPIDER {
-        0.83
-    } else {
-        0.599
-    }
-    damage(mut w, mut sound, index, force)
-    true
-}
-
-fn fight(mut w: Wild, g: Game, mut input: Input, mut sound: Sound, dt: f32, mut phase: f32, mut locked: i32) {
-    let c = g.pitch.cos()
-    let ray = vec3(g.yaw.sin() * c, g.pitch.sin(), -g.yaw.cos() * c)
-    let reach = if g.stock[18] > 0 {
-        3.75
-    } else {
-        3.27
-    }
-    let range = if g.hit != 0 {
-        min(reach, (g.target - g.eye).len() + 0.13)
-    } else {
-        reach
-    }
-    let target = trace(w, g.eye, ray, range, 0.12)
-    w.focus = if target < 0 {
-        0
-    } else {
-        w.animals[target.to_usize()].kind
-    }
-    w.enemy_hp = if target < 0 {
-        0.0
-    } else {
-        w.animals[target.to_usize()].health
-    }
-    // Holding a strike after the animal retreats must not dig up the camp.
-    if !input.mine {
-        w.attacking = false
-    }
-    if phase == 0.0 && target >= 0 && input.mine {
-        w.attacking = true
-        locked = target
-        phase = 0.001
-        strike_sound(mut sound, 0, 4)
-    }
-    if w.attacking {
-        input.mine = false
-    }
-    if phase == 0.0 {
-        return
-    }
-    input.mine = false
-    let old = phase
-    let tempered = g.stock[18] > 0
-    phase += dt * if tempered {
-        2.63
-    } else {
-        2.04
-    }
-    if old < 0.49 && phase >= 0.49 && locked >= 0 {
-        let a = w.animals[locked.to_usize()]
-        let delta = a.p.xz - g.eye.xz
-        let dir = vec2(g.yaw.sin(), -g.yaw.cos())
-        let clear = g.hit == 0 || (g.target - g.eye).len() + 0.29 >= delta.len()
-        let follow = abs(a.p.y - g.eye.y + 1.68) < 1.7 && clear && dot(delta, dir) > 0.84 * delta.len() && delta.len() < 2.55
-        if a.health > 0.0 && delta.len() < reach + 0.51 && (target == locked || follow) {
-            damage(mut w, mut sound, locked.to_usize(), if tempered {
-                0.67
-            } else {
-                0.39
-            })
-            w.enemy_hp = w.animals[locked.to_usize()].health
-        }
-    }
-    if phase >= 1.0 {
-        phase = 0.0
-        locked = -1
-    }
-}
-
-fn steer(mut w: Wild, g: Game, h: [f32], mut sound: Sound, i: usize, dt: f32, daylight: f32) {
-    let mut a = w.animals[i]
-    let player = g.eye
-    let gap = player.xz - a.p.xz
-    let distance = gap.len()
-    if a.kind == 0 || a.health <= 0.0 || distance > 51.0 {
-        a.down += dt
-        if a.kind != 0 && distance > 51.0 || a.kind == 0 && a.down > 7.0 || a.down > 74.0 {
-            a.seed += 131u32
-            let home = g.eye.xz + heading(a.seed) * 34.0
-            spawn(mut a, g, h, w.trunks, i, home, false)
-        }
-        w.animals[i] = a
-        return
-    }
-    let predator = a.kind == WOLF || a.kind == SPIDER || a.kind == ASH
-    if a.stun > 0.0 {
-        a.stun = max(0.0, a.stun - dt)
-        a.flash = max(0.0, a.flash - 3.6 * dt)
-        let next = a.p.xz + a.push * dt
-        let p = vec3(next.x, footing(g, h, a.kind, next), next.y)
-        if abs(a.p.y - p.y) < 0.35 && !blocked(w.trunks, g, p, a.kind) {
-            a.p = p
-        }
-        a.push = a.push * max(0.0, 1.0 - 8.3 * dt)
-        w.animals[i] = a
-        return
-    }
-    let toward = gap / max(0.001, distance)
-    let flank = vec2(-toward.y, toward.x)
-    let pause = w.clock * 0.55 + 13.0 * hash(a.seed + 11u32)
-    let drift = heading(a.seed + pause.floor().trunc_i32().to_u32())
-    let mut speed = 0.46 * ramp(-0.34, 0.68, pause.sin())
-    let mut aim = drift + (a.home - a.p.xz) * 0.21
-    let mut aside = vec2(0.0)
-    let mut alarm = false
-    let mut danger = vec2(0.0)
-    a.alert = max(0.0, a.alert - dt)
-    a.flash = max(0.0, a.flash - 3.6 * dt)
-    let previous = a.bite
-    a.bite = max(0.0, a.bite - dt)
-    a.voice -= dt
-    for j in 0usize..w.animals.len() {
-        if i == j {
-            continue
-        }
-        let other = w.animals[j]
-        let q = a.p.xz - other.p.xz
-        let r = dot(q, q)
-        if r > 64.0 || other.health <= 0.0 || other.kind == 0 {
-            continue
-        }
-        if r < 2.9 {
-            aside = aside + q * ((2.9 - r) / max(r, 0.16))
-        }
-        if other.kind == a.kind && j / 3usize == i / 3usize {
-            if other.alert > 4.8 && a.alert < 0.5 {
-                alarm = true
-            }
-            if r > 15.0 {
-                aim = aim - q * 0.23
-            }
-        }
-        if a.kind == STAG && (other.kind == WOLF || other.kind == ASH) {
-            danger = danger + q / max(0.15, r)
-        }
-    }
-    let range = if a.kind == SPIDER {
-        7.0
-    } else if a.kind == ASH {
-        9.2
-    } else {
-        8.3 + 9.8 * (1.0 - daylight)
-    }
-    if alarm {
-        a.alert = 3.1
-    }
-    let vertical = abs(player.y - 1.68 - a.p.y)
-    if predator && distance < range && vertical < 4.2 && !g.creative {
-        if a.alert <= 0.0 && a.voice < 11.0 {
-            a.voice = 0.0
-        }
-        a.alert = 5.4
-    }
-    let pan = -dot(toward, vec2(g.yaw.cos(), g.yaw.sin()))
-    let audible = clamp(1.0 - (player - a.p).len() / 24.0, 0.0, 1.0) * ramp(10.0, 3.0, vertical)
-    if a.kind == STAG {
-        if distance < 3.11 || danger.len() > 0.1 {
-            a.alert = max(a.alert, 2.35)
-        }
-        if a.alert > 0.0 {
-            speed = 3.83 + 1.15 * hash(a.seed)
-            aim = danger * 22.0 - toward + drift * 0.36
-        } else if distance < 5.0 {
-            speed = 0.0
-        }
-    } else if a.alert > 0.0 && !g.creative {
-        let offset = (i % 3usize).to_f32() - 1.0
-        aim = toward + flank * (offset * 0.54 * ramp(2.1, 6.0, distance))
-        let bite_range = if a.kind == SPIDER {
-            1.54
-        } else {
-            1.86
-        }
-        speed = if a.kind == SPIDER {
-            2.68
-        } else if a.kind == BOAR {
-            3.23
-        } else {
-            3.92
-        }
-        if distance < bite_range + 0.36 && a.bite == 0.0 && vertical < 1.47 {
-            a.bite = if a.kind == SPIDER {
-                1.94
-            } else {
-                1.84
-            }
-            animal_sound(mut sound, a.kind, 0.59, pan)
-        }
-        if a.bite > 1.4 {
-            speed = if distance > bite_range * 0.75 {
-                2.4
-            } else {
-                0.0
-            }
-        } else if previous > 1.4 && distance < bite_range && vertical < 1.47 {
-            let mid = (a.p + player) * 0.5
-            if !blocked(w.trunks, g, vec3(mid.x, a.p.y, mid.z), a.kind) && density(g.cuts, h, mid) > 0.0 {
-                bite(mut w, mut a, mut sound, toward, pan)
-            }
-        } else if distance < bite_range * 0.84 {
-            speed = 0.0
-        }
-    }
-    if a.voice < 0.0 && audible > 0.0 {
-        if i % 3usize == 0usize || a.alert > 0.0 {
-            animal_sound(mut sound, a.kind, 0.36 * audible, pan)
-        }
-        a.voice = 8.3 + 16.0 * hash(a.seed + w.clock.trunc_i32().to_u32())
-    }
-    if distance < 1.09 {
-        aside = aside - toward * 4.0
-    }
-    if aside.len() > 0.8 {
-        speed = max(speed, 0.85)
-    }
-    let goal = aim + aside * 0.68
-    if goal.len() > 0.001 && speed > 0.025 {
-        let facing = goal.normalize()
-        let right = vec2(-a.dir.y, a.dir.x)
-        let lateral = dot(facing, right)
-        let turn = if dot(a.dir, facing) < -0.05 {
-            if lateral < 0.0 {
-                -1.0
-            } else {
-                1.0
-            }
-        } else {
-            lateral
-        }
-        let rate = if a.alert > 0.0 {
-            8.4
-        } else {
-            2.1
-        }
-        a.dir = (a.dir + right * (turn * rate * dt)).normalize()
-        speed *= 0.28 + 0.72 * max(0.0, dot(a.dir, facing))
-    }
-    a.speed = mix(a.speed, speed, min(1.0, 8.6 * dt))
-    let step = a.speed * dt
-    let next = a.p.xz + a.dir * step
-    let y = footing(g, h, a.kind, next)
-    let look = next + a.dir * 0.41
-    let p = vec3(next.x, y, next.y)
-    if abs(a.p.y - y) < 0.4 && abs(footing(g, h, a.kind, look) - y) < 0.399 && !blocked(w.trunks, g, vec3(look.x, y, look.y), a.kind) {
-        a.p = p
-        let old = a.gait
-        a.gait += step * if a.kind == SPIDER {
-            10.3
-        } else {
-            4.71
-        } / a.scale
-        if old < 3.14159 && a.gait >= 3.14159 && distance < 13.0 {
-            animal_sound(mut sound, 9, audible * min(a.speed * 0.12, 0.4), pan)
-        }
-        if a.gait >= 6.283185 {
-            a.gait -= 6.283185
-        }
-    } else if a.speed > 0.025 {
-        let left = vec2(-a.dir.y, a.dir.x)
-        let side = if i % 2usize == 0usize {
-            left
-        } else {
-            -left
-        }
-        a.dir = (a.dir + side * (10.7 * dt)).normalize()
-        a.speed *= 0.72
-        a.home = a.p.xz + side * 1.5
-    }
-    let dx = footing(g, h, a.kind, a.p.xz + vec2(0.33, 0.0)) - footing(g, h, a.kind, a.p.xz - vec2(0.33, 0.0))
-    let dz = footing(g, h, a.kind, a.p.xz + vec2(0.0, 0.33)) - footing(g, h, a.kind, a.p.xz - vec2(0.0, 0.33))
-    let slope = vec2(dx, dz) / 0.66
-    a.slope = slope / max(1.0, slope.len() * 1.55)
-    w.animals[i] = a
-}
-
-pub fn step(mut w: Wild, mut g: Game, h: [f32], mut input: Input, mut sound: Sound, dt: f32, daylight: f32, eat: bool) {
+pub fn tick(mut w: Wild, g: Game, h: [f32], mut input: Input, dt: f32, m: Moment, eat: bool) {
     w.notice = 0
     if dt <= 0.0 {
         return
     }
     w.clock += dt
-    survival(mut w, g, input, mut sound, eat, dt)
-    w.guard = defend(mut w.host, g, mut input, mut sound, w.phase, dt)
-    let mut phase = w.phase
-    let mut locked = w.swing
-    fight(mut w, g, mut input, mut sound, dt, mut phase, mut locked)
-    w.phase = phase
-    w.swing = locked
-    for i in 0usize..w.animals.len() {
-        steer(mut w, g, h, mut sound, i, dt, daylight)
+    senses.observe(mut w, g, h, g.realm == 1 || m.burial > 0.5, dt)
+    survival.survive(mut w, g, input, eat, dt)
+    combat.defend(mut w, g, mut input, dt)
+    combat.fight(mut w, g, mut input, dt)
+    w.mercy = max(0.0, w.mercy - dt)
+    w.tended -= dt
+    if w.tended <= 0.0 {
+        w.tended = 1.0
+        terrain.tend(mut w.land, g)
     }
-}
-
-// Local X follows the spine, Y points up, Z points to the animal's right.
-// A head, jaw or rotating limb can carry further details in its own frame.
-@copy
-struct Pose {
-    p: vec3,
-    x: vec3,
-    y: vec3,
-    z: vec3,
-    size: f32,
-    fine: bool,
-    material: f32,
-}
-
-fn at(b: Pose, p: vec3) -> vec3 {
-    b.p + (b.x * p.x + b.y * p.y + b.z * p.z) * b.size
-}
-
-fn pivot(b: Pose, p: vec3, yaw: f32, pitch: f32) -> Pose {
-    let ahead = b.x * yaw.cos() + b.z * yaw.sin()
-    let z = b.z * yaw.cos() - b.x * yaw.sin()
-    let x = ahead * pitch.cos() + b.y * pitch.sin()
-    Pose { p: at(b, p), x, y: cross(z, x), z, ..b }
-}
-
-// Quantized pigment occupies the whole part of each channel. Fractional
-// local coordinates keep the fine coat pattern attached to each moving limb.
-fn emit(mut v: [f32], mut m: Mesh, b: Pose, local: vec3, n: vec3, c: vec3) {
-    let p = at(b, local)
-    if b.material == 49.0 || b.material == 50.0 {
-        let rgb = c * 1024.0 + vec3(0.5)
-        let packed = vec3(rgb.x.floor(), rgb.y.floor(), rgb.z.floor()) + vec3(0.5) + local * 0.2
-        vertex(mut v, mut m, p, n, vec4(b.material, packed))
-    } else {
-        vertex(mut v, mut m, p, n, vec4(b.material, c))
-    }
-}
-
-// Each section carries its station, vertical offset and two semiaxes.
-// The tangent to the changing profile gives a continuous normal across
-// haunches and shoulders, even where the cross section changes rapidly.
-fn profile_mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, profile: [vec4], top: vec3, belly: vec3, sides: usize, region: i32) {
-    let angle = 6.2831853 / sides.to_f32()
-    let turn = vec2(angle.cos(), angle.sin())
-    let base = m.vertex
-    let end = profile.len() - 1usize
-    emit(mut v, mut m, b, vec3(profile[0].xy, 0.0), -b.x, top)
-    emit(mut v, mut m, b, vec3(profile[end].xy, 0.0), b.x, top)
-    for j in 1usize..end {
-        let row = profile[j]
-        let tangent = profile[j + 1usize] - profile[j - 1usize]
-        let start = m.vertex
-        let mut dir = vec2(1.0, 0.0)
-        for i in 0usize..sides {
-            let local = vec3(row.x, row.y + dir.x * row.w, dir.y * row.z)
-            let along = b.x * tangent.x + b.y * (tangent.y + tangent.w * dir.x) + b.z * (tangent.z * dir.y)
-            let norm = cross(b.z * (dir.x * row.z) - b.y * (dir.y * row.w), along).normalize()
-            let color = pigment(region, local, dir.x, top, belly)
-            emit(mut v, mut m, b, local, norm, color)
-            join_ring(mut ids, mut m, base, start, j, end, sides, i)
-            dir = vec2(dir.x * turn.x - dir.y * turn.y, dir.y * turn.x + dir.x * turn.y)
+    gait.navigate(mut w, g, h)
+    for b in 0usize..w.bands.len() {
+        band.turn_over(mut w, g, h, b, dt)
+        if w.bands[b].size > 0usize && alive(w.animals[being.leader(w, b)]) {
+            rally(mut w, g, h, b, m, dt)
         }
     }
+    for i in 0usize..HEADS {
+        if w.animals[i].form != 0 {
+            live(mut w, g, h, i, m, dt)
+        }
+    }
+    life.answer(mut w, dt)
+    w.menace += (quarrel.pressure(w) - w.menace) * min(1.0, 2.5 * dt)
 }
 
-// A tapered volume can turn into a spindle of muscle, a narrow hock,
-// a tuft of fur or an ivory tine, without changing the skeleton.
-fn spindle(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, a: vec3, d: vec3, r: vec3, coat: vec3) {
-    let axis = d - a
-    let len = axis.len()
-    if len < 0.0001 {
+// What a band agrees on.
+fn rally(mut w: Wild, g: Game, h: [f32], b: usize, m: Moment, dt: f32) {
+    w.bands[b].cowed = max(0.0, w.bands[b].cowed - dt)
+    quarrel.embolden(mut w, b, m)
+    match w.bands[b].errand {
+        Errand.Harry => {
+            quarrel.harry(mut w, b, dt)
+            return
+        },
+        Errand.Hunt | Errand.Feed => pack.lead(mut w, b, dt),
+        _ => life.sing(mut w, b, m, dt),
+    }
+    w.bands[b].until -= dt
+    if w.bands[b].until <= 0.0 && !pack.scheme(mut w, b, m) {
+        life.decide(mut w, g, h, b, m)
+    }
+}
+
+// One animal for one step.
+fn live(mut w: Wild, g: Game, h: [f32], i: usize, m: Moment, dt: f32) {
+    let before = w.animals[i].clock
+    if !alive(w.animals[i]) {
+        flesh.moulder(mut w, i, dt)
+        pack.ravens(mut w, i, m, dt)
+        if w.animals[i].speed > 0.0 {
+            let _ = gait.travel(mut w, g, h, i, dt)
+        }
         return
     }
-    let dir = axis / len
-    let lateral = if abs(dir.y) > 0.985 {
-        cross(dir, vec3(0.0, 0.0, 1.0))
-    } else {
-        cross(dir, vec3(0.0, 1.0, 0.0))
-    }
-    let side = lateral.normalize()
-    let x = b.x * dir.x + b.y * dir.y + b.z * dir.z
-    let z = b.x * side.x + b.y * side.y + b.z * side.z
-    let frame = Pose { p: at(b, a), x, y: cross(z, x), z, ..b }
-    let tail = vec4(len, 0.0, 0.0, 0.0)
-    let size = r.xy
-    let tip = r.z
-    let detail = b.fine && r.x > 0.018
-    let sides = if detail && r.x > 0.087 {
-        16usize
-    } else if detail {
-        8usize
-    } else if b.fine {
-        6usize
-    } else {
-        4usize
-    }
-    if detail {
-        let shape = [vec4(0.0), vec4(0.105 * len, 0.0, size * 0.697), vec4(0.34 * len, 0.0, size), vec4(0.632 * len, 0.0, size * (0.35 + 0.61 * tip)), vec4(0.884 * len, 0.0, size * (0.07 + 0.569 * tip)), tail]
-        loft(mut v, mut ids, mut m, frame, shape, coat, coat * 0.79, sides)
-    } else {
-        let shape = [vec4(0.0), vec4(0.247 * len, 0.0, size), vec4(0.773 * len, 0.0, size * (0.19 + 0.756 * tip)), tail]
-        loft(mut v, mut ids, mut m, frame, shape, coat, coat * 0.77, sides)
-    }
-}
-
-pub fn oval(mut v: [f32], mut ids: [u32], mut m: Mesh, a: vec3, b: vec3, width: f32, depth: f32, color: vec3) {
-    let world = Pose {
-        p: vec3(0.0),
-        x: vec3(1.0, 0.0, 0.0),
-        y: vec3(0.0, 1.0, 0.0),
-        z: vec3(0.0, 0.0, 1.0),
-        size: 1.0,
-        fine: true,
-        material: 45.0,
-    }
-    spindle(mut v, mut ids, mut m, world, a, b, vec3(width, depth, 1.0), color)
-}
-
-fn limb(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, a: vec3, d: vec3, width: f32, tip: f32, coat: vec3) {
-    let join = (d - a) * 0.155
-    spindle(mut v, mut ids, mut m, b, a - join, d + join, vec3(width, width, tip), coat)
-}
-
-fn marking(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, p: vec3, size: vec3, coat: vec3) {
-    let dx = vec3(size.x, 0.0, 0.0)
-    spindle(mut v, mut ids, mut m, b, p - dx, p + dx, vec3(size.z, size.y, 1.0), coat)
-}
-
-// A single skin bends from rump to throat. Tilt each cross section around
-// the spine so the brisket and shoulder stay connected when grazing.
-fn section(row: vec4, axis: vec2, dir: vec2) -> vec3 {
-    vec3(row.xy + axis * dir.x, dir.y * row.z)
-}
-
-fn join_ring(mut ids: [u32], mut m: Mesh, base: usize, start: usize, j: usize, end: usize, sides: usize, i: usize) {
-    let k = start + i
-    let next = start + (i + 1usize) % sides
-    if j == 1usize {
-        face(mut ids, mut m, base, next, k)
-    } else {
-        face(mut ids, mut m, k - sides, next - sides, k)
-        face(mut ids, mut m, k, next - sides, next)
-    }
-    if j + 1usize == end {
-        face(mut ids, mut m, base + 1usize, k, next)
-    }
-}
-
-// Group tapered guard hairs along the coat's natural fall. Keep their normals
-// continuous with the undercoat for clean silhouettes in grazing light.
-fn fringe(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, p: vec3, n: vec3, trail: vec3, radius: f32, tint: vec3) {
-    let edge = cross(n, trail).normalize() * radius
-    let root = p - n * radius * 0.39
-    let tip = p + trail
-    let world = b.x * n.x + b.y * n.y + b.z * n.z
-    let start = m.vertex
-    emit(mut v, mut m, b, root - edge, world, tint * 0.87)
-    emit(mut v, mut m, b, root + edge, world, tint)
-    emit(mut v, mut m, b, tip, world, tint * 1.34)
-    face(mut ids, mut m, start, start + 1usize, start + 2usize)
-}
-
-fn pelt(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, a: Animal, rows: [vec4], tilt: f32, coat: vec3, belly: vec3) {
-    let stag = a.kind == STAG
-    let boar = a.kind == BOAR
-    let sides = if b.fine {
-        24usize
-    } else {
-        10usize
-    }
-    let angle = 6.2831853 / sides.to_f32()
-    let turn = vec2(angle.cos(), angle.sin())
-    let base = m.vertex
-    let end = rows.len() - 1usize
-    let mut axis = [vec2(0.0); 20]
-    for i in 0usize..rows.len() {
-        let bend = tilt * ramp(7.0, 15.0, i.to_f32())
-        axis[i] = vec2(-bend.sin(), bend.cos()) * rows[i].w
-    }
-    emit(mut v, mut m, b, vec3(rows[0].xy, 0.0), -b.x, belly)
-    emit(mut v, mut m, b, vec3(rows[end].xy, 0.0), b.x, coat)
-    for j in 1usize..end {
-        let row = rows[j]
-        let station = j.to_f32()
-        let neck = ramp(8.0, 13.0, station)
-        let mut dir = vec2(1.0, 0.0)
-        let start = m.vertex
-        for i in 0usize..sides {
-            let p = section(rows[j], axis[j], dir)
-            let along = section(rows[j + 1usize], axis[j + 1usize], dir) - section(rows[j - 1usize], axis[j - 1usize], dir)
-            let arc = vec3(0.0, 0.0, dir.x * row.z) - vec3(axis[j] * dir.y, 0.0)
-            let n = cross(arc, along).normalize()
-            let k = a.seed + j.to_u32() * 53u32 + i.to_u32() * 331u32
-            let wash = dir.x + 0.088 * (hash(k) - 0.5)
-            let throat = if stag {
-                0.024
-            } else {
-                0.26
-            }
-            let underside = ramp(-0.38 + neck * throat, -0.85 + neck * throat, wash)
-            let saddle = ramp(if stag {
-                0.63
-            } else {
-                0.09
-            }, 1.02, wash)
-            let mantle = if stag {
-                0.32
-            } else {
-                0.68
-            }
-            let bib = if stag {
-                0.58
-            } else {
-                0.91
-            }
-            let back = coat * (1.0 - mantle * saddle) * (1.0 - 0.29 * neck)
-            let tint = back + (belly * (1.0 - neck * (1.0 - bib)) - back) * underside
-            let rump = if stag {
-                ramp(3.8, 1.15, station) * ramp(0.72, 0.24, wash)
-            } else {
-                0.0
-            }
-            let color = (tint + (belly * 1.16 - tint) * rump) * (0.92 + 0.19 * hash(k + 11u32))
-            emit(mut v, mut m, b, p, b.x * n.x + b.y * n.y + b.z * n.z, color)
-            join_ring(mut ids, mut m, base, start, j, end, sides, i)
-            dir = vec2(dir.x * turn.x - dir.y * turn.y, dir.y * turn.x + dir.x * turn.y)
-        }
-    }
-    if !b.fine {
+    pass(mut w.animals[i], dt)
+    flesh.bleed(mut w, i, dt)
+    if !alive(w.animals[i]) {
         return
     }
-    let amount = if stag {
-        191usize
-    } else {
-        431usize
-    }
-    for i in 0usize..amount {
-        let k = a.seed + i.to_u32() * 131u32
-        let j = 2usize + i % 13usize
-        let ridge = i % 3usize == 0usize
-        let theta = if ridge {
-            (hash(k) - 0.5) * 0.78
-        } else {
-            6.2831853 * hash(k)
-        }
-        let dir = vec2(theta.cos(), theta.sin())
-        let start = section(rows[j], axis[j], dir)
-        let along = section(rows[j + 1usize], axis[j + 1usize], dir) - start
-        let p = start + along * hash(k + 1u32)
-        let n = cross(section(rows[j], axis[j], vec2(-dir.y, dir.x)) - vec3(rows[j].xy, 0.0), along).normalize()
-        let raised = if boar {
-            0.048
-        } else if stag {
-            0.008
-        } else {
-            0.026
-        }
-        let height = 0.004 + raised * ramp(0.73, 1.0, dir.x) * ramp(4.0, 9.0, j.to_f32())
-        let trail = (n * height - along.normalize() * if stag {
-            0.034
-        } else {
-            0.065
-        } - vec3(0.0, 0.023 * (1.0 - abs(dir.x)), 0.0)) * (0.41 + hash(k + 2u32))
-        let shade = coat * 0.726 + (belly * 0.672 - coat * 0.726) * ramp(-0.506, -0.793, dir.x)
-        fringe(mut v, mut ids, mut m, b, p, n, trail, if boar {
-            0.0024
-        } else {
-            0.0031
-        }, shade)
-    }
-}
-
-const LEG: i32 = -1
-
-fn pigment(region: i32, p: vec3, up: f32, top: vec3, belly: vec3) -> vec3 {
-    if region == SPIDER {
-        let chevron = (p.x + 0.58 * abs(p.z)) * 44.0
-        let band = ramp(-0.29, 0.82, chevron.cos()) * ramp(0.21, 0.72, up)
-        let stripe = ramp(0.018, 0.072, abs(p.z)) * ramp(0.277, 0.169, abs(p.z))
-        return top * (0.43 + 0.289 * up) + belly * (band * stripe)
-    }
-    if region == LEG {
-        let stocking = ramp(0.089, 0.52, p.x)
-        return (top + (belly - top) * stocking) * (0.919 + 0.083 * up)
-    }
-    if region == 0 {
-        let wash = ramp(-0.76, -0.12, up)
-        return (belly + (top - belly) * wash) * (1.0 - 0.16 * abs(up))
-    }
-    let wolf = region == WOLF || region == ASH
-    let distal = ramp(0.106, 0.285, p.x)
-    let orbit = vec2((p.x - 0.101) * 11.8, (p.y - 0.025) * 16.0)
-    let rim = ramp(0.79, 0.31, orbit.len())
-    let arch = ramp(0.041, 0.083, abs(p.z)) * ramp(0.029, 0.058, p.y) * ramp(0.104, 0.063, p.y) * ramp(0.085, 0.021, abs(p.x - 0.086))
-    let mask = if wolf {
-        0.428
-    } else {
-        0.187
-    }
-    let brow = top * (0.937 - mask * max(0.0, up) - rim * 0.459)
-    let ivory = ramp(-0.294, 0.086, up) * ramp(0.381, 0.093, up) * distal
-    let cheek = ramp(0.428, -0.379, up) * ramp(0.093, 0.012, p.x)
-    let light = if wolf {
-        max(0.78 * arch, max(0.76 * cheek, 0.882 * ivory))
-    } else {
-        max(arch * 0.32, ivory * 0.69)
-    }
-    let wash = max(light, ramp(-0.131, -0.759, up) * (0.59 + distal * 0.332))
-    brow + (belly - brow) * wash
-}
-
-fn loft(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, profile: [vec4], top: vec3, belly: vec3, sides: usize) {
-    profile_mesh(mut v, mut ids, mut m, b, profile, top, belly, sides, 0)
-}
-
-// The stance part travels at the same speed as the ground. On the return
-// stroke the toes fold, rise, then extend before landing heel first.
-fn stride(phase: f32, speed: f32) -> vec2 {
-    let cycle = phase * 0.15915494
-    let t = cycle - cycle.floor()
-    let run = ramp(0.88, 2.7, speed)
-    let stance = 0.606 - 0.224 * run
-    let reach = 0.667 * stance * ramp(0.04, 0.48, speed)
-    if t < stance {
-        return vec2(reach * (1.0 - 2.0 * t / stance), 0.0)
-    }
-    let swing = (t - stance) / (1.0 - stance)
-    let step = 4.0 * swing * (1.0 - swing)
-    vec2(reach * (2.0 * ramp(0.0, 1.0, swing) - 1.0), step * step * (0.091 + 0.109 * run) * ramp(0.04, 0.48, speed))
-}
-
-fn legs(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, a: Animal, coat: vec3, belly: vec3, lift: f32) {
-    let stag = a.kind == STAG
-    let boar = a.kind == BOAR
-    let hoof = stag || boar
-    let height = if stag {
-        1.031
-    } else if boar {
-        0.562
-    } else {
-        0.666
-    }
-    let span = if stag {
-        0.458
-    } else if boar {
-        0.329
-    } else {
-        0.369
-    }
-    let run = ramp(0.92, 2.4, a.speed)
-    let dark = vec3(0.051, 0.032, 0.019)
-    let horn = Pose { material: 45.0, ..b }
-    for i in 0usize..4usize {
-        let front = i < 2usize
-        let side = (i % 2usize).to_f32() * 2.0 - 1.0
-        let x = if front {
-            span
-        } else {
-            -span
-        }
-        let z = side * if stag {
-            0.133
-        } else if boar {
-            0.127
-        } else {
-            0.104
-        }
-        let offset = if front {
-            0.0
-        } else {
-            1.55 + 1.59 * run
-        }
-        let step = stride(a.gait + offset + side * 1.570796, a.speed)
-        let rest = side * if front {
-            0.047
-        } else {
-            -0.069
-        } * (1.0 - ramp(0.08, 0.43, a.speed))
-        let toe = x + step.x + rest + if front {
-            0.031
-        } else {
-            -0.076
-        }
-        let terrain = dot(b.x.xz * toe + b.z.xz * z, a.slope) - b.x.y * toe - b.z.y * z
-        let sole = terrain + step.y - lift
-        let reach = max(0.19, height - sole)
-        let shin = (reach - 0.078) * 1.09
-        let joint = if front {
-            -0.029
-        } else if stag {
-            0.143
-        } else {
-            0.098
-        }
-        let ankle = toe - x - 0.044 - step.y * 0.21
-        let knee = joint + ankle * 0.39 + step.y * 0.53
-        let hock = if front {
-            ankle * 0.81 + 0.009 + step.y * 0.24
-        } else {
-            ankle * 0.78 - if stag {
-                0.088
-            } else {
-                0.069
-            }
-        }
-        let width = if front {
-            0.101
-        } else if stag {
-            0.124
-        } else {
-            0.107
-        }
-        let thick = if front {
-            0.104
-        } else if stag {
-            0.196
-        } else {
-            0.139
-        }
-        let bone = if stag {
-            0.026
-        } else {
-            0.034
-        }
-        let stocking = if stag {
-            coat * 0.58
-        } else if boar {
-            coat * 0.51
-        } else {
-            belly * 0.68
-        }
-        let upper = Pose { p: at(b, vec3(x, height, z)), x: -b.y, y: b.x, ..b }
-        let rows = [vec4(-0.201, 0.0, 0.0, 0.0), vec4(-0.13, -joint * 0.14, width * 0.69, thick * 0.67), vec4(-0.032, 0.0, width * 0.94, thick * 0.97), vec4(shin * 0.104, knee * 0.14, width, thick), vec4(shin * 0.21, knee * 0.4, width * 0.92, thick * 0.84), vec4(shin * 0.316, knee * 0.825, width * 0.73, thick * 0.616), vec4(shin * 0.39, knee, width * 0.56, thick * 0.49), vec4(shin * 0.456, knee * 0.78 + hock * 0.22, width * 0.52, thick * 0.425), vec4(shin * 0.551, knee * 0.44 + hock * 0.56, bone * 1.49, thick * 0.289), vec4(shin * 0.635, knee * 0.12 + hock * 0.88, bone * 1.22, bone * 1.33), vec4(shin * 0.681, hock, bone * 1.34, bone * 1.642), vec4(shin * 0.734, hock * 0.78 + ankle * 0.22, bone * 1.06, bone * 1.17), vec4(shin * 0.806, hock * 0.48 + ankle * 0.52, bone * 0.87, bone), vec4(shin * 0.858, hock * 0.219 + ankle * 0.781, bone, bone * 1.14), vec4(reach - 0.078, ankle, bone * 1.19, bone * 1.31), vec4(reach - 0.047, ankle * 0.49 + (toe - x) * 0.51, bone, bone * 1.14), vec4(reach - 0.021, toe - x, 0.0, 0.0)]
-        let sides = if b.fine {
-            14usize
-        } else {
-            6usize
-        }
-        profile_mesh(mut v, mut ids, mut m, upper, rows, coat, stocking, sides, LEG)
-        let foot = pivot(b, vec3(toe, sole, z), 0.0, -step.y * 1.25)
-        if hoof {
-            let hoof_frame = Pose { material: 45.0, ..foot }
-            for j in 0usize..2usize {
-                let spread = (j.to_f32() - 0.5) * 0.048
-                let cloven = pivot(hoof_frame, vec3(0.0, 0.0, spread), spread * 2.2, 0.0)
-                let shell = [vec4(-0.062, 0.02, 0.0, 0.0), vec4(-0.046, 0.038, 0.02, 0.034), vec4(-0.017, 0.041, 0.026, 0.042), vec4(0.024, 0.032, 0.023, 0.033), vec4(0.058, 0.018, 0.017, 0.018), vec4(0.076, 0.006, 0.0, 0.0)]
-                loft(mut v, mut ids, mut m, cloven, shell, dark * 1.68, dark * 0.32, if b.fine {
-                    8usize
-                } else {
-                    4usize
-                })
-            }
-            if b.fine {
-                let dew = vec3(x + ankle - 0.031, sole + 0.112, z + side * 0.021)
-                limb(mut v, mut ids, mut m, horn, dew, dew + vec3(-0.019, -0.041, 0.0), 0.013, 0.24, dark)
-            }
-        } else {
-            marking(mut v, mut ids, mut m, foot, vec3(0.0, 0.047, 0.0), vec3(0.078, 0.046, 0.059), stocking)
-            for j in 0usize..4usize {
-                let side_toe = j.to_f32() - 1.5
-                let tip = vec3(0.071 - 0.022 * abs(side_toe), 0.032, 0.029 * side_toe)
-                marking(mut v, mut ids, mut m, foot, tip, vec3(0.049, 0.031, 0.02), stocking * 0.86)
-                if b.fine {
-                    limb(mut v, mut ids, mut m, Pose { material: 45.0, ..foot }, tip + vec3(0.037, 0.0, 0.0), tip + vec3(0.057, -0.018, 0.0), 0.007, 0.2, dark)
-                }
-            }
-        }
-    }
-}
-
-fn curve(path: [vec3], t: f32) -> vec3 {
-    let u = 1.0 - t
-    path[0] * (u * u * u) + path[1] * (3.0 * u * u * t) + path[2] * (3.0 * u * t * t) + path[3] * (t * t * t)
-}
-
-// Sweep a continuous taper along the beam and each tine. Their roots
-// overlap the beam by a full radius, without visible joints at the forks.
-fn tine(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, path: [vec3], radius: f32, steps: usize, ochre: vec3, ivory: vec3) {
-    let base = m.vertex
-    for j in 0usize..steps {
-        let t = j.to_f32() / steps.to_f32()
-        let center = curve(path, t)
-        let tangent = (curve(path, t + 0.015) - curve(path, t - 0.015)).normalize()
-        let across = cross(tangent, vec3(1.0, 0.0, 0.0)).normalize()
-        let rise = cross(tangent, across)
-        let r = radius * (1.0 - t * (0.52 + 0.48 * t))
-        let color = ochre + (ivory - ochre) * ramp(0.02, 0.96, t)
-        let mut arm = vec2(1.0, 0.0)
-        for i in 0usize..6usize {
-            let normal = rise * arm.y + across * arm.x
-            let n = b.x * normal.x + b.y * normal.y + b.z * normal.z
-            let shade = if i % 2usize == 0usize {
-                0.85
-            } else {
-                1.0
-            }
-            emit(mut v, mut m, b, center + normal * r, n, color * shade)
-            let k = base + j * 6usize + i
-            let next = base + j * 6usize + (i + 1usize) % 6usize
-            if j + 1usize < steps {
-                face(mut ids, mut m, k, next, k + 6usize)
-                face(mut ids, mut m, k + 6usize, next, next + 6usize)
-            } else {
-                face(mut ids, mut m, k, next, base + steps * 6usize)
-            }
-            arm = vec2(arm.x * 0.5 - arm.y * 0.8660254, arm.y * 0.5 + arm.x * 0.8660254)
-        }
-    }
-    emit(mut v, mut m, b, path[3], b.y, ivory)
-}
-
-fn antler(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, side: f32) {
-    let ivory = vec3(0.71, 0.543, 0.351)
-    let ochre = vec3(0.173, 0.095, 0.042)
-    let axis = vec3(1.0 + side * 0.021, 1.0, side)
-    let beam = [vec3(-0.026, 0.093, 0.059) * axis, vec3(-0.042, 0.374, 0.187) * axis, vec3(-0.535, 0.477, 0.504) * axis, vec3(-0.234, 0.822 + side * 0.014, 0.292) * axis]
-    tine(mut v, mut ids, mut m, b, beam, 0.031, if b.fine {
-        14usize
-    } else {
-        7usize
-    }, ochre, ivory)
-    if b.fine {
-        for j in 0usize..9usize {
-            let t = 0.059 + j.to_f32() * 0.032
-            let p = curve(beam, t)
-            let center = p + vec3(0.007 * (j.to_f32() * 2.1).sin(), 0.0, 0.021 * side)
-            marking(mut v, mut ids, mut m, b, center, vec3(0.009, 0.012, 0.008), ochre * 1.21)
-        }
-    }
-    let tips = [vec3(0.142, 0.369, 0.087), vec3(0.059, 0.557, 0.261), vec3(-0.103, 0.715, 0.428), vec3(-0.478, 0.739, 0.457), vec3(-0.378, 0.861, 0.318)]
-    let stations = [0.162, 0.387, 0.57, 0.693, 0.829]
-    for i in 0usize..5usize {
-        let start = curve(beam, stations[i])
-        let end = tips[i] * axis
-        let bend = if i < 3usize {
-            0.049
-        } else {
-            -0.029
-        }
-        let control = vec3(bend, -0.028, side * 0.017)
-        let path = [start, start * 0.74 + end * 0.26 + control, start * 0.31 + end * 0.69 + control, end]
-        tine(mut v, mut ids, mut m, b, path, 0.019 - 0.0019 * i.to_f32(), if b.fine {
-            6usize
-        } else {
-            3usize
-        }, ochre, ivory)
-    }
-}
-
-// A hollow pinna has a rolled lip, dark shell and shorter pale hair
-// growing across the bowl. The open side can swivel to follow a sound.
-fn pinna(mut v: [f32], mut ids: [u32], mut m: Mesh, h: Pose, a: Animal, side: f32, time: f32, coat: vec3, belly: vec3) {
-    let deer = a.kind == STAG
-    let boar = a.kind == BOAR
-    let ear = pivot(h, vec3(-0.051, 0.075, side * if boar {
-        0.112
-    } else {
-        0.076
-    }), side * (0.26 + 0.1 * (time + side).sin()), 0.0)
-    let twitch = 0.14 * (time * 5.9 + side).sin() * ramp(0.58, 0.98, (time * 1.85 + side).sin())
-    let sweep = if deer {
-        0.82
-    } else if boar {
-        0.51
-    } else {
-        0.274 + 0.318 * min(1.0, a.alert)
-    }
-    let spread = side * (sweep + twitch + 0.084 * (time * 0.93 + side).sin())
-    let length = if deer {
-        0.221
-    } else if boar {
-        0.174
-    } else {
-        0.194
-    }
-    let width = if deer {
-        0.069
-    } else if boar {
-        0.066
-    } else {
-        0.074
-    }
-    let lift = vec3(0.0, spread.cos(), spread.sin())
-    let crosswise = vec3(0.0, -spread.sin(), spread.cos())
-    let inside = if boar {
-        vec3(0.246, 0.124, 0.109)
-    } else {
-        belly * 0.73
-    }
-    let sides = if h.fine {
-        24usize
-    } else {
-        8usize
-    }
-    let turn = 6.2831853 / sides.to_f32()
-    let step = vec2(turn.cos(), turn.sin())
-    let base = m.vertex
-    let axis = vec3(1.0, 0.0, 0.0)
-    let tip = if deer {
-        -0.097
-    } else if boar {
-        -0.028
-    } else {
-        -0.059
-    }
-    emit(mut v, mut m, ear, vec3(0.0), -ear.y, coat)
-    emit(mut v, mut m, ear, lift * length + axis * tip, ear.y, coat * 0.26)
-    let lobes = [0.0, 0.722, 1.0, 0.963, 0.824, 0.657, 0.474, 0.238]
-    for j in 1usize..8usize {
-        let start = m.vertex
-        let t = j.to_f32() * 0.125
-        let w = lobes[j] * width
-        let bend = tip * t * (1.53 - 0.53 * t)
-        let p = lift * (length * t) + axis * bend
-        let mut dir = vec2(1.0, 0.0)
-        for i in 0usize..sides {
-            let edge = dir.x
-            let front = dir.y
-            dir = vec2(dir.x * step.x - dir.y * step.y, dir.x * step.y + dir.y * step.x)
-            let cup = max(0.0, front)
-            let depth = 0.412 * front + 0.423 * edge * edge - 0.426 * cup * cup
-            let pos = p + crosswise * (edge * w) + axis * (depth * w)
-            let n = (axis * front + crosswise * (edge * (0.48 - 1.08 * cup)) + lift * (t * 0.66 - 0.21 - front * tip / length)).normalize()
-            let tint = coat * (0.66 - 0.38 * t)
-            let fur = tint + (inside - tint) * (ramp(0.239, 0.669, front) * ramp(1.0, 0.73, t) * ramp(0.04, 0.28, t))
-            emit(mut v, mut m, ear, pos, ear.x * n.x + ear.y * n.y + ear.z * n.z, fur * (1.0 - 0.72 * cup))
-            join_ring(mut ids, mut m, base, start, j, 8usize, sides, i)
-        }
-    }
-}
-
-fn eye(mut v: [f32], mut ids: [u32], mut m: Mesh, h: Pose, a: Animal, side: f32, time: f32, width: f32, coat: vec3) {
-    let wolf = a.kind == WOLF || a.kind == ASH
-    let boar = a.kind == BOAR
-    let origin = vec3(if wolf {
-        0.096
-    } else {
-        0.103
-    }, if boar {
-        0.014
-    } else {
-        0.028
-    }, width * side * if wolf {
-        0.668
-    } else {
-        0.766
-    })
-    let gaze = side * if wolf {
-        0.593
-    } else {
-        1.037
-    }
-    let orbit = pivot(h, origin, gaze, 0.078)
-    let eye = Pose { material: 51.0, ..orbit }
-    let blink = 1.0 - 0.925 * ramp(0.992, 0.9998, (time * 1.151).sin())
-    let dark = vec3(0.009, 0.005, 0.004)
-    let gold = if a.kind == ASH {
-        vec3(2.4, 0.24, 0.018)
-    } else if wolf {
-        vec3(0.871, 0.419, 0.044)
-    } else {
-        vec3(0.153, 0.057, 0.014)
-    }
-    let y = if boar {
-        0.011
-    } else if wolf {
-        0.012
-    } else {
-        0.015
-    }
-    let z = if boar {
-        0.019
-    } else if wolf {
-        0.022
-    } else {
-        0.026
-    }
-    let bowl = [vec4(-0.015, 0.0, 0.0, 0.0), vec4(-0.001, 0.0, z * 1.41, y * 1.54), vec4(0.008, 0.0, z * 1.23, y * 1.31), vec4(0.011, 0.0, 0.0, 0.0)]
-    loft(mut v, mut ids, mut m, orbit, bowl, coat * 0.193, coat * 0.33, 12usize)
-    let rings = [vec3(0.002, 1.097, 0.99), vec3(0.012, 1.0, 1.0), vec3(0.016, 0.719, 0.943), vec3(0.018, 0.525, 0.865), vec3(0.019, 0.489, 0.819), vec3(0.02, 0.365, if wolf {
-        0.57
-    } else {
-        0.365
-    }), vec3(0.0205, 0.317, if wolf {
-        0.501
-    } else {
-        0.28
-    })]
-    let base = m.vertex
-    let sides = if h.fine {
-        20usize
-    } else {
-        8usize
-    }
-    let turn = 6.2831853 / sides.to_f32()
-    let step = vec2(turn.cos(), turn.sin())
-    emit(mut v, mut m, eye, vec3(0.0), -eye.x, dark)
-    emit(mut v, mut m, eye, vec3(0.0215, 0.0, 0.0), eye.x, dark * 0.19)
-    for j in 0usize..rings.len() {
-        let ring = rings[j]
-        let start = m.vertex
-        let mut dir = vec2(1.0, 0.0)
-        for i in 0usize..sides {
-            let up = dir.x
-            let across = dir.y
-            dir = vec2(dir.x * step.x - dir.y * step.y, dir.x * step.y + dir.y * step.x)
-            let edge = ring.y * across
-            let shape = ring.z * up * (1.0 - 0.367 * edge * edge)
-            let p = vec3(ring.x, (shape * blink + side * edge * 0.171) * y, edge * z)
-            let n = (eye.x + eye.y * (shape * 0.719) + eye.z * (edge * 1.19)).normalize()
-            let iris = gold * (0.57 - 0.37 * up + 0.32 * hash(i.to_u32() + a.seed))
-            let tint = if j == 4usize || j == 5usize {
-                iris
-            } else {
-                dark * 0.317
-            }
-            emit(mut v, mut m, eye, p, n, tint)
-            join_ring(mut ids, mut m, base, start, j + 1usize, rings.len() + 1usize, sides, i)
-        }
-    }
-    if !h.fine {
+    let gallop = body(w, i).gallop
+    life.tire(mut w.animals[i], m, gallop, dt)
+    senses.sense(mut w, h, i, m, dt)
+    life.chime(mut w, i, dt)
+    voice.murmur(mut w, i, dt)
+    let arrived = gait.travel(mut w, g, h, i, dt)
+    if w.animals[i].stun > 0.0 {
         return
     }
-    let corner = vec3(0.003, -0.004, -side * z * 1.07)
-    let arch = vec3(0.025, y * blink * 0.954, 0.0)
-    let end = vec3(0.002, 0.008, side * z * 1.13)
-    let rim = [corner, arch + vec3(0.0, -0.003, -side * z * 0.58), arch + vec3(0.0, 0.006, side * z * 0.55), end]
-    tine(mut v, mut ids, mut m, Pose { material: 45.0, ..orbit }, rim, 0.0041, 7usize, dark, coat * 0.17)
-    let brow = [vec3(0.001, 0.002, -side * z * 1.03), arch + vec3(-0.004, 0.001, -side * z * 0.73), arch + vec3(-0.006, 0.014, side * z * 0.34), vec3(-0.009, 0.016, side * z * 1.56)]
-    tine(mut v, mut ids, mut m, orbit, brow, 0.0067, 8usize, coat * 0.471, coat * 0.9)
-    let duct = [corner, corner + vec3(-0.002, -0.003, -0.008 * side), corner + vec3(-0.011, -0.011, -0.016 * side), corner + vec3(-0.023, -0.016, -0.029 * side)]
-    tine(mut v, mut ids, mut m, orbit, duct, 0.0058, 5usize, dark, coat * 0.52)
-}
-
-// The bridge narrows in front of the eyes. A separate lower jaw carries the
-// dark lip, teeth and tongue so they follow its rotation through a bite.
-fn head(mut v: [f32], mut ids: [u32], mut m: Mesh, h: Pose, a: Animal, coat: vec3, belly: vec3, time: f32, stag_rack: bool, strike: f32) {
-    let deer = a.kind == STAG
-    let boar = a.kind == BOAR
-    let wolf = !deer && !boar
-    let bare = Pose { material: 45.0, ..h }
-    let wet = Pose { material: 52.0, ..h }
-    let dark = vec3(0.019, 0.011, 0.009)
-    let ivory = vec3(0.79, 0.693, 0.518)
-    let width = if boar {
-        0.182
-    } else if deer {
-        0.119
-    } else {
-        0.139
-    }
-    let length = if boar {
-        0.397
-    } else if deer {
-        0.342
-    } else {
-        0.291
-    }
-    let nose = if boar {
-        0.084
-    } else if deer {
-        0.054
-    } else {
-        0.048
-    }
-    let chin = if boar {
-        0.128
-    } else if deer {
-        0.082
-    } else {
-        0.071
-    }
-    let bridge = if wolf {
-        0.663
-    } else {
-        0.802
-    }
-    let face = [vec4(-0.19, 0.009, 0.0, 0.0), vec4(-0.155, 0.005, width * 0.62, 0.092), vec4(-0.121, 0.009, width * 0.834, 0.128), vec4(-0.082, 0.007, width * 0.96, 0.145), vec4(-0.036, 0.003, width, 0.153), vec4(0.011, -0.002, width * 0.987, 0.151), vec4(0.052, -0.008, width * 0.941, 0.144), vec4(0.084, -0.008, width * (bridge + 0.095), 0.132), vec4(0.108, -0.011, width * bridge, 0.115), vec4(0.135, -0.021, width * bridge * 0.901, 0.093), vec4(0.163, -0.034, chin, 0.077), vec4(length * 0.694, -0.04, nose * 1.229, 0.063), vec4(length * 0.807, -0.045, nose * 1.121, 0.061), vec4(length * 0.932, -0.05, nose * 1.018, 0.058), vec4(length, -0.052, nose * 0.853, 0.052), vec4(length + 0.019, -0.051, 0.0, 0.0)]
-    let sides = if h.fine {
-        24usize
-    } else {
-        10usize
-    }
-    profile_mesh(mut v, mut ids, mut m, h, face, coat, belly, sides, a.kind)
-    let open = if wolf {
-        0.018 + strike * 0.494 + min(1.0, a.alert) * 0.072
-    } else if boar {
-        strike * 0.128
-    } else {
-        0.009 * (time * 5.3).sin()
-    }
-    let jaw = pivot(h, vec3(0.061, -0.097, 0.0), 0.0, -open)
-    let distance = length - 0.063
-    let mandible = [vec4(-0.082, -0.009, 0.0, 0.0), vec4(-0.045, -0.017, chin * 0.86, 0.045), vec4(0.011, -0.019, chin * 1.07, 0.049), vec4(distance * 0.34, -0.016, chin * 0.903, 0.039), vec4(distance * 0.63, -0.019, nose * 1.02, 0.028), vec4(distance * 0.871, -0.018, nose * 0.909, 0.025), vec4(distance * 0.954, -0.017, nose * 0.76, 0.022), vec4(distance + 0.009, -0.019, 0.0, 0.0)]
-    loft(mut v, mut ids, mut m, jaw, mandible, belly * 0.59, belly * 0.88, if h.fine {
-        16usize
-    } else {
-        8usize
-    })
-    let flesh = Pose { material: 52.0, ..jaw }
-    let tip = vec3(length, -0.047, 0.0)
-    let pad = if boar {
-        vec3(0.201, 0.104, 0.084)
-    } else {
-        vec3(0.039, 0.033, 0.028)
-    }
-    let snout = pivot(wet, tip, 0.0, if boar {
-        0.19
-    } else {
-        -0.139
-    })
-    let faceplate = [vec4(-0.039, 0.0, 0.0, 0.0), vec4(-0.022, 0.007, nose * 0.87, nose * 0.612), vec4(-0.009, 0.005, nose * 1.094, nose * 0.738), vec4(0.007, 0.0, nose * 1.074, nose * 0.781), vec4(0.017, -0.002, nose * 0.923, nose * 0.674), vec4(0.022, -0.003, nose * 0.731, nose * 0.528), vec4(0.024, -0.003, 0.0, 0.0)]
-    loft(mut v, mut ids, mut m, snout, faceplate, pad, pad * 0.67, sides)
-    if wolf {
-        marking(mut v, mut ids, mut m, flesh, vec3(distance * 0.557, 0.006, 0.0), vec3(distance * 0.469, 0.013, nose * 0.893), dark)
-        marking(mut v, mut ids, mut m, wet, vec3(length * 0.63, -0.097, 0.0), vec3(length * 0.346, 0.013, nose), dark)
-        if open > 0.084 {
-            marking(mut v, mut ids, mut m, flesh, vec3(distance * 0.604, 0.017, 0.0), vec3(distance * 0.353, 0.014, nose * 0.713), vec3(0.28, 0.049, 0.053))
+    let a = w.animals[i]
+    if a.act == STRIKE && before < a.span * combat.CONTACT && a.clock >= a.span * combat.CONTACT {
+        if a.mark == PLAYER {
+            quarrel.contact(mut w, g, h, i)
+        } else if a.mark != NOBODY {
+            pack.maul(mut w, i)
         }
     }
-    for i in 0usize..2usize {
-        let side = i.to_f32() * 2.0 - 1.0
-        pinna(mut v, mut ids, mut m, h, a, side, time, coat, belly)
-        eye(mut v, mut ids, mut m, h, a, side, time, width, coat)
-        let duct = pivot(snout, vec3(0.02, nose * 0.075, side * nose * 0.529), side * 0.34, 0.0)
-        marking(mut v, mut ids, mut m, duct, vec3(0.0), vec3(0.004, nose * 0.208, nose * 0.173), dark * 0.076)
-        let lip = [vec3(0.149, -0.095, chin * 0.633 * side), vec3(length * 0.573, -0.098, nose * 1.011 * side), vec3(length * 0.968, -0.111, nose * 0.958 * side), vec3(length + 0.017, -0.097, 0.0)]
-        tine(mut v, mut ids, mut m, wet, lip, if wolf {
-            0.0052
-        } else {
-            0.0037
-        }, 9usize, dark * 0.38, dark * 0.41)
-        if deer && stag_rack {
-            let rack = Pose { size: h.size * (0.876 + 0.197 * hash(a.seed + 71u32)), ..bare }
-            antler(mut v, mut ids, mut m, rack, side)
-            marking(mut v, mut ids, mut m, bare, vec3(-0.031, 0.144, side * 0.081), vec3(0.039, 0.018, 0.036), vec3(0.229, 0.143, 0.067))
-        }
-        if boar {
-            let tooth = [vec3(0.206, -0.126, 0.073 * side), vec3(0.301, -0.146, 0.161 * side), vec3(0.309, -0.064, 0.208 * side), vec3(0.223, 0.012, 0.203 * side)]
-            tine(mut v, mut ids, mut m, bare, tooth, 0.032, 12usize, vec3(0.264, 0.164, 0.051), ivory)
-        }
-        if wolf && h.fine {
-            if open > 0.059 {
-                let fang = [vec3(0.249, -0.089, side * 0.047), vec3(0.252, -0.111, side * 0.049), vec3(0.245, -0.132, side * 0.049), vec3(0.238, -0.141, side * 0.046)]
-                tine(mut v, mut ids, mut m, bare, fang, 0.012, 7usize, ivory * 0.57, ivory)
-                let lower = [vec3(0.167, 0.005, side * 0.043), vec3(0.179, 0.022, side * 0.043), vec3(0.182, 0.041, side * 0.041), vec3(0.18, 0.051, side * 0.038)]
-                tine(mut v, mut ids, mut m, Pose { material: 45.0, ..jaw }, lower, 0.01, 7usize, ivory * 0.51, ivory)
-                for j in 0usize..4usize {
-                    let tooth = vec3(0.15 + 0.018 * j.to_f32(), -0.1, (0.059 - 0.003 * j.to_f32()) * side)
-                    limb(mut v, mut ids, mut m, bare, tooth, tooth + vec3(-0.004, -0.017, 0.0), 0.007, 0.093, ivory)
-                }
+    match w.animals[i].mode {
+        Mode.Warn | Mode.Charge | Mode.Circle | Mode.Press | Mode.Withdraw => quarrel.brawl(mut w, g, h, i, m, arrived, dt),
+        _ => if quarrel.provoked(w, i, m) {
+            quarrel.confront(mut w, i)
+        } else if !fear.react(mut w, g, h, i, arrived, dt) {
+            match w.bands[a.band].errand {
+                Errand.Hunt => pack.hunt(mut w, i, arrived, dt),
+                Errand.Feed => pack.feast(mut w, i, arrived, dt),
+                _ => life.pass_time(mut w, g, h, i, m, arrived, dt),
             }
-            let jowl = [vec4(-0.183, -0.059, 0.0, 0.0), vec4(-0.138, -0.045, 0.047, 0.059), vec4(-0.071, -0.033, 0.065, 0.081), vec4(0.005, -0.027, 0.058, 0.074), vec4(0.066, -0.021, 0.039, 0.054), vec4(0.123, -0.036, 0.0, 0.0)]
-            let cheek = pivot(h, vec3(0.0, -0.013, side * 0.096), -side * 0.177, 0.0)
-            loft(mut v, mut ids, mut m, cheek, jowl, coat * 1.046, belly * 0.79, 14usize)
-            for j in 0usize..108usize {
-                let k = a.seed + j.to_u32() * 43u32
-                let theta = 2.7 * (hash(k) - 0.5)
-                let n = vec3(0.0, theta.sin(), side * theta.cos())
-                let p = vec3(-0.114 + hash(k + 1u32) * 0.133, -0.038, 0.0) + n * 0.053
-                let trail = vec3(-0.036, -0.031 * hash(k + 5u32), side * (0.017 + 0.012 * hash(k + 4u32))) * (0.57 + hash(k + 3u32) * 0.63)
-                fringe(mut v, mut ids, mut m, cheek, p, n, trail, 0.0023, coat + (belly - coat) * ramp(0.22, -0.87, n.y))
-            }
-        }
-    }
-}
-
-// Stout femora, a short patella, a slender tibia and hinged tarsus give
-// the feet a second bend as alternating groups of four leave the ground.
-fn spider_leg(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, a: Animal, j: usize, side: f32, strike: f32, shell: vec3, copper: vec3, deep: vec3) {
-    let k = j.to_f32()
-    let x = 0.307 - 0.133 * k
-    let spread = 0.568 - 0.419 * k
-    let step = stride(a.gait + k * 3.14159 + side * 1.571 + 0.52 * k, a.speed)
-    let rear = if j == 0usize {
-        strike
-    } else {
-        0.0
-    }
-    let reach = abs(spread)
-    let swing = step.x * 0.457 + rear * 0.149
-    let high = step.y * 0.629 + rear * 0.289
-    let root = vec3(x, 0.331, 0.123 * side)
-    let hip = vec3(x + spread * 0.154, 0.356 + rear * 0.041, 0.343 * side)
-    let knee = vec3(x + spread * 0.458 + swing * 0.51, 0.627 + high * 0.48 + 0.035 * reach, side * (0.671 - 0.136 * reach))
-    let heel = vec3(x + spread * 0.897 + swing, 0.199 + high, side * (0.926 - 0.283 * reach))
-    let toe = vec3(x + spread + swing, high, side * (1.039 - 0.305 * reach))
-    let tibia = heel - knee
-    let femur = knee - hip
-    limb(mut v, mut ids, mut m, b, root, hip, 0.081, 0.813, deep)
-    limb(mut v, mut ids, mut m, b, hip, knee - femur * 0.062, 0.062, 0.671, shell)
-    limb(mut v, mut ids, mut m, b, knee + tibia * 0.058, heel, 0.047, 0.585, deep)
-    let foot = [heel - tibia * 0.084, heel + tibia * 0.118, toe - vec3(spread * 0.074, -0.023, 0.001), toe]
-    tine(mut v, mut ids, mut m, b, foot, 0.028, if b.fine {
-        7usize
-    } else {
-        4usize
-    }, shell, deep * 0.55)
-    let joint = knee - femur * 0.092
-    marking(mut v, mut ids, mut m, b, knee, vec3(0.053, 0.044, 0.049), deep * 1.61)
-    if !b.fine {
-        return
-    }
-    limb(mut v, mut ids, mut m, b, knee - femur * 0.253, joint, 0.057, 0.917, copper * 0.43)
-    limb(mut v, mut ids, mut m, b, knee + tibia * 0.113, knee + tibia * 0.209, 0.05, 0.892, copper * 1.16)
-    limb(mut v, mut ids, mut m, b, heel - tibia * 0.103, heel, 0.032, 0.892, copper * 0.85)
-    let lateral = cross(tibia, vec3(1.0, 0.0, 0.0)).normalize()
-    let across = cross(lateral, tibia).normalize()
-    for i in 0usize..74usize {
-        let seed = a.seed + j.to_u32() * 343u32 + i.to_u32() * 59u32
-        let t = 0.13 + 0.739 * hash(seed)
-        let theta = 6.2831853 * hash(seed + 3u32)
-        let n = lateral * theta.cos() + across * theta.sin()
-        let p = knee + tibia * t + n * (0.047 - 0.019 * t)
-        let trail = n * (0.009 + 0.017 * hash(seed + 4u32)) + tibia * 0.081
-        fringe(mut v, mut ids, mut m, b, p, n, trail, 0.0026, if t < 0.26 {
-            copper
-        } else {
-            shell * 0.61
-        })
-    }
-}
-
-fn spider(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, a: Animal, time: f32) {
-    let shell = vec3(0.072, 0.072, 0.069) + vec3(0.33, 0.04, 0.009) * a.flash
-    let copper = vec3(0.295, 0.133, 0.054) * (0.761 + 0.51 * hash(a.seed + 18u32))
-    let deep = vec3(0.034, 0.027, 0.034) + vec3(0.28, 0.06, 0.01) * a.flash
-    let strike = ramp(1.72, 1.41, a.bite) * ramp(1.13, 1.41, a.bite)
-    let sides = if b.fine {
-        26usize
-    } else {
-        10usize
-    }
-    let back = pivot(b, vec3(-0.263, 0.419 + time.sin() * 0.014, 0.0), 0.0, -0.126 + 0.117 * strike)
-    let mut opisthosoma = [vec4(0.0); 23]
-    for i in 0usize..23usize {
-        let t = i.to_f32() / 22.0
-        let radius = (3.14159265 * t).sin() * (1.12 - 0.251 * t)
-        opisthosoma[i] = vec4(-0.39 * (t * 3.14159265).cos(), 0.0, 0.299 * radius, 0.268 * radius)
-    }
-    profile_mesh(mut v, mut ids, mut m, back, opisthosoma, shell, copper, sides, SPIDER)
-    let front = pivot(b, vec3(0.156 + strike * 0.081, 0.358 + strike * 0.069, 0.0), 0.0, strike * 0.129)
-    let carapace = [vec4(-0.239, 0.0, 0.0, 0.0), vec4(-0.197, -0.011, 0.184, 0.108), vec4(-0.124, -0.002, 0.226, 0.159), vec4(-0.03, 0.009, 0.249, 0.184), vec4(0.063, 0.012, 0.237, 0.183), vec4(0.156, 0.008, 0.208, 0.161), vec4(0.227, 0.0, 0.171, 0.135), vec4(0.267, 0.006, 0.121, 0.091), vec4(0.29, 0.0, 0.0, 0.0)]
-    loft(mut v, mut ids, mut m, front, carapace, shell * 0.67, deep, sides)
-    if b.fine {
-        for i in 0usize..299usize {
-            let k = a.seed + i.to_u32() * 31u32
-            let theta = 6.2831853 * hash(k)
-            let t = 0.12 + 0.736 * hash(k + 1u32)
-            let p = (3.14159265 * t).sin() * (1.12 - 0.251 * t)
-            let pos = vec3(-0.39 * (t * 3.14159265).cos(), 0.268 * p * theta.cos(), 0.299 * p * theta.sin())
-            let n = pos.normalize()
-            let trail = n * (0.019 + 0.022 * hash(k + 2u32)) + vec3(-0.043, 0.0, 0.0)
-            fringe(mut v, mut ids, mut m, back, pos, n, trail, 0.0027, shell)
-        }
-    }
-    for i in 0usize..2usize {
-        let side = i.to_f32() * 2.0 - 1.0
-        let edge = vec3(1.0, 1.0, side)
-        for j in 0usize..4usize {
-            spider_leg(mut v, mut ids, mut m, b, a, j, side, strike, shell, copper, deep)
-            let pos = [vec3(0.262, 0.066, 0.046), vec3(0.243, 0.061, 0.113), vec3(0.163, 0.118, 0.139), vec3(0.119, 0.096, 0.183)][j]
-            let orb = pivot(front, pos * edge, side * (0.211 + j.to_f32() * 0.312), 0.343)
-            let radius = [0.043, 0.029, 0.026, 0.019][j]
-            let eye = vec3(radius)
-            marking(mut v, mut ids, mut m, orb, vec3(-0.012, 0.0, 0.0), eye * 1.271, deep * 0.32)
-            marking(mut v, mut ids, mut m, orb, vec3(0.0), eye, vec3(1.476, 0.205, 0.019))
-            if b.fine {
-                let lens = Pose { material: 51.0, ..orb }
-                marking(mut v, mut ids, mut m, lens, vec3(radius * 0.472, 0.0, 0.0), eye * vec3(0.561, 0.723, 0.696), deep * 0.236)
-            }
-        }
-        let base = vec3(0.146, -0.038, 0.158) * edge
-        let reach = vec3(0.273 + 0.081 * strike, -0.137 + 0.091 * strike, 0.243) * edge
-        let end = reach + vec3(0.132, -0.098, -0.096) * edge
-        limb(mut v, mut ids, mut m, front, base, reach, 0.054, 0.86, shell)
-        limb(mut v, mut ids, mut m, front, reach, end, 0.047, 0.537, copper * 0.71)
-        let fang = vec3(0.296, -0.134, 0.082 + 0.029 * strike) * edge
-        limb(mut v, mut ids, mut m, front, vec3(0.188, -0.027, 0.071) * edge, fang, 0.068, 0.974, deep)
-        let hook = [fang + vec3(-0.023, 0.031, 0.0), fang + vec3(0.071, -0.011, 0.007) * edge, fang + vec3(0.046, -0.099, -0.031) * edge, fang + vec3(0.009, -0.111, -0.07) * edge]
-        tine(mut v, mut ids, mut m, front, hook, 0.031, 9usize, copper, vec3(0.459, 0.249, 0.128))
-    }
-}
-
-fn mammal(mut v: [f32], mut ids: [u32], mut m: Mesh, b: Pose, a: Animal, time: f32, lift: f32, stag_rack: bool) {
-    let deer = a.kind == STAG
-    let boar = a.kind == BOAR
-    let ash = a.kind == ASH
-    let pale = hash(a.seed + 21u32)
-    let pigment = if deer {
-        vec3(0.391, 0.145, 0.048) + vec3(0.074, 0.071, 0.062) * pale
-    } else if boar {
-        vec3(0.151, 0.083, 0.039) + vec3(0.047) * pale
-    } else if ash {
-        vec3(0.089, 0.066, 0.071)
-    } else {
-        vec3(0.168, 0.144, 0.127) + vec3(0.239, 0.204, 0.156) * pale
-    }
-    let coat = pigment * (0.87 + 0.27 * hash(a.seed + 84u32)) + vec3(0.223, 0.028, 0.009) * a.flash
-    let belly = if deer {
-        vec3(0.734, 0.544, 0.341)
-    } else if boar {
-        vec3(0.232, 0.138, 0.081)
-    } else if ash {
-        vec3(0.431, 0.109, 0.032)
-    } else {
-        vec3(0.701, 0.623, 0.501)
-    }
-    let high = if deer {
-        1.022
-    } else if boar {
-        0.594
-    } else {
-        0.684
-    }
-    let breath = 1.0 + 0.014 * (time * 2.3).sin()
-    let size = if deer {
-        1.0
-    } else if boar {
-        0.831
-    } else {
-        0.804
-    }
-    let wide = if deer {
-        0.243
-    } else if boar {
-        0.287
-    } else {
-        0.205
-    }
-    let deep = if deer {
-        0.289
-    } else if boar {
-        0.304
-    } else {
-        0.229
-    }
-    let waist = if boar {
-        1.0
-    } else if deer {
-        0.893
-    } else {
-        0.817
-    }
-    let strike = ramp(1.72, 1.4, a.bite) * ramp(1.11, 1.4, a.bite)
-    let alert = min(1.0, a.alert * 2.0)
-    let idle = (1.0 - alert) * max(0.0, 1.0 - a.speed)
-    let feed = idle * ramp(0.52, 0.956, (time * 0.72 - 1.61).sin())
-    let sway = 0.029 * time.sin() - strike * 0.151 - 0.251 * a.stun
-    let yaw = 0.424 * idle * (0.763 * time).sin() + 0.042 * alert * (time * 3.7).sin()
-    let pitch = if deer {
-        -0.312 - feed * 0.976
-    } else if boar {
-        -0.351 + strike * 0.341 - feed * 0.24
-    } else {
-        -0.12 + 0.132 * alert
-    }
-    let gait = min(1.0, a.speed * 0.54) * (a.gait * 2.0 + 0.67).sin()
-    let tilt = sway + gait * 0.036 + if deer {
-        1.103 - 2.31 * feed
-    } else if boar {
-        0.015 - 0.225 * feed
-    } else {
-        0.623 - 0.147 * alert
-    }
-    let start = vec2(0.128 * size, high)
-    let arc = if deer {
-        0.088
-    } else {
-        0.062
-    }
-    let extension = if deer {
-        0.075
-    } else if boar {
-        0.036
-    } else {
-        0.049 + 0.023 * strike
-    }
-    let neck = if deer {
-        0.117
-    } else if boar {
-        0.178
-    } else {
-        0.142
-    }
-    let mut rows = [vec4(0.0); 20]
-    rows[0] = vec4(-0.731 * size, high + 0.018, 0.0, 0.0)
-    rows[1] = vec4(-0.714 * size, high + 0.012, wide * 0.445, deep * 0.436)
-    rows[2] = vec4(-0.671 * size, high + 0.009, wide * 0.713, deep * 0.716)
-    rows[3] = vec4(-0.592 * size, high + 0.019, wide * 0.907, deep * 0.885)
-    rows[4] = vec4(-0.471 * size, high + 0.025, wide * 0.976, deep * 0.954)
-    rows[5] = vec4(-0.317 * size, high + 0.036, wide * 0.934, deep * (0.55 + waist * 0.379))
-    rows[6] = vec4(-0.166 * size, high + 0.029, wide * waist, deep * waist)
-    rows[7] = vec4(-0.021 * size, high + 0.003, wide * breath, deep * breath)
-    rows[8] = vec4(start, wide * breath, deep * 1.063)
-    let mut center = start
-    for i in 9usize..20usize {
-        let station = i.to_f32()
-        let angle = tilt * ramp(7.0, 15.0, station - 0.5)
-        let distance = if i <= 14usize {
-            arc
-        } else {
-            extension
-        }
-        center = center + vec2(angle.cos(), angle.sin()) * distance
-        let narrow = ramp(9.5, 17.0, station)
-        let shoulder = 1.0 + 0.051 * ramp(9.0, 11.0, station)
-        let r = wide + (neck - wide) * narrow
-        let depth = deep * shoulder * 1.077 + (neck * 1.154 - deep * shoulder * 1.077) * narrow
-        let taper = 1.0 - ramp(17.0, 19.0, station)
-        rows[i] = vec4(center, r * taper, depth * taper)
-    }
-    pelt(mut v, mut ids, mut m, b, a, rows, tilt, coat, belly)
-    legs(mut v, mut ids, mut m, b, a, coat, belly, lift)
-    let h = pivot(b, vec3(rows[18].xy, 0.0), yaw, pitch + sway - 0.043 * gait)
-    head(mut v, mut ids, mut m, h, a, coat, belly, time, stag_rack, strike)
-    let hip = vec3(-0.631 * size, high + 0.131, 0.0)
-    let swish = (0.089 + 0.146 * alert) * (time * 1.87).sin() + 0.077 * min(1.0, a.speed) * a.gait.sin()
-    if deer {
-        let plume = hip + vec3(-0.152, 0.216 * alert - 0.168, swish * 0.32)
-        spindle(mut v, mut ids, mut m, b, hip, plume, vec3(0.062, 0.047, 0.43), coat * 0.571)
-    } else if boar {
-        let plume = hip + vec3(-0.108, -0.237, swish)
-        let path = [hip, hip + vec3(-0.159, -0.056, 0.0), plume + vec3(-0.032, 0.079, 0.0), plume]
-        tine(mut v, mut ids, mut m, b, path, 0.024, 8usize, coat, coat * 0.42)
-        spindle(mut v, mut ids, mut m, b, plume + vec3(-0.018, 0.046, 0.0), plume + vec3(0.021, -0.054, 0.0), vec3(0.023, 0.017, 0.055), coat * 0.42)
-    } else {
-        let tail = pivot(b, hip, 3.1415926 + swish, -0.728 + alert * 0.284 + 0.087 * gait)
-        let plume = [vec4(-0.061, 0.0, 0.0, 0.0), vec4(0.01, 0.0, 0.072, 0.068), vec4(0.119, 0.019, 0.081, 0.085), vec4(0.237, 0.006, 0.087, 0.095), vec4(0.354, -0.034, 0.092, 0.11), vec4(0.481, -0.071, 0.083, 0.096), vec4(0.581, -0.094, 0.058, 0.061), vec4(0.673, -0.098, 0.0, 0.0)]
-        loft(mut v, mut ids, mut m, tail, plume, coat * 0.512, belly * 0.708, if b.fine {
-            14usize
-        } else {
-            8usize
-        })
-    }
-}
-
-fn pose(a: Animal, fine: bool) -> Pose {
-    let pitch = dot(a.slope, a.dir) * 0.76 + 0.25 * ramp(0.93, 1.14, a.stun)
-    let x = vec3(a.dir.x, pitch, a.dir.y).normalize()
-    let side = vec3(-a.dir.y, 0.0, a.dir.x)
-    let normal = cross(side, x)
-    let collapse = ramp(0.0, 0.58, a.down)
-    let angle = collapse * 1.44 + a.gait.sin() * 0.028 * min(1.0, a.speed) + a.stun * 0.17 * (a.stun * 12.0).sin()
-    let y = normal * angle.cos() + side * angle.sin()
-    let z = cross(x, y)
-    let lift = min(1.0, a.speed * 0.67) * (0.033 - 0.033 * (a.gait * 2.0).cos())
-    let dip = if a.kind == SPIDER {
-        0.338
-    } else {
-        0.171
-    }
-    let p = a.p + vec3(0.0, (lift + collapse * dip) * a.scale, 0.0)
-    let size = a.scale * (1.0 - ramp(1.13, 1.81, a.down))
-    Pose {
-        p,
-        x,
-        y,
-        z,
-        size,
-        fine,
-        material: if a.kind == SPIDER {
-            50.0
-        } else {
-            49.0
         },
     }
 }
 
-// Approximate the missing diffuse light under the nearest bodies. The
-// long axis follows the spine and falloff follows the slope at the feet.
-pub fn contacts(w: Wild, eye: vec3) -> [vec4; 8] {
-    let mut shadows = [vec4(0.0); 8]
-    let mut ranges = [576.0; 4]
-    for i in 0usize..w.animals.len() {
-        let a = w.animals[i]
-        let distance = (a.p - eye).len_sq()
-        if a.kind == 0 || distance >= ranges[3] || a.down >= 1.78 {
-            continue
-        }
-        let mut k = 3usize
-        while k > 0usize && distance < ranges[k - 1usize] {
-            ranges[k] = ranges[k - 1usize]
-            shadows[k * 2usize] = shadows[k * 2usize - 2usize]
-            shadows[k * 2usize + 1usize] = shadows[k * 2usize - 1usize]
-            k -= 1usize
-        }
-        ranges[k] = distance
-        let radius = a.scale * (1.0 - ramp(1.13, 1.81, a.down)) * ramp(576.0, 324.0, distance)
-        shadows[k * 2usize] = vec4(a.p, radius)
-        shadows[k * 2usize + 1usize] = vec4(a.dir, a.slope)
+// Time wears everything off: acts end, wits return and tempers cool.
+fn pass(mut a: Animal, dt: f32) {
+    a.clock += dt
+    a.since += dt
+    a.hold = max(0.0, a.hold - dt)
+    a.rest = max(0.0, a.rest - dt)
+    a.stun = max(0.0, a.stun - dt)
+    a.anger = max(0.0, a.anger - 0.5 * dt)
+    let heed = if a.mode != Mode.Calm {
+        1.0
+    } else if a.act == STAND || a.act == WATCH {
+        0.45
+    } else {
+        0.0
     }
-    shadows
+    a.heed += (heed - a.heed) * min(1.0, 4.0 * dt)
+    if a.span > 0.0 && a.clock >= a.span {
+        keep(mut a, STAND)
+    }
 }
 
-pub fn render(mut v: [f32], mut ids: [u32], mut m: Mesh, w: Wild, g: Game) {
-    for i in 0usize..w.animals.len() {
+fn drive(a: Animal) -> Drive {
+    Drive {
+        form: a.form,
+        at: a.p,
+        dir: a.dir,
+        turn: a.turn,
+        speed: a.speed,
+        scale: a.scale,
+        act: a.act,
+        clock: a.clock,
+        span: a.span,
+        look: a.look,
+        heed: a.heed,
+        fear: clamp(a.fright, 0.0, 1.0),
+        anger: a.anger,
+        vigor: a.health,
+        winded: a.winded,
+        blow: a.blow,
+        seed: a.seed,
+    }
+}
+
+// Seconds between two poses of a body this far away. Nobody can tell from a
+// distance, and posing costs more than everything the animal thinks.
+fn pause(far: f32) -> f32 {
+    if far < 40.0 {
+        0.0
+    } else if far < 80.0 {
+        0.03
+    } else {
+        0.06
+    }
+}
+
+/// Move every body to where its animal is, then let its feet be heard and its
+/// hide be struck.
+pub fn animate(mut w: Wild, mut herd: Herd, g: Game, h: [f32], dt: f32) {
+    for i in 0usize..HEADS {
+        w.animals[i].lag += dt
         let a = w.animals[i]
-        if a.kind == 0 || a.down > 1.78 {
+        if a.form != 0 && a.lag < pause((a.p - g.eye).len()) {
             continue
         }
-        let distance = (a.p - g.eye).len()
-        if distance > 49.0 {
-            continue
-        }
-        if (m.vertex + 12500usize) * 10usize >= v.len() || m.index + 75000usize >= ids.len() {
-            return
-        }
-        let clock = w.clock * 1.267 + hash(a.seed) * 6.28
-        let b = pose(a, distance < 16.0)
-        if a.kind == SPIDER {
-            spider(mut v, mut ids, mut m, b, a, clock)
-        } else {
-            mammal(mut v, mut ids, mut m, b, a, clock, (b.p.y - a.p.y) / a.scale, i % 3usize == 0usize)
+        w.animals[i].lag = 0.0
+        advance(mut herd, i, drive(a), g, h, a.lag)
+        if a.form != 0 {
+            let form = a.form.to_usize()
+            aim_at(mut w, i, herd.rigs[i], herd.plans[form])
+            voice.footfalls(mut w, g, h, i, herd.rigs[i].fell, herd.rigs[i].feet)
         }
     }
+}
+
+fn aim_at(mut w: Wild, i: usize, r: Rig, p: Plan) {
+    for k in 0usize..TARGETS {
+        let z = p.zones[k]
+        w.targets[i * TARGETS + k] = Target {
+            a: place(r, p, z.bone, z.a),
+            b: place(r, p, z.bone, z.b),
+            radius: z.radius * r.scale,
+            vital: z.vital,
+            bone: r.bone[z.bone],
+            joint: p.joint[z.bone],
+        }
+    }
+}
+
+// No two coats are alike. Ash wolves are bleached, winter coats are long and
+// hackles stand up in anger.
+fn guise(a: Animal, g: Game) -> Guise {
+    let shade = 0.9 + 0.2 * hash(a.seed)
+    let warmth = 0.05 * (hash(a.seed + 1u32) - 0.5)
+    let bleach = if a.form == WOLF && g.realm == 2 {
+        vec3(1.35, 1.3, 1.25)
+    } else {
+        vec3(1.0)
+    }
+    let cold = if g.realm == 0 && biome(a.p.xz + g.offset) == 2 {
+        0.18
+    } else {
+        0.0
+    }
+    Guise {
+        tint: bleach * vec3(shade + warmth, shade, shade - warmth),
+        shine: if !alive(a) {
+            0.0
+        } else if a.form == BOAR || a.form == BEAR {
+            0.5
+        } else {
+            1.0
+        },
+        wet: a.wet,
+        wound: a.wound,
+        spread: a.spread,
+        blood: a.blood,
+        loft: 1.0 + 0.4 * a.anger + cold - 0.25 * a.wet,
+    }
+}
+
+pub fn present(w: Wild, herd: Herd, g: Game, forward: vec3, mut bones: [f32], mut parts: [f32]) -> i32 {
+    let mut n = 0usize
+    for i in 0usize..HEADS {
+        n = draw(herd, i, guise(w.animals[i], g), g, forward, n, mut bones, mut parts)
+    }
+    n.to_i32()
 }

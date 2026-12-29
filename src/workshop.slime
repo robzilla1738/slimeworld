@@ -1,0 +1,53 @@
+//! What a survivor does besides building: resting by a fire, a pinned recipe,
+//! and doors and beds.
+
+use sandbox.{Game, Input, Tree}
+
+use crate.mesh.{Mesh}
+
+use crate.moment.{Moment}
+
+use crate.panels.{Hud}
+
+use crate.sound.{Sound}
+
+pub struct Shop {
+    /// The recipe row kept in sight, counted from one. Zero is none.
+    pub pinned: i32,
+}
+
+/// Runs once a frame before the world moves. It may take buttons away from
+/// `input`. Returns a notice, or zero.
+pub fn step(mut s: Shop, mut g: Game, h: [f32], trees: [Tree], mut input: Input, keys: [f32], now: Moment, mut sound: Sound) -> i32 {
+    0
+}
+
+/// What its notices say. Its own numbers are 3700 to 3799.
+pub fn says(id: i32) -> str {
+    ""
+}
+
+/// Drawn over the world, below the hotbar.
+pub fn overlay(mut p: Hud, mut q: [f32], s: Shop, g: Game) {}
+
+/// Added to the meshes that are built anew each frame.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Shop, g: Game, h: [f32], time: f32) {}
+
+/// Whether it wants a key or the wheel for itself in this frame, by its code.
+/// The game then leaves it alone. Asked only while the world is shown.
+pub fn claims(s: Shop, g: Game, key: i32) -> bool {
+    false
+}
+
+/// The player has come to another region: let go of everything that belongs to
+/// a place.
+pub fn leave(mut s: Shop) {}
+
+/// Sixty-four words of the save. Whatever they hold, `restore` must cope.
+pub fn keep(s: Shop, mut words: [u32]) {
+    words[0] = s.pinned.to_u32()
+}
+
+pub fn restore(mut s: Shop, words: [u32]) {
+    s.pinned = min(words[0], 200u32).to_i32()
+}

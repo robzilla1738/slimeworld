@@ -1,0 +1,78 @@
+//! The burning lights of a region and what each of them gives.
+
+use crate.catalogue.{
+    BRAZIER,
+    CANDLES,
+    CANDLE_RING,
+    CRYSTAL_LAMP,
+    FIRE,
+    FURNACE,
+    HEARTH,
+    LANTERN,
+    TORCH,
+}
+
+pub const LIMIT: usize = 4096
+
+pub struct Lamps {
+    pub count: usize,
+    pub cells: [u32; 4096],
+}
+
+pub fn empty() -> Lamps {
+    Lamps { count: 0usize, cells: [0u32; 4096] }
+}
+
+/// Keep the list true to a cell: called for every piece that is put, changed
+/// or taken away. A region with more lights than the list holds goes on
+/// showing the first of them.
+pub fn light(mut g: Lamps, cell: u32, burning: bool) {
+    for i in 0usize..g.count {
+        if g.cells[i] == cell {
+            if !burning {
+                g.count -= 1usize
+                g.cells[i] = g.cells[g.count]
+            }
+            return
+        }
+    }
+    if burning && g.count < LIMIT {
+        g.cells[g.count] = cell
+        g.count += 1usize
+    }
+}
+
+/// Colour in linear light, then how far it reaches in metres.
+pub fn glow(id: i32) -> vec4 {
+    match id {
+        LANTERN => vec4(1.0, 0.69, 0.38, 9.0),
+        FIRE => vec4(1.0, 0.52, 0.2, 12.0),
+        TORCH => vec4(1.0, 0.56, 0.24, 11.0),
+        CANDLES => vec4(1.0, 0.63, 0.32, 5.0),
+        BRAZIER => vec4(1.0, 0.45, 0.17, 12.0),
+        CANDLE_RING => vec4(1.0, 0.65, 0.35, 10.0),
+        CRYSTAL_LAMP => vec4(0.62, 0.55, 1.0, 9.0),
+        HEARTH => vec4(1.0, 0.5, 0.19, 11.0),
+        FURNACE => vec4(1.0, 0.42, 0.14, 6.0),
+        _ => vec4(0.0),
+    }
+}
+
+/// An open flame goes out under water, warms and keeps wolves away.
+pub fn flame(id: i32) -> bool {
+    id == FIRE || id == TORCH || id == CANDLES || id == BRAZIER || id == CANDLE_RING || id == HEARTH || id == FURNACE
+}
+
+test "lights come and go with their cells" {
+    let mut g = empty()
+    for i in 1u32..6u32 {
+        light(mut g, i, true)
+        light(mut g, i, true)
+    }
+    assert g.count == 5usize
+    light(mut g, 2u32, false)
+    light(mut g, 2u32, false)
+    light(mut g, 77u32, false)
+    assert g.count == 4usize && g.cells[1] == 5u32
+    assert glow(FIRE).w > glow(LANTERN).w && glow(3).w == 0.0 && flame(TORCH) && !flame(LANTERN)
+}

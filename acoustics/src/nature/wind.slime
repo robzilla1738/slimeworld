@@ -1,0 +1,254 @@
+//! Moving air. A squall crosses the listener from upwind to downwind, so
+//! each stand of trees around them swells in its turn. Needles sigh at a
+//! pitch set by the speed of the air, aspen leaves clatter, grass hisses,
+//! trunks complain, and the ears themselves roar once the air is fast.
+
+use crate.nature.dsp.{Bus, Filter, Tone, tune, pass, noise, chance, between, ramp, drift, strikes}
+
+use crate.nature.air.{Air, pan}
+
+/// Five stands of trees, a fifth of a turn apart.
+const STANDS: [vec2; 5] = [vec2(0.31, -0.951), vec2(0.996, -0.0), vec2(0.309, 0.951), vec2(-0.809, 0.588), vec2(-0.809, -0.588)]
+
+@copy
+struct Stand {
+    seed: u32,
+    needles: Filter,
+    tips: Filter,
+    leaves: Filter,
+    own: f32,
+    flutter: f32,
+    clatter: f32,
+    gain: vec2,
+}
+
+@copy
+struct Tuft {
+    seed: u32,
+    blades: Filter,
+    stir: f32,
+    level: f32,
+}
+
+@copy
+struct Lobe {
+    seed: u32,
+    roar: Filter,
+    rush: Filter,
+    buffet: vec2,
+    level: vec2,
+}
+
+@copy
+struct Creak {
+    age: f32,
+    seconds: f32,
+    wait: f32,
+    rate: f32,
+    strain: f32,
+    grip: f32,
+    wood: [Filter; 3],
+    tone: [Tone; 3],
+    gain: vec2,
+}
+
+pub struct Wind {
+    pub seed: u32,
+    squall: vec3,
+    trail: [f32; 1024],
+    cursor: usize,
+    stands: [Stand; 5],
+    tufts: [Tuft; 2],
+    ears: [Lobe; 2],
+    howl: [Filter; 2],
+    moan: vec2,
+    creaks: [Creak; 2],
+}
+
+fn earlier(w: Wind, seconds: f32, span: f32) -> f32 {
+    let back = clamp(seconds / span, 0.0, 1023.0).trunc_i32().to_usize()
+    w.trail[(w.cursor + 1024usize - back) % 1024usize]
+}
+
+pub fn blow(mut w: Wind, a: Air, mut bus: Bus, frames: usize) {
+    drift(mut w.squall.x, 0.23, a.span, mut w.seed)
+    drift(mut w.squall.y, 1.1, a.span, mut w.seed)
+    drift(mut w.squall.z, 4.7, a.span, mut w.seed)
+    w.cursor = (w.cursor + 1usize) % 1024usize
+    let swell = 0.23 * w.squall.x + 0.17 * w.squall.y + 0.08 * w.squall.z
+    w.trail[w.cursor] = a.gust * clamp(0.93 + swell, 0.25, 1.5)
+    let slope = 1.0 / frames.to_f32()
+    let above = a.open * a.ground + 0.32 * a.veil * a.ground
+    let broad = clamp(a.land[1] + 0.27 * a.land[0] + 0.21 * a.land[4] + 0.3 * a.land[5], 0.0, 1.0)
+    for i in 0usize..w.stands.len() {
+        if w.stands[i].seed == 0u32 {
+            w.stands[i].seed = 71u32 + i.to_u32() * 9176471u32
+        }
+        // Sound from upwind arrives as the squall is still on its way.
+        let local = earlier(w, 1.15 * (1.0 + dot(STANDS[i], a.downwind)), a.span)
+        trees(mut w.stands[i], a, STANDS[i], local, broad, above, mut bus, frames, slope)
+    }
+    let here = earlier(w, 1.2, a.span)
+    for i in 0usize..2usize {
+        if w.tufts[i].seed == 0u32 {
+            w.tufts[i].seed = 511u32 + i.to_u32() * 41u32
+            w.ears[i].seed = 907u32 + i.to_u32() * 7331u32
+        }
+    }
+    grass(mut w.tufts[0], a, here, above, vec2(0.93, 0.27), mut bus, frames, slope)
+    grass(mut w.tufts[1], a, here, above, vec2(0.27, 0.93), mut bus, frames, slope)
+    roar(mut w.ears[0], a, here, vec2(1.0, 0.07), mut bus, frames, slope)
+    roar(mut w.ears[1], a, here, vec2(0.07, 1.0), mut bus, frames, slope)
+    ridge(mut w, a, here, mut bus, frames, slope)
+    let strain = ramp(0.52, 1.05, here) * a.canopy * above
+    if strikes(0.42 * strain, a.span, mut w.seed) {
+        lean(mut w, a, here)
+    }
+    for i in 0usize..w.creaks.len() {
+        creak(mut w.creaks[i], a.dt, mut w.seed, mut bus, frames)
+    }
+}
+
+fn trees(mut stand: Stand, a: Air, toward: vec2, gust: f32, broad: f32, above: f32, mut bus: Bus, frames: usize, slope: f32) {
+    let mut s = stand
+    drift(mut s.own, 0.9, a.span, mut s.seed)
+    drift(mut s.flutter, 7.0, a.span, mut s.seed)
+    let force = max(0.0, gust * (1.0 + 0.19 * s.own))
+    let sigh = tune(360.0 + 780.0 * force + 45.0 * s.own, 0.8, a.dt)
+    let edge = tune(1300.0 + 1900.0 * force, 0.7, a.dt)
+    let bright = tune(3900.0 + 1300.0 * force, 0.85, a.dt)
+    let needles = 0.19 * force * sqrt(force) * (1.0 - 0.62 * broad)
+    let leaves = 0.085 * sqrt(force) * broad
+    let density = (70.0 + 1500.0 * force * force) * a.dt
+    let fade = 1.0 - min(0.5, 310.0 * a.dt)
+    let shake = clamp(0.62 + 0.3 * s.flutter, 0.12, 1.5)
+    let gain = pan(a, toward, 0.86) * (a.canopy * above)
+    let step = (gain - s.gain) * slope
+    for i in 0usize..frames {
+        let x = noise(mut s.seed)
+        let air = pass(mut s.needles, sigh, x).y
+        let y = pass(mut s.tips, edge, air).x + 0.13 * air
+        // Leaf stalks are flat, so the blades slap one another in clusters.
+        if chance(mut s.seed) < density {
+            s.clatter += chance(mut s.seed) * 0.6
+        }
+        s.clatter *= fade
+        let z = pass(mut s.leaves, bright, x * s.clatter).y
+        s.gain = s.gain + step
+        let sound = y * needles + z * leaves * shake
+        bus.dry[i] = bus.dry[i] + s.gain * sound
+        bus.wet[i] = bus.wet[i] + s.gain * (sound * 0.14)
+    }
+    stand = s
+}
+
+fn grass(mut tuft: Tuft, a: Air, gust: f32, above: f32, side: vec2, mut bus: Bus, frames: usize, slope: f32) {
+    let mut t = tuft
+    drift(mut t.stir, 2.6, a.span, mut t.seed)
+    let force = max(0.0, gust * (1.0 + 0.36 * t.stir))
+    let cover = 0.32 * a.land[0] + 0.12 * a.land[1] + 0.74 * a.land[3] + a.land[4] + 0.95 * a.land[5]
+    let dry = a.land[3] + 0.3 * a.land[1]
+    let level = 0.05 * force * sqrt(force) * cover * above * (1.0 - 0.6 * a.canopy) / (1.0 + 0.2 * a.height)
+    let step = (level - t.level) * slope
+    let tone = tune(1900.0 + 2300.0 * dry + 1500.0 * force - 500.0 * a.land[5], 0.75, a.dt)
+    for i in 0usize..frames {
+        let y = pass(mut t.blades, tone, noise(mut t.seed)).y
+        t.level += step
+        bus.dry[i] = bus.dry[i] + side * (y * t.level)
+    }
+    tuft = t
+}
+
+// Turbulence shed by the ears is deep and lurching. It takes over at a
+// sprint, in flight and on a bare summit.
+fn roar(mut lobe: Lobe, a: Air, gust: f32, side: vec2, mut bus: Bus, frames: usize, slope: f32) {
+    let mut e = lobe
+    drift(mut e.buffet.x, 1.7, a.span, mut e.seed)
+    drift(mut e.buffet.y, 9.0, a.span, mut e.seed)
+    let bare = 1.0 + 0.3 * min(4.0, max(0.0, a.height - 1.7) * 0.12)
+    let windward = 1.0 - 0.32 * dot(a.downwind, a.right) * (side.x - side.y)
+    let breeze = 7.5 * gust * bare * windward * (a.open + a.veil) * (1.0 - 0.45 * a.canopy)
+    let speed = sqrt(a.speed * a.speed * (1.0 - 0.6 * a.cave) + breeze * breeze)
+    let force = speed / 23.0
+    let lurch = clamp(0.72 + 0.3 * e.buffet.x + 0.2 * e.buffet.y, 0.08, 1.9)
+    let level = vec2(1.0, 0.052 * min(1.0, force)) * (0.62 * force * sqrt(force) * lurch * (1.0 - a.under))
+    let step = (level - e.level) * slope
+    let deep = tune(95.0 + 430.0 * force * (0.8 + 0.2 * lurch), 0.62, a.dt)
+    let high = tune(700.0 + 1900.0 * force, 0.6, a.dt)
+    for i in 0usize..frames {
+        let x = noise(mut e.seed)
+        let low = pass(mut e.roar, deep, x)
+        let rush = pass(mut e.rush, high, x).y
+        e.level = e.level + step
+        bus.dry[i] = bus.dry[i] + side * (low.x * e.level.x + rush * e.level.y)
+    }
+    lobe = e
+}
+
+// Edges of rock and ice whistle softly in the high, bare country.
+fn ridge(mut w: Wind, a: Air, gust: f32, mut bus: Bus, frames: usize, slope: f32) {
+    let bare = clamp(a.land[2] + 0.45 * a.land[3] * a.storm + 0.5 * a.veil, 0.0, 1.0)
+    let target = vec2(1.0, 0.8 + 0.2 * w.squall.y) * (0.42 * ramp(0.12, 1.1, gust) * bare * (a.open + a.veil))
+    let step = (target - w.moan) * slope
+    let low = tune(310.0 + 420.0 * gust, 15.0, a.dt)
+    let high = tune(505.0 + 610.0 * gust + 30.0 * w.squall.z, 19.0, a.dt)
+    for i in 0usize..frames {
+        w.moan = w.moan + step
+        let x = noise(mut w.seed)
+        let y = pass(mut w.howl[0], low, x).y * w.moan.x
+        let z = pass(mut w.howl[1], high, x).y * w.moan.y
+        let v = vec2(0.8 * y + 0.34 * z, 0.4 * y + 0.76 * z)
+        bus.dry[i] = bus.dry[i] + v
+        bus.wet[i] = bus.wet[i] + v * 0.3
+    }
+}
+
+fn lean(mut w: Wind, a: Air, gust: f32) {
+    let mut free = w.creaks.len()
+    for i in 0usize..w.creaks.len() {
+        if w.creaks[i].age >= w.creaks[i].seconds {
+            free = i
+        }
+    }
+    if free == w.creaks.len() {
+        return
+    }
+    let trunk = between(0.75, 1.35, mut w.seed)
+    let mut c = w.creaks[free]
+    c.age = 0.0
+    c.wait = 0.0
+    c.grip = 0.0
+    c.seconds = between(0.5, 1.7, mut w.seed)
+    c.rate = between(15.0, 38.0, mut w.seed)
+    c.strain = between(0.3, 1.1, mut w.seed)
+    c.tone = [tune(233.0 * trunk, 13.0, a.dt), tune(587.0 * trunk, 15.0, a.dt), tune(1130.0 * trunk, 11.0, a.dt)]
+    let near = between(0.35, 1.0, mut w.seed)
+    let stand = STANDS[(chance(mut w.seed) * 4.99).trunc_i32().to_usize()]
+    c.gain = pan(a, stand, 0.8) * (5.0 * near * near * gust)
+    w.creaks[free] = c
+}
+
+// Fibres stick and slip. Each release knocks the hollow trunk, and the
+// releases crowd together while the load is greatest.
+fn creak(mut creaker: Creak, dt: f32, mut seed: u32, mut bus: Bus, frames: usize) {
+    if creaker.age >= creaker.seconds {
+        return
+    }
+    let mut c = creaker
+    for i in 0usize..frames {
+        let u = min(1.0, c.age / c.seconds)
+        let load = 4.0 * u * (1.0 - u)
+        c.age += dt
+        c.wait -= dt
+        if c.wait <= 0.0 {
+            c.wait = (1.0 + 0.34 * noise(mut seed)) / (c.rate * (0.5 + c.strain * load))
+            c.grip = load * between(0.4, 1.0, mut seed)
+        }
+        let x = c.grip * noise(mut seed)
+        c.grip *= 1.0 - 900.0 * dt
+        let y = 0.6 * pass(mut c.wood[0], c.tone[0], x).y + pass(mut c.wood[1], c.tone[1], x).y + 0.5 * pass(mut c.wood[2], c.tone[2], x).y
+        bus.dry[i] = bus.dry[i] + c.gain * y
+        bus.wet[i] = bus.wet[i] + c.gain * (y * 0.5)
+    }
+    creaker = c
+}
