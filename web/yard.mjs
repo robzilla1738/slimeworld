@@ -83,7 +83,7 @@ function yard(gl,link,bind,scene,caster) {
       gl.enable(gl.BLEND)
       gl.blendFunc(gl.ZERO,gl.SRC_COLOR)
       run(tint,3,4)
-      gl.blendFunc(gl.ONE,gl.ONE)
+      gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_COLOR)
       run(gleam,3,4)
       gl.disable(gl.BLEND)
     }

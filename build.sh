@@ -38,26 +38,26 @@ wait "$zoo"
     printf '<script id="worklet" type="text/plain">'
     cat web/worklet.mjs
     printf '</script>\n'
-    node -e '
-      const fs = require("node:fs")
-      const manifest = require("./build/alpine.manifest.json")
-      const programs = {}
-      // The programs share most of their functions, so each is kept once.
-      const functions = new Map()
-      const parts = code => code.split(/(?<=\n}\n)/).map(f => {
-        if (!functions.has(f)) functions.set(f, functions.size)
-        return functions.get(f)
-      })
-      for (const entry of manifest.glsl_es.entry_points) {
-        const {file, textures, uniform_blocks} = entry
-        programs[entry.source_name.replace(/^__module_.*_[0-9]+_/, "")] = {textures,uniform_blocks,code:parts(fs.readFileSync("build/"+file,"utf8"))}
+    node --input-type=module -e '
+      import fs from "node:fs"
+      import {pack} from "./web/pack.mjs"
+      const read = name => JSON.parse(fs.readFileSync("build/"+name+".json"))
+      const manifest = read("alpine.manifest")
+      const sources = {}
+      for (const {source_name, file} of manifest.glsl_es.entry_points) {
+        sources[source_name.replace(/^__module_.*_[0-9]+_/, "")] = fs.readFileSync("build/"+file,"utf8")
       }
-      const bytes = require("./build/client.json").cpu_size_bytes
-      const engine = require("./build/engine.json").cpu_size_bytes
+      const {functions, programs} = pack(sources)
+      manifest.glsl_es.entry_points.forEach(({textures, uniform_blocks}, i) => {
+        const name = Object.keys(sources)[i]
+        programs[name] = {textures,uniform_blocks,code:programs[name]}
+      })
+      const bytes = read("client").cpu_size_bytes
+      const engine = read("engine").cpu_size_bytes
       const floats = manifest.uniforms[0].byte_size / 4
-      const {cpu_size_bytes, fields} = require("./build/studio.json")
+      const {cpu_size_bytes, fields} = read("studio")
       const studio = {bytes: cpu_size_bytes, ...Object.fromEntries(fields.map(f => [f.name, f.cpu_offset]))}
-      console.log(`<script type="module">\nconst bundle = ${JSON.stringify({functions:[...functions.keys()],programs,bytes,engine,floats,studio})}`)
+      console.log(`<script type="module">\nconst bundle = ${JSON.stringify({functions,programs,bytes,engine,floats,studio})}`)
     '
     cat web/yard.mjs web/pictures.mjs web/lamps.mjs web/device.mjs web/canvas.mjs web/host.mjs
     printf '</script>\n</html>\n'

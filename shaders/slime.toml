@@ -8,3 +8,4 @@ path = "src/lib.slime"
 
 [dependencies]
 light = { path = "light" }
+surface = { path = "surface" }
