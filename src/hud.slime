@@ -787,9 +787,11 @@ fn pad(mut p: Hud, mut q: [f32], flying: bool, pick: bool) {
     }
 }
 
-fn guide(mut q: [f32], x: f32, y: f32, w: f32, h: f32, touch: bool) {
+fn guide(mut q: [f32], x: f32, y: f32, w: f32, h: f32, touch: bool, creative: bool) {
     let count = if touch {
         12usize
+    } else if creative {
+        21usize
     } else {
         20usize
     }
@@ -805,22 +807,43 @@ fn guide(mut q: [f32], x: f32, y: f32, w: f32, h: f32, touch: bool) {
             1 => "Look",
             2 => "Jump / rise",
             3 => "Sneak / descend",
-            4 => "Mine or strike",
-            5 => "Guard or build",
+            4 => if creative {
+                "Break"
+            } else {
+                "Mine or strike"
+            },
+            5 => if creative {
+                "Place"
+            } else {
+                "Guard or build"
+            },
             6 => "Select slot",
-            7 => "Craft",
+            7 => if creative {
+                "Everything there is"
+            } else {
+                "Craft"
+            },
             8 => "Pause",
             9 => "Region map",
             10 => "Other row",
-            11 => "Eat a ration",
-            12 => "Throw spear",
+            11 => if creative {
+                "Every shape"
+            } else {
+                "Eat a ration"
+            },
+            12 => if creative {
+                "Building tools"
+            } else {
+                "Throw spear"
+            },
             13 => "Turn / turn over",
             14 => "Change shape",
             15 => "Copy a piece",
             16 => "Take back / again",
             17 => "Empty hands",
             18 => "Fly (Creative)",
-            _ => "Hide interface",
+            19 => "Hide interface",
+            _ => "Hour and weather",
         }
         let keys = match k {
             0 => "WASD / Shift",
@@ -834,28 +857,49 @@ fn guide(mut q: [f32], x: f32, y: f32, w: f32, h: f32, touch: bool) {
             8 => "Esc / P",
             9 => "B",
             10 => "Q",
-            11 => "J",
-            12 => "Hold V",
+            11 => if creative {
+                "Tab"
+            } else {
+                "J"
+            },
+            12 => if creative {
+                "G"
+            } else {
+                "Hold V"
+            },
             13 => "R / Shift R",
             14 => ", / .",
             15 => "Middle click / K",
             16 => "U / Y",
             17 => "0",
             18 => "F / Space twice",
-            _ => "H",
+            19 => "H",
+            _ => "T",
         }
         let fingers = match k {
             0 => "Left stick",
             1 => "Drag terrain",
             2 => "Jump / Up",
             4 => "Hold Mine",
-            5 => "Guard / Place",
+            5 => if creative {
+                "Place"
+            } else {
+                "Guard / Place"
+            },
             6 => "Tap a slot",
             7 => "Backpack",
             9 => "Map",
             10 => "Belt arrow",
-            11 => "Eat",
-            12 => "Hold Spear",
+            11 => if creative {
+                "Shape"
+            } else {
+                "Eat"
+            },
+            12 => if creative {
+                "Build, in the backpack"
+            } else {
+                "Hold Spear"
+            },
             _ => "Pause",
         }
         let cy = y + (i.to_f32() + 0.5) * h / count.to_f32()
@@ -945,7 +989,7 @@ fn modal(mut p: Hud, mut q: [f32], mut a: Parts, g: Game, hour: f32, keys: [f32]
     let bottom = area.w
     let available = bottom - start
     if help {
-        guide(mut q, left, start, w, available - 52.0, p.touch)
+        guide(mut q, left, start, w, available - 52.0, p.touch, g.creative)
         let hot = row(mut p, mut q, PAUSE, 1, left, bottom - 43.0, w, 43.0)
         text(mut q, p.w * 0.5, bottom - 21.5, 14.0, 650, 0, if hot {
             GOLD
