@@ -149,7 +149,12 @@ pub fn land(mut g: Game, h: [f32], origin: Region, eye: vec3, underground: bool)
             return
         }
     }
-    g.eye.y = max(g.eye.y, eye.y)
+    g.eye.y = if g.swimming && eye.y < g.eye.y {
+        // A diver goes on at the same depth.
+        max(eye.y, ground(h, x, z) + 0.5)
+    } else {
+        max(g.eye.y, eye.y)
+    }
 }
 
 pub fn scout(g: Game, trailhead: Region) -> Region {

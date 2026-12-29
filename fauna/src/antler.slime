@@ -1,0 +1,93 @@
+//! A royal head: twelve points on two beams that are never quite alike.
+
+use anatomy.{HEAD}
+
+use crate.{Model, Paint, HORN}
+
+use crate.growth.{curve, rigid}
+
+use crate.loft.{loft, Dress}
+
+fn trail(path: [vec4; 6], t: f32) -> vec4 {
+    let s = min((t * 5.0).trunc_i32().to_usize(), 4usize)
+    let a = path[s.saturating_sub(1usize)]
+    curve(a, path[s], path[s + 1usize], path[min(s + 2usize, 5usize)], t * 5.0 - s.to_f32())
+}
+
+/// Grow one tine or beam from `root` along `path`, whose fourth component is
+/// the radius. `bare` tells how much of the bark is worn off where it starts.
+/// `burr` flares that end into the knotted ring that sits on the skull.
+fn tine(mut m: Model, root: vec3, path: [vec4; 6], rings: usize, sides: usize, bare: f32, burr: f32) {
+    // Relief left by the vessels of the velvet: long gutters between rows of
+    // pearls, both worn smooth toward the tip.
+    let relief = |u: f32, v: f32| {
+        let turn = 6.2831853 * u
+        let gutter = sin(turn * 4.0 + v * 5.0) * 0.6 + sin(turn * 7.0 - v * 9.0) * 0.4
+        let pearl = max(0.0, sin(turn * 6.0 + v * 31.0) * sin(v * 97.0 + turn * 2.0))
+        (gutter * 0.055 + pearl * 0.1) * (1.0 - v * v)
+    }
+    let shape = |u: f32, v: f32| {
+        let here = trail(path, v)
+        let along = (trail(path, min(1.0, v + 0.01)) - trail(path, max(0.0, v - 0.01))).xyz.normalize()
+        let x = cross(along, vec3(0.0, 0.0, 1.0)).normalize()
+        let y = cross(x, along)
+        let a = -6.2831853 * u
+        root + here.xyz + (x * a.cos() + y * a.sin()) * (max(0.0004, here.w) * (1.0 + relief(u, v) + burr * exp(-(v - 0.022) * (v - 0.022) * 7000.0) * (1.0 + 0.35 * sin(6.2831853 * u * 9.0))))
+    }
+    let dress = |u: f32, v: f32| {
+        let bark = vec3(0.066, 0.044, 0.028)
+        let worn = vec3(0.34, 0.28, 0.195)
+        let bare = clamp(worn_at(bare, v) + relief(u, v) * 1.6, 0.0, 1.0)
+        Dress {
+            bone: rigid(HEAD),
+            weight: vec4(1.0, 0.0, 0.0, 0.0),
+            open: clamp(0.75 + relief(u, v) * 3.0, 0.4, 1.0),
+            coat: Paint {
+                color: bark + (worn - bark) * bare,
+                length: 0.0,
+                lay: vec3(0.0, 1.0, 0.0),
+                kind: HORN,
+            },
+        }
+    }
+    loft(mut m, sides, rings, shape, dress)
+}
+
+// Rubbing polishes an antler pale toward its tips.
+fn worn_at(start: f32, v: f32) -> f32 {
+    start + (1.05 - start) * v * v * v
+}
+
+/// A tine that starts inside the beam, `at` of the way to its end.
+fn branch(mut m: Model, foot: vec3, beam: [vec4; 6], at: f32, path: [vec4; 6]) {
+    tine(mut m, foot + trail(beam, at).xyz, path, 18usize, 9usize, worn_at(0.0, at), 0.0)
+}
+
+/// Both antlers, in the stag's own space.
+pub fn antlers(mut m: Model) {
+    for hand in 0usize..2usize {
+        let s = hand.to_f32() * 2.0 - 1.0
+        // Paths start at zero. Each antler grew on its own: `k` lengthens or
+        // shortens a tine and `lean` carries it sideways.
+        let grow = |p: [vec4; 6], k: f32, lean: f32| {
+            let mut q = p
+            for i in 0usize..6usize {
+                let t = i.to_f32() / 5.0
+                let away = p[i].xyz * k + vec3(lean * t, 0.0, lean * 0.6 * t)
+                q[i] = vec4(away.x, away.y, away.z * s, p[i].w)
+            }
+            q
+        }
+        let odd = 0.5 - 0.5 * s
+        let foot = vec3(0.958, 1.566, 0.043 * s)
+        let beam = grow([vec4(0.0, 0.0, 0.0, 0.025), vec4(-0.043, 0.134, 0.052, 0.0205), vec4(-0.123, 0.294, 0.157, 0.0185), vec4(-0.163, 0.474, 0.252, 0.0175), vec4(-0.148, 0.654, 0.292, 0.018), vec4(-0.093, 0.934, 0.227, 0.0015)], 1.0 - 0.025 * odd, 0.02 * odd)
+        tine(mut m, foot, beam, 70usize, 14usize, 0.0, 0.36)
+        // Brow, bez and trez.
+        branch(mut m, foot, beam, 0.078, grow([vec4(0.0, 0.0, 0.0, 0.016), vec4(0.055, 0.006, 0.018, 0.0135), vec4(0.135, 0.02, 0.04, 0.012), vec4(0.21, 0.064, 0.052, 0.0105), vec4(0.26, 0.134, 0.05, 0.0075), vec4(0.277, 0.224, 0.035, 0.0012)], 1.0 - 0.06 * odd, 0.0))
+        branch(mut m, foot, beam, 0.165, grow([vec4(0.0, 0.0, 0.0, 0.014), vec4(0.049, 0.018, 0.034, 0.0115), vec4(0.109, 0.044, 0.066, 0.01), vec4(0.164, 0.09, 0.086, 0.0085), vec4(0.199, 0.153, 0.09, 0.006), vec4(0.206, 0.223, 0.081, 0.0012)], 1.0 + 0.09 * odd, -0.02 * odd))
+        branch(mut m, foot, beam, 0.544, grow([vec4(0.0, 0.0, 0.0, 0.0125), vec4(0.05, 0.015, 0.043, 0.012), vec4(0.115, 0.044, 0.08, 0.0105), vec4(0.175, 0.095, 0.1, 0.009), vec4(0.21, 0.165, 0.1, 0.0065), vec4(0.215, 0.245, 0.083, 0.0012)], 1.0 - 0.04 * odd, 0.015 * odd))
+        // The crown: two more tines rise around the end of the beam.
+        branch(mut m, foot, beam, 0.782, grow([vec4(0.0, 0.0, 0.0, 0.0125), vec4(0.037, 0.045, 0.02, 0.0125), vec4(0.087, 0.095, 0.03, 0.011), vec4(0.132, 0.155, 0.024, 0.009), vec4(0.157, 0.22, 0.006, 0.0065), vec4(0.162, 0.285, -0.022, 0.0012)], 1.0 + 0.05 * odd, 0.02 * odd))
+        branch(mut m, foot, beam, 0.816, grow([vec4(0.0, 0.0, 0.0, 0.0125), vec4(-0.018, 0.055, 0.028, 0.012), vec4(-0.038, 0.11, 0.049, 0.0105), vec4(-0.05, 0.17, 0.058, 0.0085), vec4(-0.048, 0.23, 0.054, 0.006), vec4(-0.035, 0.29, 0.036, 0.0012)], 1.0 - 0.1 * odd, -0.01 * odd))
+    }
+}

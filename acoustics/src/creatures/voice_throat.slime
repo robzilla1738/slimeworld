@@ -1,0 +1,171 @@
+//! One call in progress: which animal, how large, and the random choices that
+//! make this utterance unlike the last.
+
+use cues.{BLOW, weighed}
+
+use super.voice_airway.{Airway, airway}
+
+use super.voice_matter.{Matter, matter}
+
+@copy
+pub struct Throat {
+    pub id: i32,
+    pub age: f32,
+    pub seconds: f32,
+    /// Body length relative to a typical adult, the pitch that follows and
+    /// how much louder the lungs and jaws of a heavy animal are.
+    pub size: f32,
+    pub deep: f32,
+    pub power: f32,
+    pub detail: f32,
+    /// Fixed for the whole call. `chance` draws from it.
+    pub soul: u32,
+    pub seed: u32,
+    /// Start and length of each cry, stroke or bite in seconds.
+    pub notes: [vec2; 12],
+    pub count: usize,
+    /// When the next contact lands, how many have, and when the last did.
+    pub next: f32,
+    pub turn: i32,
+    pub struck: f32,
+    pub airway: Airway,
+    pub matter: Matter,
+}
+
+/// Where a call stands within its current note.
+@copy
+pub struct Beat {
+    pub i: i32,
+    /// Progress through the note. Past 1 it has ended.
+    pub u: f32,
+    /// Seconds since it began, running on through the pause that follows.
+    pub t: f32,
+    /// Seconds from its start to its end.
+    pub length: f32,
+    pub last: bool,
+}
+
+/// A number from -1 to 1 that stays the same for the whole call.
+pub fn chance(soul: u32, k: i32) -> f32 {
+    let mut h = soul.wrapping_add(k.to_u32().wrapping_mul(2654435769u32))
+    h = (h ^ h >> 16u32).wrapping_mul(2146121005u32)
+    h = (h ^ h >> 15u32).wrapping_mul(1932066635u32)
+    h = h ^ h >> 16u32
+    (h >> 8u32).to_f32() * (1.0 / 8388608.0) - 1.0
+}
+
+/// A whole number from `least` to `most`.
+pub fn some(soul: u32, k: i32, least: i32, most: i32) -> i32 {
+    let span = (most - least + 1).to_f32()
+    least + min((0.5 * (chance(soul, k) + 1.0) * span).trunc_i32(), most - least)
+}
+
+pub fn hatch(id: i32, size: f32, detail: f32, seed: u32) -> Throat {
+    let stature = clamp(if weighed(id) {
+        pow(size, 0.3333)
+    } else {
+        size
+    }, 0.25, 2.5)
+    let mut t = Throat {
+        id,
+        age: 0.0,
+        seconds: 0.0,
+        size: stature,
+        deep: pow(stature, -0.6),
+        power: if id == BLOW {
+            // The weapon decides its force, the body how deep it sounds.
+            stature
+        } else if weighed(id) {
+            // Sound power follows mass.
+            pow(stature, 1.5)
+        } else {
+            1.0
+        },
+        detail,
+        soul: seed,
+        seed: seed ^ 1540483477u32,
+        notes: [vec2(0.0); 12],
+        count: 0usize,
+        next: 0.0,
+        turn: 0,
+        struck: -9.0,
+        airway: airway(0.0),
+        matter: matter(),
+    }
+    t.airway = airway(chance(seed, 99))
+    t
+}
+
+/// Add a note `gap` seconds after the end of the one before.
+pub fn note(mut t: Throat, gap: f32, length: f32) {
+    let start = if t.count == 0usize {
+        gap
+    } else {
+        let before = t.notes[t.count - 1usize]
+        before.x + before.y + gap
+    }
+    t.notes[t.count] = vec2(start, length)
+    t.count += 1usize
+    t.seconds = start + length
+}
+
+pub fn beat(t: Throat) -> Beat {
+    let mut i = 0usize
+    while i + 1usize < t.count && t.age >= t.notes[i + 1usize].x {
+        i += 1usize
+    }
+    let n = t.notes[i]
+    let since = t.age - n.x
+    Beat { i: i.to_i32(), u: since / n.y, t: since, length: n.y, last: i + 1usize == t.count }
+}
+
+/// Read a contour given as alternating positions and values. It passes
+/// through every point without a corner and never overshoots.
+pub fn path(u: f32, points: [f32]) -> f32 {
+    let mut i = 2usize
+    while i + 2usize < points.len() && u > points[i] {
+        i += 2usize
+    }
+    let span = points[i] - points[i - 2usize]
+    let from = points[i - 1usize]
+    let to = points[i + 1usize]
+    let rise = to - from
+    let enter = if i >= 4usize {
+        ease(from - points[i - 3usize], points[i - 2usize] - points[i - 4usize], rise, span)
+    } else {
+        rise
+    }
+    let leave = if i + 3usize < points.len() {
+        ease(points[i + 3usize] - to, points[i + 2usize] - points[i], rise, span)
+    } else {
+        rise
+    }
+    let k = clamp((u - points[i - 2usize]) / span, 0.0, 1.0)
+    let j = 1.0 - k
+    from * j * j * (1.0 + 2.0 * k) + to * k * k * (3.0 - 2.0 * k) + k * j * (enter * j - leave * k)
+}
+
+// Slope to share at a point between two segments, level at a peak.
+fn ease(rise: f32, span: f32, own: f32, own_span: f32) -> f32 {
+    let other = rise * own_span / span
+    if other * own <= 0.0 {
+        0.0
+    } else {
+        2.0 * other * own / (other + own)
+    }
+}
+
+/// Swell over `rise` seconds and die over the last `fall`.
+pub fn hold(b: Beat, rise: f32, fall: f32) -> f32 {
+    smoothstep(0.0, rise, b.t) * smoothstep(0.0, fall, b.length - b.t)
+}
+
+/// The breath drawn between two cries.
+pub fn gasp(b: Beat) -> f32 {
+    let t = b.t - b.length
+    if b.last {
+        0.0
+    } else {
+        smoothstep(0.02, 0.1, t) * (1.0 - smoothstep(0.16, 0.34, t))
+    }
+}

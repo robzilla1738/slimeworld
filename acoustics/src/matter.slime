@@ -1,0 +1,494 @@
+//! The physics under every worldly sound. Contacts push a body and it rings
+//! in its own modes. Loose material crackles in random grains. Rough
+//! surfaces stick and slip. Air trapped in water sings as bubbles.
+
+use crate.signal.{BLOCK, chance, noise, ramp, vary, wave}
+
+/// A damped resonance, kept as a turning phasor. The real part is the
+/// velocity of the surface, which is what the air hears.
+@copy
+pub struct Mode {
+    z: vec2,
+    turn: vec2,
+    gain: f32,
+    /// Climb of the pitch per sample, as a bubble nears the surface.
+    bend: f32,
+    /// Sung by faces that catch and slip. Blows do not reach it.
+    bowed: bool,
+}
+
+/// One push. Hard and light bodies part sooner, which makes them brighter.
+@copy
+struct Contact {
+    at: f32,
+    width: f32,
+    force: f32,
+    /// Roughness of the two faces.
+    grit: f32,
+}
+
+/// Loose or brittle material: the pitch of a grain in hertz, its scatter in
+/// octaves, how clearly it rings and the seconds it lasts.
+@copy
+pub struct Grit {
+    pub tone: f32,
+    pub spread: f32,
+    pub ring: f32,
+    pub grain: f32,
+}
+
+/// Grains or steady turbulence through one resonance, under an envelope.
+@copy
+pub struct Layer {
+    at: f32,
+    rise: f32,
+    level: f32,
+    /// Grains per second. Zero is steady turbulence.
+    density: f32,
+    grit: Grit,
+    /// Octaves the pitch falls as the effort behind it fades.
+    follow: f32,
+    /// How much eddies swell and thin a steady layer.
+    pub flutter: f32,
+    eddy: f32,
+    fade: f32,
+    dwell: f32,
+    swell: f32,
+    energy: f32,
+    filter: vec3,
+    trim: f32,
+    band: f32,
+    low: f32,
+}
+
+/// Rough faces dragged past each other catch and let go.
+@copy
+struct Slip {
+    at: f32,
+    seconds: f32,
+    from: f32,
+    to: f32,
+    force: f32,
+    jitter: f32,
+    phase: f32,
+    push: f32,
+}
+
+/// Bubbles pinched off below a splash. Radii in metres.
+@copy
+struct Froth {
+    at: f32,
+    fall: f32,
+    density: f32,
+    small: f32,
+    large: f32,
+    level: f32,
+    turn: usize,
+}
+
+/// Room for the busiest recipe. Unused places cost nothing to play.
+const MODES: usize = 12
+
+const CONTACTS: usize = 8
+
+const LAYERS: usize = 6
+
+const SLIPS: usize = 4
+
+pub struct Voice {
+    pub age: f32,
+    pub seconds: f32,
+    pub level: f32,
+    dt: f32,
+    pub seed: u32,
+    /// How far modes stray from their written pitch. A solid body keeps its
+    /// own. Open ground is never struck twice in the same place.
+    pub loose: f32,
+    /// Seconds the slowest mode rings on after the last push.
+    ringing: f32,
+    modes: [Mode; 12],
+    rung: usize,
+    contacts: [Contact; 8],
+    touched: usize,
+    layers: [Layer; 6],
+    laid: usize,
+    slips: [Slip; 4],
+    slipped: usize,
+    froth: Froth,
+}
+
+fn still() -> Mode {
+    Mode { z: vec2(0.0), turn: vec2(0.0), gain: 0.0, bend: 0.0, bowed: false }
+}
+
+pub fn resonance(hz: f32, seconds: f32, gain: f32, dt: f32) -> Mode {
+    let angle = 6.2831853 * min(hz * dt, 0.46)
+    let radius = exp(-dt / seconds)
+    Mode { turn: vec2(angle.cos(), angle.sin()) * radius, gain, ..still() }
+}
+
+pub fn tune(mut l: Layer, hz: f32, dt: f32) {
+    let step = min(hz * dt, 0.4)
+    let g = tan(3.14159265 * step)
+    let k = 1.0 / l.grit.ring
+    let a = 1.0 / (1.0 + g * (g + k))
+    l.filter = vec3(a, g * a, g * g * a)
+    // White noise leaves the filter equally loud at any pitch and sharpness.
+    l.trim = 0.39 * sqrt(k / step)
+}
+
+// Builders. Each lengthens the voice to cover what it adds.
+fn last(mut v: Voice, seconds: f32) {
+    v.seconds = max(v.seconds, seconds)
+}
+
+/// Each row holds a frequency in hertz, a decay in seconds and a weight.
+/// Name the body before what strikes it, so the voice lasts as it rings.
+pub fn body(mut v: Voice, rows: [vec3], pitch: f32, sustain: f32) {
+    sing(mut v, rows, pitch, sustain, false)
+}
+
+/// A body that only `drag` sets going.
+pub fn bow(mut v: Voice, rows: [vec3], pitch: f32, sustain: f32) {
+    sing(mut v, rows, pitch, sustain, true)
+}
+
+fn sing(mut v: Voice, rows: [vec3], pitch: f32, sustain: f32, bowed: bool) {
+    for i in 0usize..rows.len() {
+        if v.rung == MODES {
+            return
+        }
+        let hz = rows[i].x * pitch * vary(mut v.seed, v.loose)
+        // Where it is struck, every other mode moves against its neighbours.
+        let side = if i % 2usize == 0usize {
+            1.0
+        } else {
+            -1.0
+        }
+        let gain = side * rows[i].z * vary(mut v.seed, 0.2 + v.loose)
+        let seconds = rows[i].y * sustain
+        v.modes[v.rung] = Mode { bowed, ..resonance(hz, seconds, gain, v.dt) }
+        v.rung += 1usize
+        // A thousandth of the first push is left by then.
+        v.ringing = max(v.ringing, 6.9 * seconds)
+    }
+}
+
+pub fn touch(mut v: Voice, at: f32, width: f32, force: f32, grit: f32) {
+    if v.touched < CONTACTS {
+        v.contacts[v.touched] = Contact { at, width, force, grit }
+        v.touched += 1usize
+        let end = at + width + v.ringing
+        last(mut v, end)
+    }
+}
+
+fn layer(mut v: Voice, at: f32, rise: f32, fall: f32, l: Layer) {
+    if v.laid == LAYERS {
+        return
+    }
+    let mut next = Layer {
+        at,
+        rise,
+        fade: exp(-v.dt / fall),
+        dwell: exp(-v.dt / l.grit.grain),
+        swell: 1.0,
+        energy: 0.0,
+        eddy: 0.0,
+        band: 0.0,
+        low: 0.0,
+        ..l,
+    }
+    tune(mut next, l.grit.tone, v.dt)
+    v.layers[v.laid] = next
+    v.laid += 1usize
+    last(mut v, at + rise + 6.5 * fall)
+}
+
+pub fn blank(grit: Grit, level: f32) -> Layer {
+    Layer {
+        at: 0.0,
+        rise: 0.0,
+        level,
+        density: 0.0,
+        grit,
+        follow: 0.0,
+        flutter: 0.0,
+        eddy: 0.0,
+        fade: 0.0,
+        dwell: 0.0,
+        swell: 0.0,
+        energy: 0.0,
+        filter: vec3(0.0),
+        trim: 0.0,
+        band: 0.0,
+        low: 0.0,
+    }
+}
+
+pub fn crackle(mut v: Voice, at: f32, rise: f32, fall: f32, level: f32, density: f32, grit: Grit) {
+    let tone = grit.tone * vary(mut v.seed, 0.14)
+    layer(mut v, at, rise, fall, Layer { density, ..blank(Grit { tone, ..grit }, level) })
+}
+
+pub fn hiss(mut v: Voice, at: f32, rise: f32, fall: f32, level: f32, hz: f32, ring: f32, follow: f32) {
+    let tone = hz * vary(mut v.seed, 0.12)
+    layer(mut v, at, rise, fall, Layer {
+        follow,
+        flutter: 0.45,
+        ..blank(Grit { tone, spread: 0.0, ring, grain: 0.001 }, level),
+    })
+}
+
+/// Catch and let go `from` times a second, gliding to `to`.
+pub fn drag(mut v: Voice, at: f32, seconds: f32, from: f32, to: f32, force: f32, jitter: f32) {
+    if v.slipped < SLIPS {
+        v.slips[v.slipped] = Slip { at, seconds, from, to, force, jitter, phase: 0.0, push: 0.0 }
+        v.slipped += 1usize
+        let end = at + seconds + v.ringing
+        last(mut v, end)
+    }
+}
+
+pub fn bubble(mut v: Voice, at: f32, fall: f32, density: f32, small: f32, large: f32, level: f32) {
+    v.froth = Froth { at, fall, density, small, large, level, turn: 0usize }
+    last(mut v, at + 5.0 * fall + 6.9 / damping(large))
+}
+
+/// An empty voice, ready for a recipe.
+pub fn silent(seed: u32, dt: f32) -> Voice {
+    Voice {
+        age: 0.0,
+        seconds: 0.0,
+        level: 1.0,
+        dt,
+        seed,
+        loose: 0.035,
+        ringing: 0.0,
+        modes: [still(); 12],
+        rung: 0usize,
+        contacts: [Contact { at: 0.0, width: 1.0, force: 0.0, grit: 0.0 }; 8],
+        touched: 0usize,
+        layers: [blank(Grit { tone: 500.0, spread: 0.0, ring: 1.0, grain: 0.001 }, 0.0); 6],
+        laid: 0usize,
+        slips: [Slip {
+            at: 0.0,
+            seconds: 0.0,
+            from: 0.0,
+            to: 0.0,
+            force: 0.0,
+            jitter: 0.0,
+            phase: 0.0,
+            push: 0.0,
+        }; 4],
+        slipped: 0usize,
+        froth: Froth {
+            at: 0.0,
+            fall: 1.0,
+            density: 0.0,
+            small: 0.0,
+            large: 0.0,
+            level: 0.0,
+            turn: 0usize,
+        },
+    }
+}
+
+fn press(c: Contact, age: f32, dt: f32, mut seed: u32, mut push: [f32]) {
+    if age > c.at + c.width || age + push.len().to_f32() * dt < c.at {
+        return
+    }
+    let share = 1.5707963 * c.force * min(1.0, dt / c.width)
+    for j in 0usize..push.len() {
+        let t = age + j.to_f32() * dt - c.at
+        if t >= 0.0 && t < c.width {
+            push[j] += share * wave(0.5 * t / c.width) * (1.0 + c.grit * noise(mut seed))
+        }
+    }
+}
+
+fn catch(mut s: Slip, age: f32, dt: f32, mut seed: u32, mut push: [f32]) {
+    if age > s.at + s.seconds + 0.01 || age + push.len().to_f32() * dt < s.at {
+        return
+    }
+    for j in 0usize..push.len() {
+        let u = (age + j.to_f32() * dt - s.at) / s.seconds
+        if u > 0.0 && u < 1.0 {
+            s.phase += dt * mix(s.from, s.to, u)
+            if s.phase >= 1.0 {
+                s.phase -= vary(mut seed, s.jitter)
+                s.push += s.force * 4.0 * u * (1.0 - u) * vary(mut seed, 0.35)
+            }
+        }
+        push[j] += s.push * 0.22
+        s.push *= 0.78
+    }
+}
+
+pub fn ring(mut m: Mode, push: [f32], mut out: [f32], level: f32) {
+    let gain = m.gain * level
+    let mut z = m.z
+    let mut turn = m.turn
+    for j in 0usize..out.len() {
+        z = vec2(z.x * turn.x - z.y * turn.y + push[j], z.x * turn.y + z.y * turn.x)
+        out[j] += z.x * gain
+        turn = vec2(turn.x - turn.y * m.bend, turn.y + turn.x * m.bend)
+    }
+    // Stop before the phasor decays into slow denormal numbers.
+    m.z = if dot(z, z) < 1.0e-14 {
+        vec2(0.0)
+    } else {
+        z
+    }
+    m.turn = turn
+}
+
+pub fn stir(mut l: Layer, age: f32, dt: f32, mut seed: u32, mut out: [f32], level: f32) {
+    let start = age - l.at
+    if start + out.len().to_f32() * dt < 0.0 || l.swell < 0.0004 && l.energy < 0.0004 {
+        return
+    }
+    let mut gain = l.level * level * max(0.0, 1.0 + l.flutter * l.eddy)
+    let mut glide = 0.0
+    if l.flutter > 0.0 {
+        // Eddies pass some twenty times a second.
+        l.eddy += (noise(mut seed) * 3.1 - l.eddy) * min(1.0, out.len().to_f32() * dt * 90.0)
+        glide = (l.level * level * max(0.0, 1.0 + l.flutter * l.eddy) - gain) / out.len().to_f32()
+    }
+    if l.density == 0.0 && l.follow != 0.0 {
+        let now = if start < l.rise {
+            ramp(0.0, l.rise, start)
+        } else {
+            l.swell
+        }
+        let hz = l.grit.tone * exp2(l.follow * (now - 1.0))
+        tune(mut l, hz, dt)
+    }
+    for j in 0usize..out.len() {
+        let t = start + j.to_f32() * dt
+        if t < 0.0 {
+            continue
+        }
+        let swell = if t < l.rise {
+            let u = t / l.rise
+            u * u * (3.0 - 2.0 * u)
+        } else {
+            l.swell *= l.fade
+            l.swell
+        }
+        let mut drive = noise(mut seed)
+        if l.density > 0.0 {
+            if chance(mut seed) < l.density * dt * swell {
+                // Most fragments are slight and a few are not.
+                let u = chance(mut seed)
+                l.energy += (0.25 + u * u) * (0.4 + 0.6 * swell)
+                let hz = l.grit.tone * exp2(l.grit.spread * noise(mut seed))
+                tune(mut l, hz, dt)
+            }
+            drive *= l.energy
+            l.energy *= l.dwell
+        } else {
+            drive *= swell
+        }
+        let v = drive * l.trim - l.low
+        let band = l.filter.x * l.band + l.filter.y * v
+        let low = l.low + l.filter.y * l.band + l.filter.z * v
+        l.band = 2.0 * band - l.band
+        l.low = 2.0 * low - l.low
+        gain += glide
+        // Fragments that give way together share one load. Without this bound a
+        // chance cluster makes one footfall in fifty leap out of its gait.
+        let bound = clamp(band, -1.5, 1.5)
+        out[j] += bound * (1.0 - bound * bound / 6.75) * gain
+    }
+}
+
+// Radius sets everything about a bubble: pitch, damping and loudness.
+fn damping(radius: f32) -> f32 {
+    0.13 / radius + 0.0072 / (radius * sqrt(radius))
+}
+
+fn breed(mut v: Voice, frames: usize) {
+    let f = v.froth
+    let t = v.age - f.at
+    if f.density == 0.0 || t < 0.0 {
+        return
+    }
+    let mut expected = f.density * exp(-t / f.fall) * frames.to_f32() * v.dt
+    while chance(mut v.seed) < expected {
+        expected -= 1.0
+        let u = chance(mut v.seed)
+        let radius = f.small + (f.large - f.small) * u * u
+        let hz = 3.0 / radius
+        let loss = damping(radius)
+        // A bubble only chirps when it is born right under the surface.
+        let climb = if chance(mut v.seed) < 0.1 {
+            6.2831853 * hz * v.dt * 0.1 * loss * v.dt
+        } else {
+            0.0
+        }
+        let slot = v.rung + v.froth.turn % (MODES - v.rung)
+        v.modes[slot] = Mode {
+            z: vec2(0.0, f.level * (0.25 + 0.75 * u) * vary(mut v.seed, 0.4)),
+            bend: climb,
+            ..resonance(hz, 1.0 / loss, 1.0, v.dt),
+        }
+        v.froth.turn += 1usize
+    }
+}
+
+/// Add one dry mono block. Returns false once the voice has finished.
+pub fn sound(mut v: Voice, mut out: [f32]) -> bool {
+    let n = out.len()
+    let mut force = [0.0; BLOCK]
+    for i in 0usize..v.touched {
+        press(v.contacts[i], v.age, v.dt, mut v.seed, mut force[0usize..n])
+    }
+    let mut rub = [0.0; BLOCK]
+    for i in 0usize..v.slipped {
+        catch(mut v.slips[i], v.age, v.dt, mut v.seed, mut rub[0usize..n])
+    }
+    breed(mut v, n)
+    for i in 0usize..MODES {
+        if v.modes[i].gain == 0.0 {
+            continue
+        }
+        if v.modes[i].bowed {
+            ring(mut v.modes[i], rub[0usize..n], mut out, v.level)
+        } else {
+            ring(mut v.modes[i], force[0usize..n], mut out, v.level)
+        }
+    }
+    for i in 0usize..v.laid {
+        stir(mut v.layers[i], v.age, v.dt, mut v.seed, mut out, v.level)
+    }
+    v.age += n.to_f32() * v.dt
+    v.age < v.seconds
+}
+
+// Everything one mode gives back to a blow or a slip.
+fn answer(bowed: bool, blow: bool) -> f32 {
+    let mut v = silent(3u32, 1.0 / 16000.0)
+    sing(mut v, [vec3(300.0, 0.2, 1.0)], 1.0, 1.0, bowed)
+    if blow {
+        touch(mut v, 0.0, 0.004, 1.0, 0.0)
+    } else {
+        drag(mut v, 0.0, 0.3, 90.0, 90.0, 1.0, 0.1)
+    }
+    let mut total = 0.0
+    for _ in 0..40 {
+        let mut out = [0.0; BLOCK]
+        sound(mut v, mut out)
+        for x in out {
+            total += x * x
+        }
+    }
+    total
+}
+
+test "a blow rings what is struck and a slip what is bowed" {
+    assert answer(false, true) > 0.0
+    assert answer(true, false) > 0.0
+    assert answer(false, false) == 0.0
+    assert answer(true, true) == 0.0
+}

@@ -1,0 +1,156 @@
+//! Thin parts a volume cannot hold: ears, the rims of eyes, hooves and
+//! slender tails, lofted through rings of points.
+
+use anatomy.{slit}
+
+use crate.{Model, Paint, put, triangle}
+
+use crate.growth.{sweep}
+
+/// One point of a lofted ring, carried by two bones. `hold` is the share of
+/// the first.
+@copy
+pub struct Knot {
+    pub at: vec3,
+    pub paint: Paint,
+    pub open: f32,
+    pub bone: usize,
+    pub root: usize,
+    pub hold: f32,
+}
+
+/// Stretch a skin over closed rings of `sides` points each. With the first
+/// ring at the bottom, points run anticlockwise seen from above.
+pub fn loft(mut m: Model, knots: [Knot], sides: usize) {
+    let rings = knots.len() / sides
+    let base = m.vertices.to_u32()
+    for r in 0usize..rings {
+        let below = r.saturating_sub(1usize)
+        let above = min(r + 1usize, rings - 1usize)
+        for i in 0usize..sides {
+            let next = (i + 1usize) % sides
+            let last = (i + sides - 1usize) % sides
+            let k = knots[r * sides + i]
+            let around = knots[r * sides + next].at - knots[r * sides + last].at
+            let up = knots[above * sides + i].at - knots[below * sides + i].at
+            let n = cross(around, up)
+            put(mut m, k.at, n / max(0.000000001, n.len()), vec4(k.bone.to_f32(), k.root.to_f32(), 0.0, 0.0), vec4(k.hold, 1.0 - k.hold, 0.0, 0.0), k.open, k.paint)
+            if r > 0usize {
+                let at = base + (r * sides).to_u32()
+                let old = at - sides.to_u32()
+                triangle(mut m, at + i.to_u32(), old + i.to_u32(), old + next.to_u32())
+                triangle(mut m, at + i.to_u32(), old + next.to_u32(), at + next.to_u32())
+            }
+        }
+    }
+}
+
+@copy
+pub struct Leaf {
+    pub root: vec3,
+    pub tip: vec3,
+    /// Where the hollow of the ear looks.
+    pub face: vec3,
+    /// Half the width across the leaf, laid flat.
+    pub width: f32,
+    /// 0.5 for a round ear, 1 for a pointed one.
+    pub point: f32,
+    /// Angle the leaf wraps through at the root and at the tip.
+    pub furl: vec2,
+    pub thick: f32,
+}
+
+const BACK: usize = 15
+
+const RING: usize = 26
+
+const TIERS: usize = 15
+
+/// An ear: a cupped leaf furled at the root, haired behind and at the rim.
+pub fn ear(mut m: Model, bone: usize, root: usize, l: Leaf, outer: Paint, inner: Paint) {
+    let along = (l.tip - l.root).normalize()
+    let side = cross(l.face, along).normalize()
+    let face = cross(along, side)
+    let mut knots = [Knot { at: l.root, paint: outer, open: 1.0, bone, root, hold: 1.0 }; 390]
+    for r in 0usize..TIERS {
+        // Tiers crowd toward the tip, where the outline turns fastest.
+        let s = sin(r.to_f32() / (TIERS - 1usize).to_f32() * 1.5707963)
+        let past = max(0.0, s - 0.42) / 0.58
+        let half = max(0.0012, l.width * mix(0.65, 1.0, min(1.0, s / 0.42)) * pow(max(0.0, 1.0 - past * past), l.point))
+        let turn = mix(l.furl.x, l.furl.y, sqrt(s)) * 0.5
+        let bend = half / turn
+        for i in 0usize..RING {
+            let behind = i < BACK
+            let u = if behind {
+                i.to_f32() / 7.0 - 1.0
+            } else {
+                1.0 - (i - BACK + 1usize).to_f32() / 6.0
+            }
+            let out = side * sin(u * turn) - face * cos(u * turn)
+            let shell = mix(l.root, l.tip, s) + (out + face) * bend
+            let rim = u * u * u * u
+            knots[r * RING + i] = if behind {
+                Knot {
+                    at: shell,
+                    paint: Paint { lay: along + side * (u * 0.7), ..outer },
+                    hold: mix(0.35, 1.0, min(1.0, s * 3.0)),
+                    ..knots[0],
+                }
+            } else {
+                Knot {
+                    at: shell - out * (l.thick * (1.0 - 0.6 * s) * (1.0 - rim)),
+                    paint: Paint {
+                        length: inner.length * (0.3 + rim),
+                        lay: along * 0.7 + side * u,
+                        ..inner,
+                    },
+                    open: mix(0.3, 1.0, s),
+                    hold: mix(0.35, 1.0, min(1.0, s * 3.0)),
+                    ..knots[0],
+                }
+            }
+        }
+    }
+    loft(mut m, knots, RING)
+}
+
+/// The bare rim an eye looks out of, drawn to a corner at both ends and
+/// longest toward the nose. `slant` tips that corner down, in radians.
+pub fn socket(mut m: Model, bone: usize, center: vec3, radius: f32, gaze: vec3, slant: f32, skin: Paint) {
+    let look = gaze.normalize()
+    let (along, up) = slit(gaze, slant)
+    let nose = sign(gaze.z)
+    let side = along * nose
+    // How far each ring stands from the gaze, and from the centre of the eye
+    // above and below. The upper lid slides beneath the rim above.
+    let rings = [vec3(2.2, 0.8, 0.8), vec3(1.75, 1.0, 1.0), vec3(1.38, 1.15, 1.12), vec3(1.12, 1.17, 1.11), vec3(1.0, 1.11, 1.03), vec3(0.96, 1.1, 0.98)]
+    let mut knots = [Knot { at: center, paint: skin, open: 0.7, bone, root: bone, hold: 1.0 }; 168]
+    for r in 0usize..rings.len() {
+        for i in 0usize..28usize {
+            let turn = i.to_f32() * 0.22439948
+            let x = turn.cos()
+            let y = turn.sin()
+            let across = x * rings[r].x * (0.92 + 0.2 * max(0.0, x * nose))
+            let (far, gape) = if y > 0.0 {
+                (rings[r].y, 0.45)
+            } else {
+                (rings[r].z, 0.54)
+            }
+            let rise = y * pow(abs(y), 0.55) * rings[r].x * gape
+            let out = look * (across.cos() * rise.cos()) + side * (across.sin() * rise.cos()) + up * rise.sin()
+            knots[r * 28usize + i].at = center + out * (radius * far)
+        }
+    }
+    loft(mut m, knots, 28usize)
+}
+
+/// A row of blunt teeth between two points of the gum, each `crown` tall.
+pub fn teeth(mut m: Model, bone: usize, first: vec3, last: vec3, crown: vec3, count: usize, radius: f32, enamel: Paint) {
+    for i in 0usize..count {
+        let s = i.to_f32() / (count - 1usize).to_f32()
+        let gum = mix(first, last, s)
+        // Neighbours differ a little, as worn teeth do.
+        let tip = gum + crown * (0.86 + 0.14 * (i.to_f32() * 2.4).sin())
+        sweep(mut m, bone, [vec4(gum - crown * 0.4, radius), vec4(mix(gum, tip, 0.6), radius), vec4(mix(gum, tip, 0.95), radius * 0.72), vec4(tip, 0.0)], 6usize, 2usize, 0.0, enamel)
+    }
+}

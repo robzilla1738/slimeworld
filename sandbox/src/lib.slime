@@ -42,11 +42,15 @@ pub struct Input {
     pub home: bool,
     pub select: i32,
     pub craft: i32,
+    /// How far something that moves has pushed the player since the last tick.
+    pub shove: vec2,
 }
 
 pub mod volume
 
 use volume.{Volume}
+
+use cues.{GRASS, DIRT, ROCK as STONE, SAND, SNOW, WOOD, SHALLOWS, LITTER, MASONRY}
 
 pub struct Game {
     pub region_x: i32,
@@ -63,6 +67,43 @@ pub struct Game {
     pub swimming: bool,
     pub grounded: bool,
     pub creative: bool,
+    /// Crouched and moving quietly.
+    pub sneaking: bool,
+    /// How far the player can be heard, from 0 (still) to 1 (sprinting, mining).
+    pub noise: f32,
+    /// How hard the player has been working, from 0 to 1.
+    pub exertion: f32,
+    /// Surface under the last footfall, in the numbering of the `cues` package.
+    pub surface: i32,
+    /// Phase of the stride in radians. The right foot lands at 0 and the left
+    /// at pi. In the water a full turn is one stroke.
+    pub gait: f32,
+    /// The foot that landed during this tick, 1 right and -1 left.
+    pub step: i32,
+    /// Impact speed of a landing during this tick, in metres per second.
+    pub landed: f32,
+    /// Strength of a splash during this tick, from 0 to 1.
+    pub splash: f32,
+    /// 0 with the eye in air and 1 with it under water. It crosses over in a
+    /// few centimetres around the surface.
+    pub submerged: f32,
+    /// Air in the lungs, from 1 (full) to 0.
+    pub breath: f32,
+    /// Strength of the gasp on coming up for air during this tick.
+    pub gasp: f32,
+    /// How much of the swimming is strokes, from 0 (treading water) to 1.
+    pub stroking: vec2,
+    /// Progress of a climb out of the water, or 0.
+    pub hoist: f32,
+    /// A climb out is within reach.
+    pub brink: bool,
+    /// Seconds on the clock that moves the waves, and the wind that raises
+    /// them. Both belong to the caller.
+    pub clock: f32,
+    pub gust: f32,
+    /// Hold the head level on the water, for players who ask for less motion.
+    pub steady: bool,
+    pub velocity: vec3,
     pub selected: i32,
     pub stock: [i32; 22],
     pub blocks: [Block; 4096],
@@ -94,8 +135,20 @@ pub struct Game {
     pub impact_size: f32,
     pub mined: i32,
     pub felled: i32,
-    velocity: vec3,
-    stride: f32,
+    pub crouch: vec2,
+    ledge: vec2,
+    grade: f32,
+    airborne: f32,
+    leapt: bool,
+    diving: bool,
+    heave: f32,
+    hold: vec3,
+    perch: vec3,
+    jump_held: bool,
+    jump_wish: f32,
+    /// Space brought the player up out of the water and is still held.
+    rose: bool,
+    idle: f32,
     object: i32,
     cooldown: f32,
     action: i32,
@@ -103,11 +156,30 @@ pub struct Game {
     protect_ground: bool,
 }
 
-const EYE: f32 = 1.68
+pub const EYE: f32 = 1.68
 
 const BODY: f32 = 1.8
 
 const WIDTH: f32 = 0.29
+
+// Water this deep lifts the feet off the bed, and they find it again a
+// little nearer the bank.
+const CHEST: f32 = 1.27
+
+const FOOTING: f32 = 1.1
+
+// A swimmer lies along the water, with the eye this far over still water and
+// a body that reaches this far below and above it.
+const FLOAT: f32 = 0.155
+
+const BELLY: f32 = 0.42
+
+const CROWN: f32 = 0.12
+
+// The highest edge a swimmer can climb, over still water.
+const CLIMB: f32 = 1.15
+
+const DRY: f32 = -400.0
 
 const REACH: f32 = 10.0
 
@@ -325,6 +397,55 @@ pub fn height(b: Block) -> f32 {
     }
 }
 
+/// Height of the waves over still water. The water shader draws the same ones,
+/// so keep this equal to `swell` in shaders/light.
+pub fn swell(p: vec2, time: f32, gust: f32) -> f32 {
+    let long = 0.014 * roll(dot(p, vec2(0.46, -1.12)) - 3.44 * time)
+    let short = 0.01 * roll(dot(p, vec2(1.31, 1.55)) - 4.46 * time + 1.3)
+    let chop = 0.006 * roll(dot(p, vec2(-3.02, 2.14)) - 6.02 * time + 4.1)
+    (0.35 + 1.5 * gust) * (long + short + chop)
+}
+
+/// Height of still water at a point, or -400 where there is none. Lakes stand
+/// at 0, and so does a hole dug into their bed. The spring is under Frostpine.
+pub fn level(g: Game, h: [f32], p: vec3) -> f32 {
+    let spring = (p.xz - vec2(-137.0, -151.0)).len_sq() < 100.0 && p.y > 17.0 && p.y < 27.0
+    if spring && g.region_x == 0 && g.region_z == 0 && g.realm == 0 {
+        return 23.94
+    }
+    let bed = ground(h, p.x, p.z)
+    if bed >= 0.0 || p.y < bed && volume.opening(g.cuts, h, p).y < bed {
+        DRY
+    } else {
+        0.0
+    }
+}
+
+/// Height of the visible water at a point, waves included, or -400.
+pub fn surface(g: Game, h: [f32], p: vec3) -> f32 {
+    let still = level(g, h, p)
+    if still == DRY {
+        DRY
+    } else {
+        still + swell(p.xz, g.clock, g.gust)
+    }
+}
+
+// A sine for an angle that grows with the clock.
+fn roll(angle: f32) -> f32 {
+    sin(angle - 6.2831853 * floor(angle * 0.15915494 + 0.5))
+}
+
+// The jetty at the overlook is a thin deck on slender posts.
+fn jetty(b: Block) -> bool {
+    if b.z > -8 || b.z < -20 {
+        return false
+    }
+    b.kind == PLANK && b.y == 0 && (b.x == -7 || b.x == -6) || b.kind == LOG && (b.x == -8 || b.x == -5) && b.z % 4 == 0
+}
+
+const POST: f32 = 0.193
+
 // Player footprint against the narrow pieces, including corners in rail runs.
 fn touches(g: Game, x: f32, z: f32, b: Block) -> bool {
     if !overlaps(x, z, WIDTH, b) {
@@ -332,6 +453,9 @@ fn touches(g: Game, x: f32, z: f32, b: Block) -> bool {
     }
     let dx = x - b.x.to_f32() - 0.5
     let dz = z - b.z.to_f32() - 0.5
+    if b.kind == LOG && jetty(b) {
+        return dx * dx + dz * dz < (WIDTH + POST) * (WIDTH + POST)
+    }
     if b.kind == LANTERN || b.kind == FIRE {
         let r = WIDTH + if b.kind == FIRE {
             0.486
@@ -365,6 +489,133 @@ fn touches(g: Game, x: f32, z: f32, b: Block) -> bool {
     }
 }
 
+// A critically damped approach. A changing posture eases out of rest and
+// into its target without overshoot, at any tick rate.
+pub fn ease(mut state: vec2, target: f32, rate: f32, dt: f32) {
+    let offset = state.x - target
+    let drive = (state.y + offset * rate) * dt
+    let fade = exp(-rate * dt)
+    state = vec2(target + (offset + drive) * fade, (state.y - drive * rate) * fade)
+}
+
+const CROUCH: f32 = 0.61
+
+/// Where the head is held. `eye` marks the standing height above the boots,
+/// so a crouch or a stride onto a ledge never disturbs the footing.
+pub fn view(g: Game) -> vec3 {
+    g.eye + vec3(0.0, g.ledge.x - CROUCH * g.crouch.x, 0.0)
+}
+
+fn settle(mut g: Game) {
+    g.sneaking = false
+    g.noise = 0.0
+    g.gait = 0.0
+    g.crouch = vec2(0.0)
+    g.ledge = vec2(0.0)
+    g.grade = 0.0
+    g.airborne = 0.0
+    g.leapt = false
+    g.jump_held = false
+    g.jump_wish = 0.0
+    g.rose = false
+    g.idle = 1.0
+    g.stroking = vec2(0.0)
+    g.diving = false
+    g.heave = 0.0
+    g.hoist = 0.0
+    g.brink = false
+}
+
+/// What a piece is made of, as the item of the belt that shares its look and
+/// its sound.
+pub fn substance(kind: i32) -> i32 {
+    if kind == FIRE {
+        GRANITE
+    } else if kind >= FENCE {
+        PLANK
+    } else {
+        kind
+    }
+}
+
+fn piece_tread(kind: i32) -> i32 {
+    match kind {
+        GRANITE | LANTERN | FIRE => STONE,
+        EARTH => DIRT,
+        BRICK => MASONRY,
+        _ => WOOD,
+    }
+}
+
+/// What the boots rest on. The habitat weights, shoreline, snow line and
+/// exposed stone follow the terrain shader, so a step sounds like it looks.
+pub fn tread(g: Game, h: [f32], feet: vec3) -> i32 {
+    for i in 0usize..g.count.to_usize() {
+        let b = g.blocks[i]
+        if touches(g, feet.x, feet.z, b) && abs(foot(g, h, b) + height(b) - feet.y) < 0.05 {
+            return piece_tread(b.kind)
+        }
+    }
+    let bank = ground(h, feet.x, feet.z)
+    if bank < 0.0 && feet.y < -0.04 {
+        return SHALLOWS
+    }
+    let depth = bank - feet.y
+    if g.realm == 1 || depth > 1.25 {
+        return STONE
+    }
+    let dx = ground(h, feet.x + 0.5, feet.z) - ground(h, feet.x - 0.5, feet.z)
+    let dz = ground(h, feet.x, feet.z + 0.5) - ground(h, feet.x, feet.z - 0.5)
+    let steep = 1.0 - 1.0 / sqrt(1.0 + dx * dx + dz * dz)
+    if depth > 0.05 {
+        return if feet.y > 20.0 || steep > 0.44 {
+            STONE
+        } else {
+            DIRT
+        }
+    }
+    let region = biome(feet.xz + g.offset)
+    let snow = if region == 2 {
+        15.0
+    } else {
+        139.0
+    }
+    if feet.y > snow {
+        return if steep < 0.4 {
+            SNOW
+        } else {
+            STONE
+        }
+    }
+    let alpine = clamp((feet.y - 46.0) / 81.0, 0.0, 1.0)
+    let bare = if region == 3 {
+        0.17
+    } else {
+        0.26 - 0.51 * alpine * alpine * (3.0 - 2.0 * alpine)
+    }
+    if steep > bare {
+        return STONE
+    }
+    match region {
+        1 => if feet.y < 0.3 {
+            SAND
+        } else {
+            LITTER
+        },
+        3 => SAND,
+        5 => if feet.y < 0.36 {
+            DIRT
+        } else {
+            GRASS
+        },
+        _ => if feet.y < 0.72 {
+            SAND
+        } else {
+            GRASS
+        },
+    }
+}
+
 pub fn arrive(mut g: Game, h: [f32], p: vec2) {
     let mut floor = ground(h, p.x, p.y)
     for i in 0usize..g.count.to_usize() {
@@ -373,7 +624,7 @@ pub fn arrive(mut g: Game, h: [f32], p: vec2) {
             floor = max(floor, foot(g, h, b) + height(b))
         }
     }
-    g.eye = vec3(p.x, max(floor, -1.18) + EYE, p.y)
+    g.eye = vec3(p.x, floor + EYE, p.y)
     g.depth = 0.0
     g.yaw = 0.0
     g.pitch = -0.045
@@ -382,7 +633,13 @@ pub fn arrive(mut g: Game, h: [f32], p: vec2) {
     g.swimming = false
     g.grounded = true
     g.velocity = vec3(0.0)
-    g.stride = 0.0
+    settle(mut g)
+    g.surface = tread(g, h, g.eye - vec3(0.0, EYE, 0.0))
+    let still = level(g, h, vec3(p.x, max(floor, 0.0), p.y))
+    if still - floor > CHEST {
+        g.eye.y = still + FLOAT
+        launch(mut g)
+    }
     g.cooldown = 0.0
     g.action = IDLE
     g.progress = 0.0
@@ -411,6 +668,8 @@ pub fn start(mut g: Game, heights: [f32]) {
     }
     g.revision = 0
     g.creative = false
+    g.submerged = 0.0
+    g.breath = 1.0
     g.selected = TOOL
     g.stock = [0, 1, 8, 24, 12, 12, 8, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     g.sound = 0
@@ -456,7 +715,7 @@ fn sidestep(g: Game, h: [f32], trees: [Tree], feet: vec3, dx: f32, dz: f32) -> v
     }
     let x = clamp(feet.x + dx, -EDGE, EDGE)
     let z = clamp(feet.z + dz, -EDGE, EDGE)
-    let step = if g.grounded || g.swimming {
+    let step = if g.grounded {
         0.44
     } else {
         0.045
@@ -480,26 +739,31 @@ fn sidestep(g: Game, h: [f32], trees: [Tree], feet: vec3, dx: f32, dz: f32) -> v
             ceiling = min(ceiling, bottom)
         }
     }
-    if ceiling < floor + BODY - 0.001 {
+    if ceiling < floor + BODY - 0.001 || trunk(h, trees, vec3(x, floor, z)) {
         return feet
     }
+    vec3(x, floor, z)
+}
+
+// Whether a trunk stands where the player would.
+fn trunk(h: [f32], trees: [Tree], feet: vec3) -> bool {
     for i in 0usize..trees.len() {
         let t = trees[i]
         if t.cut {
             continue
         }
         let r = radius(t) + WIDTH
-        let u = x - t.x
+        let u = feet.x - t.x
         if abs(u) >= r {
             continue
         }
-        let v = z - t.z
+        let v = feet.z - t.z
         let base = ground(h, t.x, t.z)
-        if u * u + v * v < r * r && floor + BODY > base && floor < base + t.height - 0.001 {
-            return feet
+        if u * u + v * v < r * r && feet.y + BODY > base && feet.y < base + t.height - 0.001 {
+            return true
         }
     }
-    vec3(x, floor, z)
+    false
 }
 
 fn intact(g: Game, h: [f32], p: vec2) -> bool {
@@ -567,40 +831,144 @@ pub fn travel(mut g: Game, h: [f32], trees: [Tree], id: i32) {
     interrupt(mut g)
 }
 
-fn move_player(mut g: Game, h: [f32], trees: [Tree], k: Input, dt: f32) {
-    g.gliding = g.stock[GLIDER.to_usize()] > 0 && !g.flying && !g.swimming && !g.grounded && k.jump && !k.down && g.velocity.y < 0.0
-    let running = if k.sprint {
-        7.7
-    } else {
-        4.6
+// How firmly each surface holds a boot, then how freely it lets it go.
+fn footing(surface: i32) -> vec2 {
+    match surface {
+        DIRT => vec2(0.93, 0.99),
+        STONE | WOOD | MASONRY => vec2(1.0, 1.0),
+        SAND => vec2(0.76, 0.92),
+        SNOW => vec2(0.66, 0.87),
+        SHALLOWS => vec2(0.74, 0.95),
+        LITTER => vec2(0.85, 0.98),
+        _ => vec2(0.94, 1.0),
     }
-    let mut speed = if g.swimming {
-        2.9
-    } else if g.gliding {
-        11.0
-    } else if g.stock[BOOTS.to_usize()] > 0 {
-        running * 1.25
-    } else {
-        running
+}
+
+fn loudness(surface: i32) -> f32 {
+    match surface {
+        DIRT => 0.8,
+        STONE => 0.92,
+        SAND => 0.62,
+        SNOW => 0.7,
+        WOOD => 1.1,
+        SHALLOWS => 1.27,
+        LITTER => 1.22,
+        MASONRY => 0.96,
+        _ => 0.74,
     }
+}
+
+fn hear(mut g: Game, level: f32) {
+    g.noise = max(g.noise, clamp(level, 0.0, 1.0))
+}
+
+fn tramp(mut g: Game, level: f32) {
+    let carried = level * loudness(g.surface)
+    hear(mut g, carried)
+}
+
+/// Effort outside of walking, from a sword stroke to a bite.
+pub fn exert(mut g: Game, amount: f32) {
+    g.exertion = clamp(g.exertion + amount, 0.0, 1.0)
+}
+
+fn labour(mut g: Game, mining: bool) {
+    hear(mut g, if mining {
+        1.0
+    } else {
+        0.44
+    })
+    if mining {
+        exert(mut g, 0.013)
+    }
+}
+
+// Heavy legs take a little off the top of a sprint, never off a walk.
+fn cruise(g: Game, k: Input, depth: f32) -> f32 {
     if g.flying {
-        speed = if k.sprint {
+        return if k.sprint {
             23.0
         } else {
             10.0
         }
+    }
+    if g.gliding {
+        return 11.0
+    }
+    let tired = clamp(g.exertion * 2.0 - 1.0, 0.0, 1.0)
+    let gait = if g.sneaking {
+        1.95
+    } else if k.sprint {
+        7.7 * (1.0 - 0.12 * tired)
+    } else {
+        4.6
+    }
+    let boots = if g.stock[BOOTS.to_usize()] > 0 {
+        1.25
+    } else {
+        1.0
+    }
+    let climb = max(0.0, g.grade)
+    let descent = max(0.0, -g.grade)
+    let hill = (1.0 + min(0.06, 0.2 * descent) - 0.3 * clamp(descent - 0.7, 0.0, 1.0)) / (1.0 + 0.5 * climb + 0.24 * climb * climb)
+    let wade = clamp(depth * 0.9, 0.0, 1.0)
+    gait * boots * hill * footing(g.surface).y * (1.0 - 0.47 * wade * (2.0 - wade))
+}
+
+// Seconds fall away as 1/rate. A walk answers at once, a sprint has to be
+// built and then spent, and nothing in the air can push against the ground.
+fn traction(g: Game, wish: vec2, sprinting: bool) -> f32 {
+    let v = g.velocity.xz
+    let speed = v.len()
+    if g.flying {
+        return if sprinting {
+            7.0
+        } else {
+            11.0
+        }
+    }
+    if g.gliding {
+        return 2.1
+    }
+    if !g.grounded {
+        return if wish.len_sq() > 0.0 {
+            3.7
+        } else {
+            0.4
+        }
+    }
+    let rush = clamp((speed - 3.5) * 0.45, 0.0, 1.0)
+    let hold = if wish.len_sq() == 0.0 {
+        11.5 - 6.3 * rush
+    } else if dot(wish, v) < 0.7 * wish.len() * speed {
+        12.0 - 4.9 * rush
+    } else {
+        13.5 - 9.5 * rush
+    }
+    hold * footing(g.surface).x
+}
+
+fn drive(mut g: Game, k: Input, depth: f32, dt: f32) {
+    let was_gliding = g.gliding
+    g.gliding = g.stock[GLIDER.to_usize()] > 0 && !g.flying && !g.grounded && k.jump && !k.down && g.velocity.y < 0.0
+    g.sneaking = k.down && !g.flying && !g.gliding && (g.grounded || g.sneaking)
+    let s = g.yaw.sin()
+    let c = g.yaw.cos()
+    if g.gliding && !was_gliding {
+        // The wing turns the speed of the fall into forward flight.
+        let pull = clamp(-g.velocity.y - 2.2, 0.0, 9.7)
+        g.velocity = g.velocity + vec3(s, 0.0, -c) * pull
     }
     let forward = if g.gliding {
         clamp(1.0 + k.forward, 0.0, 1.0)
     } else {
         k.forward
     }
+    let speed = cruise(g, k, depth)
     let scale = speed / max(1.0, sqrt(forward * forward + k.strafe * k.strafe))
-    let s = g.yaw.sin()
-    let c = g.yaw.cos()
-    let accel = min(1.0, dt * 16.0)
-    let vx = g.velocity.x + ((forward * s + k.strafe * c) * scale - g.velocity.x) * accel
-    let vz = g.velocity.z + ((k.strafe * s - forward * c) * scale - g.velocity.z) * accel
+    let wish = vec2(forward * s + k.strafe * c, k.strafe * s - forward * c) * scale
+    let gain = 1.0 - exp(-traction(g, wish, k.sprint) * dt)
+    let v = g.velocity.xz + (wish - g.velocity.xz) * gain
     let mut vy = g.velocity.y
     if g.flying {
         let climb = if k.jump {
@@ -610,26 +978,202 @@ fn move_player(mut g: Game, h: [f32], trees: [Tree], k: Input, dt: f32) {
         } else {
             0.0
         }
-        vy += (climb * speed * 0.8 - vy) * accel
-    } else {
-        // A swimmer's feet start below the water. Leave enough lift to climb
-        // onto a jetty one block above the surface.
-        if k.jump && g.swimming {
-            vy = 10.3
-        } else if k.jump && g.grounded {
-            vy = 7.7
-        }
-        let terminal = if g.gliding {
-            -2.2
-        } else {
-            -37.0
-        }
-        vy = max(terminal, vy - dt * 22.0)
+        vy += (climb * speed * 0.8 - vy) * gain
+        g.velocity = vec3(v.x, vy, v.y)
+        return
     }
+    // A press just before touching down still counts, and so does one just
+    // after running off an edge.
+    g.rose = g.rose && k.jump
+    let jump = k.jump && !g.rose
+    g.jump_wish = if jump && !g.jump_held {
+        0.12
+    } else {
+        max(0.0, g.jump_wish - dt)
+    }
+    g.jump_held = jump
+    let ready = g.grounded || !g.leapt && g.airborne < 0.1
+    if ready && (jump && g.grounded || g.jump_wish > 0.0) {
+        // Water holds the legs back, down to a hop at the chest.
+        vy = 7.7 * (1.0 - 0.46 * clamp(depth * 0.8, 0.0, 1.0))
+        g.leapt = true
+        g.jump_wish = 0.0
+        exert(mut g, 0.021)
+        tramp(mut g, 0.3)
+    }
+    let terminal = if g.gliding {
+        -2.2
+    } else {
+        -37.0
+    }
+    g.velocity = vec3(v.x, max(terminal, vy - dt * 22.0), v.y)
+}
+
+// Advance the stride by distance, in steps that lengthen with speed. A foot
+// left in the air when the player stops is set down beside the other one.
+fn stride(mut g: Game, travelled: f32, dt: f32) {
+    let speed = travelled / max(dt, 0.0001)
+    let before = (g.gait / 3.1415927).floor()
+    let part = g.gait - before * 3.1415927
+    let mut phase = g.gait
+    if speed > 0.35 {
+        if g.idle > 0.3 {
+            // From a standing start the first step is a short one.
+            phase = before * 3.1415927 + max(part, 1.35)
+        }
+        g.idle = 0.0
+        phase += 3.1415927 * travelled / (0.71 + 0.235 * speed)
+    } else {
+        g.idle += dt
+        if part > 0.8 {
+            phase = min(phase + 7.0 * dt, (before + 1.0) * 3.1415927)
+        } else {
+            phase = max(phase - 7.0 * dt, before * 3.1415927)
+        }
+    }
+    let after = (phase / 3.1415927 + 0.00001).floor()
+    if after > before {
+        g.step = if after == 1.0 {
+            -1
+        } else {
+            1
+        }
+        let level = if g.sneaking {
+            0.045 * speed
+        } else {
+            0.09 * speed + 0.03
+        }
+        tramp(mut g, level)
+    }
+    g.gait = if after >= 2.0 {
+        max(0.0, phase - 6.2831853)
+    } else {
+        phase
+    }
+}
+
+// One turn of `gait` is a stroke: pull, kick, reach and glide.
+fn stroke(mut g: Game, k: Input, working: bool, dt: f32) {
+    ease(mut g.stroking, if working {
+        1.0
+    } else {
+        0.0
+    }, 4.2, dt)
+    let quick = if k.sprint {
+        5.9
+    } else {
+        4.7
+    }
+    let phase = g.gait + (1.5 + (quick - 1.5) * g.stroking.x) * dt
+    if phase < 6.2831853 {
+        g.gait = phase
+        return
+    }
+    g.gait = phase - 6.2831853
+    if !working {
+        return
+    }
+    if g.submerged > 0.5 {
+        hear(mut g, 0.12)
+        return
+    }
+    g.splash = max(g.splash, if k.sprint {
+        0.42
+    } else {
+        0.31
+    })
+    hear(mut g, 0.46)
+}
+
+// Breath follows the work being done over about a quarter of a minute.
+fn breathe(mut g: Game, k: Input, dt: f32) {
+    let speed = g.velocity.xz.len()
+    let working = k.forward != 0.0 || k.strafe != 0.0
+    let effort = if g.flying || g.gliding {
+        0.0
+    } else if g.swimming {
+        if !working {
+            0.22
+        } else if k.sprint {
+            1.0
+        } else {
+            0.62
+        }
+    } else {
+        clamp((speed - 3.6) * 0.23, 0.0, 1.0) + min(speed * 0.02, 0.1) + 0.5 * max(0.0, g.grade) * min(speed * 0.3, 1.0)
+    }
+    let pace = if effort > g.exertion {
+        0.074
+    } else {
+        0.105
+    }
+    g.exertion = clamp(g.exertion + (min(effort, 1.0) - g.exertion) * (1.0 - exp(-pace * dt)), 0.0, 1.0)
+}
+
+fn move_player(mut g: Game, h: [f32], trees: [Tree], k: Input, dt: f32) {
+    g.noise *= exp(-1.15 * dt)
+    g.brink = false
+    let feet = g.eye.y - EYE
+    let still = level(g, h, g.eye)
+    if g.swimming && (g.flying || g.hoist == 0.0 && g.eye.y - BELLY > still + 0.1) {
+        // Taking off, or where the water has ended. The legs need room.
+        let room = channel(g, h, trees, g.eye, false)
+        stand(mut g, if room.x <= room.y {
+            max(feet, room.x - BELLY)
+        } else {
+            feet
+        })
+        g.grounded = false
+    } else if !g.swimming && !g.flying && still - feet > CHEST {
+        launch(mut g)
+    }
+    if g.hoist > 0.0 {
+        haul(mut g, h, dt)
+    } else if g.swimming {
+        swim(mut g, h, trees, k, still, dt)
+    } else {
+        walk(mut g, h, trees, k, still, dt)
+    }
+    breathe(mut g, k, dt)
+    dip(mut g, h, dt)
+    g.depth = max(0.0, ground(h, g.eye.x, g.eye.z) - g.eye.y)
+}
+
+// Whatever pushes the player also takes the speed that runs into it.
+fn give_way(v: vec2, shove: vec2) -> vec2 {
+    v - shove * (min(0.0, dot(v, shove)) / max(0.000001, shove.len_sq()))
+}
+
+fn walk(mut g: Game, h: [f32], trees: [Tree], k: Input, still: f32, dt: f32) {
     let from = vec3(g.eye.x, g.eye.y - EYE, g.eye.z)
-    let p = sidestep(g, h, trees, from, vx * dt, 0.0)
-    let q = sidestep(g, h, trees, p, 0.0, vz * dt)
-    let gap = volume.opening(g.cuts, h, vec3(q.x, q.y + 0.9, q.z))
+    let standing = g.grounded
+    let depth = max(0.0, still - from.y)
+    if k.jump && !g.jump_held && depth > 0.55 && standing {
+        // A jetty beside the shallows is too high to jump onto.
+        let edge = landing(g, h, trees, still)
+        if edge.y > from.y + 0.5 {
+            grasp(mut g, edge)
+            return
+        }
+    }
+    drive(mut g, k, depth, dt)
+    g.velocity.xz = give_way(g.velocity.xz, k.shove)
+    let mut vy = g.velocity.y
+    let plunge = -vy
+    let p = sidestep(g, h, trees, from, g.velocity.x * dt + k.shove.x, 0.0)
+    let q = sidestep(g, h, trees, p, 0.0, g.velocity.z * dt + k.shove.y)
+    // A wall takes the speed that ran into it.
+    if g.velocity.x != 0.0 && p.x == from.x {
+        g.velocity.x = 0.0
+    }
+    if g.velocity.z != 0.0 && q.z == p.z {
+        g.velocity.z = 0.0
+    }
+    let mut gap = volume.opening(g.cuts, h, vec3(q.x, q.y + 0.9, q.z))
+    if gap.x > gap.y {
+        // Caught in rock, hold still until dug free.
+        gap = vec2(q.y, q.y + BODY)
+    }
     let mut floor = gap.x
     let mut ceiling = min(gap.y, roof(g, q.xz)) - BODY
     for i in 0usize..g.count.to_usize() {
@@ -661,52 +1205,549 @@ fn move_player(mut g: Game, h: [f32], trees: [Tree], k: Input, dt: f32) {
             }
         }
     }
-    // Follow modest downhill changes without bouncing. At water level the
-    // player floats with the head clear of the surface.
+    // Follow modest downhill changes without bouncing.
     let mut y = q.y + vy * dt
-    if g.grounded && vy <= 0.0 && y - floor <= 0.32 {
+    if standing && vy <= 0.0 && y - floor <= 0.32 {
         y = floor
     }
     if y >= ceiling {
         y = ceiling
         vy = min(0.0, vy)
     }
-    let lake = ground(h, q.x, q.z) < 0.0 && q.y + BODY >= ground(h, q.x, q.z)
-    let spring = g.region_x == 0 && g.region_z == 0 && g.realm == 0 && (q.xz - vec2(-137.0, -151.0)).len_sq() < 100.0 && q.y < 27.0 && q.y > 17.0
-    let waterline = if spring {
-        23.94 - 1.18
-    } else if lake {
-        min(-1.18, ceiling)
-    } else {
-        -390.0
-    }
-    g.swimming = !g.flying && floor < waterline && y <= waterline
-    g.grounded = !g.flying && !g.swimming && y <= floor
-    if y <= max(waterline, floor) {
-        if vy < -5.0 && floor > 0.0 {
-            g.sound = 9
+    // Deep water ends a fall before the bed can.
+    g.grounded = !g.flying && y <= floor && still - floor <= CHEST
+    if y <= floor {
+        if g.grounded && !standing {
+            touch_down(mut g, h, vec3(q.x, floor, q.z), plunge)
         }
-        y = max(waterline, floor)
+        y = floor
         vy = max(0.0, vy)
     }
-    if lake && from.y > -0.05 && y <= -0.05 || spring && from.y > 23.9 && y <= 23.9 {
-        g.sound = 6
+    g.velocity.y = vy
+    if from.y > still - 0.05 && y <= still - 0.05 {
+        g.splash = clamp(0.17 + 0.07 * plunge + 0.028 * g.velocity.xz.len(), 0.2, 1.0)
+        hear(mut g, g.splash)
     }
-    if g.grounded || g.swimming {
-        g.gliding = false
-        g.stride += vec2(q.x - from.x, q.z - from.z).len()
-        if g.stride >= 1.85 {
-            g.stride = 0.0
-            g.sound = if g.swimming {
-                6
-            } else {
-                1
+    carry(mut g, h, from, vec3(q.x, y, q.z), standing, depth, dt)
+    g.eye = vec3(q.x, y + EYE, q.z)
+}
+
+// The feet leave the bed with the head where it is.
+fn launch(mut g: Game) {
+    g.eye = view(g)
+    g.ledge = vec2(0.0)
+    g.crouch = vec2(0.0)
+    g.swimming = true
+    g.grounded = false
+    g.gliding = false
+    g.sneaking = false
+    g.leapt = true
+    g.gait = 0.0
+    g.stroking = vec2(0.0)
+    g.heave = lift(g)
+}
+
+// The feet find a floor and the head rises over them from where it is.
+fn stand(mut g: Game, floor: f32) {
+    let head = g.eye.y
+    g.eye.y = floor + EYE
+    g.ledge = vec2(head - g.eye.y, g.velocity.y)
+    g.swimming = false
+    g.hoist = 0.0
+    g.grounded = true
+    g.diving = false
+    g.rose = true
+    g.gait = 0.0
+    g.idle = 1.0
+    g.velocity.y = 0.0
+}
+
+// How far the waves and the stroke carry the head. It comes up on the pull
+// and settles into the glide.
+fn lift(g: Game) -> f32 {
+    let wave = swell(g.eye.xz, g.clock, g.gust)
+    if g.steady {
+        return wave
+    }
+    wave + 0.034 * g.stroking.x * sin(g.gait - 0.6) + 0.011 * (1.0 - g.stroking.x) * sin(g.gait)
+}
+
+// The heights open to a swimmer's eye around a point: over the bed, and under
+// any rock, roof or piece. Between walls too close for the shoulders only the
+// middle of the body counts. The first is above the second inside a solid.
+fn channel(g: Game, h: [f32], trees: [Tree], p: vec3, shoulders: bool) -> vec2 {
+    let mut low = DRY
+    let mut high = roof(g, p.xz)
+    let sides = [vec2(0.0), vec2(WIDTH, 0.0), vec2(-WIDTH, 0.0), vec2(0.0, WIDTH), vec2(0.0, -WIDTH)]
+    let wide = if shoulders {
+        5usize
+    } else {
+        1usize
+    }
+    for i in 0usize..wide {
+        let gap = volume.opening(g.cuts, h, vec3(p.x + sides[i].x, p.y, p.z + sides[i].y))
+        low = max(low, gap.x)
+        high = min(high, gap.y)
+    }
+    let mut room = vec2(low + BELLY, high - CROWN)
+    for i in 0usize..g.count.to_usize() {
+        let b = g.blocks[i]
+        if touches(g, p.x, p.z, b) {
+            room = around(room, p.y, underside(g, h, b), foot(g, h, b) + height(b))
+        }
+    }
+    for i in 0usize..trees.len() {
+        let t = trees[i]
+        let r = radius(t) + WIDTH
+        if !t.cut && (p.xz - vec2(t.x, t.z)).len_sq() < r * r {
+            let base = ground(h, t.x, t.z)
+            room = around(room, p.y, base, base + t.height)
+        }
+    }
+    room
+}
+
+// There is room for a swimmer between the water and the beams of the jetty.
+fn underside(g: Game, h: [f32], b: Block) -> f32 {
+    foot(g, h, b) + if b.kind == PLANK && jetty(b) {
+        0.465
+    } else {
+        0.0
+    }
+}
+
+// Pass over a solid or under it, whichever is nearer.
+fn around(room: vec2, y: f32, base: f32, top: f32) -> vec2 {
+    if y - BELLY - top > base - CROWN - y {
+        vec2(max(room.x, top + BELLY), room.y)
+    } else {
+        vec2(room.x, min(room.y, base - CROWN))
+    }
+}
+
+// Swim along one step. The body slides over a sloping bed and stops at
+// anything steeper. Whoever is wedged between walls, or inside a solid
+// already, may leave.
+fn thread(g: Game, h: [f32], trees: [Tree], from: vec3, step: vec3, dt: f32) -> vec3 {
+    let mut p = from
+    for axis in 0usize..2usize {
+        let d = if axis == 0usize {
+            vec3(step.x, 0.0, 0.0)
+        } else {
+            vec3(0.0, 0.0, step.z)
+        }
+        let q = vec3(clamp(p.x + d.x, -EDGE, EDGE), p.y, clamp(p.z + d.z, -EDGE, EDGE))
+        let here = channel(g, h, trees, p, true)
+        let wedged = here.x > here.y
+        let room = channel(g, h, trees, q, !wedged)
+        let y = clamp(q.y, room.x, max(room.x, room.y))
+        if room.x <= room.y && abs(y - q.y) <= 0.004 + 1.6 * (abs(d.x) + abs(d.z)) {
+            p = vec3(q.x, y, q.z)
+        } else if wedged {
+            let core = channel(g, h, trees, p, false)
+            if core.x > core.y {
+                p = q
             }
         }
     }
-    g.eye = vec3(q.x, y + EYE, q.z)
-    g.depth = max(0.0, ground(h, q.x, q.z) - g.eye.y)
-    g.velocity = vec3(vx, vy, vz)
+    let mut room = channel(g, h, trees, p, true)
+    if room.x > room.y {
+        room = channel(g, h, trees, p, false)
+    }
+    let mut y = p.y + step.y
+    if room.x <= room.y {
+        // A rim that comes under the body lifts it off no faster than it swims.
+        let slack = abs(step.y) + 2.0 * dt
+        y = clamp(clamp(y, room.x, room.y), p.y - slack, p.y + slack)
+    }
+    p = vec3(p.x, y, p.z)
+    // Neither into rock, nor out into a dry hollow too low to stand up in.
+    let gap = volume.opening(g.cuts, h, p)
+    let start = volume.opening(g.cuts, h, from)
+    if start.x <= start.y && gap.y - gap.x < if level(g, h, p) == DRY {
+        BODY
+    } else {
+        0.0
+    } {
+        return from
+    }
+    p
+}
+
+// The nearest face of a boulder: which way it looks and how far off it is.
+fn face(rock: Boulder, p: vec3) -> vec4 {
+    let mut nearest = vec4(0.0, 1.0, 0.0, DRY)
+    for side in 0usize..8usize {
+        let a = side * 4usize
+        let b = (side + 1usize) % 8usize * 4usize
+        for band in 0usize..4usize {
+            let next = if band == 3usize {
+                rock.points[32]
+            } else {
+                rock.points[b + band]
+            }
+            let at = rock.points[a + band]
+            let along = if band == 3usize {
+                rock.points[b + 3usize] - next
+            } else {
+                rock.points[a + band + 1usize] - at
+            }
+            let n = if band == 3usize {
+                cross(along, at - next)
+            } else {
+                cross(along, next - at)
+            }
+            let size = n.len()
+            if size > 0.0001 {
+                let far = dot(n, p - at) / size
+                if far > nearest.w {
+                    nearest = vec4(n / size, far)
+                }
+            }
+        }
+    }
+    nearest
+}
+
+// A push carries a swimmer along on the level and only as far as the water is
+// open, so that nobody is lifted out of it or pressed into something solid.
+fn nudge(mut g: Game, h: [f32], trees: [Tree], shove: vec2, still: f32) {
+    let parts = [vec3(shove.x, 0.0, 0.0), vec3(0.0, 0.0, shove.y)]
+    for part in parts {
+        let p = g.eye + part
+        let room = channel(g, h, trees, p, true)
+        let inside = max(abs(p.x), abs(p.z)) < EDGE && level(g, h, p) == still
+        if part != vec3(0.0) && inside && p.y >= room.x && p.y <= room.y && !against(g, p) {
+            g.eye = p
+        }
+    }
+}
+
+// Whether a boulder is where a swimmer's shoulders would be.
+fn against(g: Game, p: vec3) -> bool {
+    let chest = p - vec3(0.0, 0.15, 0.0)
+    for i in 0usize..g.rock_count {
+        let rock = g.rocks[i]
+        let reach = 1.3 * rock.size + 1.0
+        if (rock.center - chest).len_sq() < reach * reach && face(rock, chest).w < WIDTH {
+            return true
+        }
+    }
+    false
+}
+
+fn swim(mut g: Game, h: [f32], trees: [Tree], k: Input, still: f32, dt: f32) {
+    nudge(mut g, h, trees, k.shove, still)
+    let from = g.eye
+    let depth = still + swell(from.xz, g.clock, g.gust) - from.y
+    // Space swims up and C down, whichever way the eyes look. Held together
+    // they cancel out, and looking down goes under only without either.
+    let pull = flag(k.jump) - flag(k.down)
+    let descending = pull < 0.0 || pull == 0.0 && k.forward > 0.0 && g.pitch < -0.42
+    if descending {
+        g.diving = true
+    } else if depth < 0.0 {
+        g.diving = false
+    }
+    let floating = !descending && depth < 0.3
+    let rising = pull > 0.0 && !floating
+    let striding = k.forward != 0.0 || k.strafe != 0.0
+    let working = striding || descending || rising
+    // A frog kick surges, then the body glides on what is left of it.
+    let pace = if k.sprint {
+        3.2
+    } else {
+        2.4
+    } * (1.0 + 0.42 * g.stroking.x * sin(g.gait))
+    let s = g.yaw.sin()
+    let c = g.yaw.cos()
+    let mut ahead = vec3(s, 0.0, -c)
+    if !floating {
+        ahead = ahead * g.pitch.cos() + vec3(0.0, g.pitch.sin(), 0.0)
+    }
+    let mut wish = ahead * k.forward + vec3(c, 0.0, s) * k.strafe
+    if rising {
+        wish.y = max(0.0, wish.y) + 0.8
+    } else if pull < 0.0 {
+        wish.y = min(0.0, wish.y) - 0.8
+    }
+    wish = wish * (pace / max(1.0, wish.len()))
+    if !floating && !descending && !rising {
+        // Full lungs bring back a swimmer who only fell in, and one who
+        // stops for a rest below drifts up.
+        wish.y += if !g.diving {
+            0.9
+        } else if !striding {
+            0.24 + 0.34 * exp(-depth)
+        } else {
+            0.0
+        }
+    }
+    let grip = if working {
+        2.6
+    } else {
+        1.3
+    }
+    let drag = grip + 0.9 * max(0.0, g.velocity.len() - 3.4)
+    let mut v = g.velocity + (wish - g.velocity) * (1.0 - exp(-drag * dt))
+    v.xz = give_way(v.xz, k.shove)
+    let mut y = from.y + v.y * dt
+    let heave = lift(g)
+    if floating {
+        let mut head = vec2(from.y + heave - g.heave, g.velocity.y)
+        ease(mut head, still + FLOAT + heave, 6.0, dt)
+        y = head.x
+        v.y = head.y
+    }
+    g.heave = heave
+    let mut step = vec3(v.x * dt, y - from.y, v.z * dt)
+    let chest = from - vec3(0.0, 0.15, 0.0)
+    for i in 0usize..g.rock_count {
+        let rock = g.rocks[i]
+        let reach = 1.3 * rock.size + 1.0
+        if (rock.center - chest).len_sq() > reach * reach {
+            continue
+        }
+        let wall = face(rock, chest + step)
+        if wall.w < WIDTH {
+            let n = wall.xyz
+            step += n * min(WIDTH - wall.w, 1.5 * dt)
+            v -= n * min(0.0, dot(v, n))
+        }
+    }
+    let p = thread(g, h, trees, from, step, dt)
+    if abs(p.x - from.x - step.x) > 0.0001 {
+        v.x = 0.0
+    }
+    if abs(p.z - from.z - step.z) > 0.0001 {
+        v.z = 0.0
+    }
+    if p.y > from.y + step.y + 0.0001 {
+        v.y = max(0.0, v.y)
+    } else if p.y < from.y + step.y - 0.0001 {
+        v.y = min(0.0, v.y)
+    }
+    g.eye = p
+    g.velocity = v
+    stroke(mut g, k, working, dt)
+    let shallow = if g.diving {
+        0.62
+    } else {
+        FOOTING
+    }
+    let floor = perch(g, h, trees, p.xz, still - shallow, p.y - BELLY + 0.05)
+    if floor > DRY {
+        stand(mut g, floor)
+    } else if floating && depth < 0.1 {
+        let edge = landing(g, h, trees, still)
+        g.brink = edge.y > DRY
+        if g.brink && k.jump {
+            grasp(mut g, edge)
+        }
+    }
+}
+
+// The floor someone could stand up on at a place, between two heights.
+fn perch(g: Game, h: [f32], trees: [Tree], p: vec2, low: f32, high: f32) -> f32 {
+    let gap = volume.opening(g.cuts, h, vec3(p.x, high + 0.2, p.y))
+    let mut floor = gap.x
+    let mut ceiling = min(gap.y, roof(g, p))
+    if floor > high || max(abs(p.x), abs(p.y)) > EDGE {
+        return DRY
+    }
+    for i in 0usize..g.count.to_usize() {
+        let b = g.blocks[i]
+        if !touches(g, p.x, p.y, b) {
+            continue
+        }
+        let bottom = foot(g, h, b)
+        let top = bottom + height(b)
+        if top <= high {
+            floor = max(floor, top)
+        } else {
+            ceiling = min(ceiling, bottom)
+        }
+    }
+    if floor < low || ceiling < floor + BODY - 0.001 || trunk(h, trees, vec3(p.x, floor, p.y)) {
+        DRY
+    } else {
+        floor
+    }
+}
+
+// Where a swimmer facing a bank, a rock shelf or a jetty would climb out: at
+// the near edge, but clear of it if the ground carries on. A post in the way
+// leaves room for an arm's reach to either side.
+fn landing(g: Game, h: [f32], trees: [Tree], still: f32) -> vec3 {
+    let ahead = vec2(g.yaw.sin(), -g.yaw.cos())
+    let overhead = channel(g, h, trees, g.eye, true).y
+    let mut edge = vec3(0.0, DRY, 0.0)
+    for side in 0usize..3usize {
+        let start = g.eye.xz + vec2(-ahead.y, ahead.x) * [0.0, 0.36, -0.36][side]
+        for i in 0usize..6usize {
+            let p = start + ahead * (0.45 + 0.17 * i.to_f32())
+            let top = perch(g, h, trees, p, still - 0.2, still + CLIMB)
+            if top == DRY || overhead < top + 1.0 || !passes(g, h, trees, g.eye.xz, vec3(p.x, top, p.y)) {
+                continue
+            }
+            let q = p + ahead * 0.24
+            let further = perch(g, h, trees, q, top - 0.25, top + 0.25)
+            if further > DRY {
+                return vec3(q.x, further, q.y)
+            }
+            if edge.y == DRY && i < 3usize {
+                edge = vec3(p.x, top, p.y)
+            }
+        }
+    }
+    edge
+}
+
+// Whether nothing stands between a swimmer and an edge, at the height that the
+// body crosses it.
+fn passes(g: Game, h: [f32], trees: [Tree], from: vec2, edge: vec3) -> bool {
+    for i in 1usize..8usize {
+        let p = mix(from, edge.xz, i.to_f32() / 8.0)
+        let gap = volume.opening(g.cuts, h, vec3(p.x, edge.y + 0.9, p.y))
+        if gap.x > edge.y + 0.25 || gap.y < edge.y + BODY || trunk(h, trees, vec3(p.x, edge.y, p.y)) {
+            return false
+        }
+        for j in 0usize..g.count.to_usize() {
+            let b = g.blocks[j]
+            if touches(g, p.x, p.y, b) {
+                let bottom = foot(g, h, b)
+                if bottom < edge.y + BODY - 0.001 && bottom + height(b) > edge.y + 0.001 {
+                    return false
+                }
+            }
+        }
+    }
+    true
+}
+
+fn grasp(mut g: Game, edge: vec3) {
+    if !g.swimming {
+        launch(mut g)
+    }
+    g.hoist = 0.001
+    g.hold = g.eye
+    g.perch = edge
+    g.velocity = vec3(0.0)
+    g.splash = max(g.splash, 0.34)
+    hear(mut g, 0.4)
+    exert(mut g, 0.05)
+}
+
+// A last kick puts the edge at arm's length. Hands on it, chest over it, then a
+// foot up.
+fn haul(mut g: Game, h: [f32], dt: f32) {
+    let a = g.hold
+    let b = g.perch
+    g.hoist = min(1.0, g.hoist + dt / (0.6 + 0.16 * (b.y + EYE - a.y)))
+    let up = smooth(g.hoist * 1.2)
+    let near = max(-0.3, 1.0 - 0.86 / max(0.01, (b.xz - a.xz).len()))
+    let over = near * smooth(g.hoist * 2.7) + (1.0 - near) * smooth(g.hoist * 1.45 - 0.45)
+    let rise = b.y + EYE - 0.4 * CROUCH
+    g.eye = vec3(a.x + (b.x - a.x) * over, a.y + (rise - a.y) * up, a.z + (b.z - a.z) * over)
+    if g.hoist < 1.0 {
+        return
+    }
+    g.eye.y = b.y + EYE
+    g.hoist = 0.0
+    g.swimming = false
+    g.diving = false
+    g.grounded = true
+    g.crouch = vec2(0.4, 0.0)
+    g.gait = 0.0
+    g.idle = 1.0
+    g.rose = true
+    g.surface = tread(g, h, b)
+    g.landed = 2.0
+}
+
+fn smooth(x: f32) -> f32 {
+    let t = clamp(x, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+// What the water over the eyes means to the lungs and to anyone listening.
+fn dip(mut g: Game, h: [f32], dt: f32) {
+    let eye = view(g)
+    let was_under = g.submerged > 0.5
+    g.submerged = clamp(0.5 + (surface(g, h, eye) - eye.y) / 0.06, 0.0, 1.0)
+    let under = g.submerged > 0.5
+    if g.flying || g.creative {
+        g.breath = 1.0
+    } else if under {
+        // Forty seconds of quiet swimming, or 26 of hard work.
+        let need = 0.0225 + 0.0045 * g.stroking.x + 0.026 * max(0.0, g.velocity.len() - 2.9)
+        g.breath = max(0.0, g.breath - need * dt)
+    } else {
+        if was_under {
+            g.gasp = 1.0 - g.breath
+        }
+        g.breath = min(1.0, g.breath + 0.3 * dt)
+    }
+    // A fall made its splash when the body went in.
+    if under != was_under && abs(g.velocity.y) > 0.4 && (g.diving || !under) {
+        g.splash = max(g.splash, clamp(0.12 + 0.08 * abs(g.velocity.y), 0.0, 0.6))
+        hear(mut g, g.splash)
+    }
+}
+
+// Bent knees absorb a landing, and a hard one stops the run dead.
+fn touch_down(mut g: Game, h: [f32], feet: vec3, impact: f32) {
+    if impact < 1.6 {
+        return
+    }
+    g.surface = tread(g, h, feet)
+    g.landed = impact
+    g.velocity.xz = g.velocity.xz * (1.0 - clamp((impact - 5.0) * 0.045, 0.0, 0.66))
+    let care = if g.sneaking {
+        0.5
+    } else {
+        1.0
+    }
+    tramp(mut g, impact * 0.074 * care)
+    exert(mut g, clamp((impact - 8.0) * 0.012, 0.0, 0.14))
+}
+
+// Keep the head on a smooth path over broken ground. The boots follow the
+// slope they have been on, and any abrupt change from it is a ledge.
+fn carry(mut g: Game, h: [f32], from: vec3, to: vec3, standing: bool, depth: f32, dt: f32) {
+    let travelled = (to.xz - from.xz).len()
+    let walking = standing && g.grounded
+    if walking {
+        let rise = to.y - from.y
+        g.ledge.x -= rise - clamp(rise, (g.grade - 0.3) * travelled, (g.grade + 0.3) * travelled)
+        let grade = if travelled > 0.0004 {
+            clamp(rise / travelled, -2.0, 2.4)
+        } else {
+            0.0
+        }
+        g.grade += (grade - g.grade) * (1.0 - exp(-10.0 * dt))
+        stride(mut g, travelled, dt)
+        if g.step != 0 {
+            g.surface = tread(g, h, to)
+        }
+    }
+    if g.grounded {
+        g.airborne = 0.0
+        g.leapt = false
+    } else {
+        g.airborne += dt
+    }
+    // Water lets the head move no faster than it floats.
+    ease(mut g.ledge, 0.0, if depth > 0.3 {
+        6.0
+    } else {
+        16.0
+    }, dt)
+    ease(mut g.crouch, if g.sneaking {
+        1.0
+    } else {
+        0.0
+    }, 13.0, dt)
 }
 
 // Along a ray, the plane underfoot changes only at integer X, Z or X+Z.
@@ -821,11 +1862,9 @@ fn slab(p: f32, d: f32, low: f32, high: f32) -> vec2 {
 }
 
 fn piece(b: Block, start: vec3, ray: vec3) -> Contact {
-    let pier = b.z <= -8 && b.z >= -20
     if b.kind == LOG {
-        let post = pier && (b.x == -8 || b.x == -5) && b.z % 4 == 0
-        let r = if post {
-            0.193
+        let r = if jetty(b) {
+            POST
         } else {
             0.434
         }
@@ -846,8 +1885,7 @@ fn piece(b: Block, start: vec3, ray: vec3) -> Contact {
     if b.kind == BENCH {
         return bench_contact(start, ray)
     }
-    let decking = pier && b.kind == PLANK && b.y == 0 && (b.x == -7 || b.x == -6)
-    let bottom = if decking {
+    let bottom = if jetty(b) {
         0.914
     } else {
         0.0
@@ -1046,19 +2084,20 @@ pub fn reach(g: Game) -> f32 {
 fn aim(mut g: Game, h: [f32], trees: [Tree]) {
     let c = g.pitch.cos()
     let ray = vec3(g.yaw.sin() * c, g.pitch.sin(), -g.yaw.cos() * c)
+    let eye = view(g)
     let range = reach(g)
     let mut nearest = Contact { distance: range, normal: vec3(0.0) }
     let mut hit = 0
     let mut object = -1
     let mut next = empty()
-    let mut origin = g.eye + ray * range
+    let mut origin = eye + ray * range
     let d = if g.cuts.used > 0usize || h.len() > volume.GRID {
-        volume.intersect(g.cuts, h, g.eye, ray, range)
+        volume.intersect(g.cuts, h, eye, ray, range)
     } else {
-        first_ground(h, g.eye, ray)
+        first_ground(h, eye, ray)
     }
     if d < range {
-        let p = g.eye + ray * d
+        let p = eye + ray * d
         if abs(p.x) < 192.0 && abs(p.z) < 192.0 {
             let x = p.x.floor().trunc_i32()
             let z = p.z.floor().trunc_i32()
@@ -1083,11 +2122,11 @@ fn aim(mut g: Game, h: [f32], trees: [Tree]) {
     }
     for i in 0usize..g.count.to_usize() {
         let b = g.blocks[i]
-        if abs(g.eye.x - b.x.to_f32() - 0.5) > nearest.distance + 0.5 || abs(g.eye.z - b.z.to_f32() - 0.5) > nearest.distance + 0.5 {
+        if abs(eye.x - b.x.to_f32() - 0.5) > nearest.distance + 0.5 || abs(eye.z - b.z.to_f32() - 0.5) > nearest.distance + 0.5 {
             continue
         }
         let corner = vec3(b.x.to_f32(), foot(g, h, b), b.z.to_f32())
-        let start = g.eye - corner
+        let start = eye - corner
         let mut contact = piece(b, start, ray)
         if b.kind == FENCE && contact.distance < nearest.distance {
             contact = fence_contact(fence(g, b), start, ray)
@@ -1107,11 +2146,11 @@ fn aim(mut g: Game, h: [f32], trees: [Tree]) {
     }
     for i in 0usize..trees.len() {
         let t = trees[i]
-        if t.cut || abs(t.x - g.eye.x) > nearest.distance + 1.0 || abs(t.z - g.eye.z) > nearest.distance + 1.0 {
+        if t.cut || abs(t.x - eye.x) > nearest.distance + 1.0 || abs(t.z - eye.z) > nearest.distance + 1.0 {
             continue
         }
         let base = vec3(t.x, ground(h, t.x, t.z), t.z)
-        let contact = cylinder(g.eye - base, ray, radius(t), t.height)
+        let contact = cylinder(eye - base, ray, radius(t), t.height)
         if contact.distance < 0.0 || contact.distance >= nearest.distance {
             continue
         }
@@ -1131,13 +2170,13 @@ fn aim(mut g: Game, h: [f32], trees: [Tree]) {
         if mined(g, id) {
             continue
         }
-        let offset = g.rocks[i].center.xz - g.eye.xz
+        let offset = g.rocks[i].center.xz - eye.xz
         let step = clamp(dot(ray.xz, offset) / horizontal, 0.0, nearest.distance)
         let bound = g.rocks[i].size * 1.5
         if (offset - ray.xz * step).len_sq() > bound * bound {
             continue
         }
-        let contact = rock_contact(g.rocks[i], g.eye, ray)
+        let contact = rock_contact(g.rocks[i], eye, ray)
         if contact.distance >= nearest.distance {
             continue
         }
@@ -1159,7 +2198,7 @@ fn aim(mut g: Game, h: [f32], trees: [Tree]) {
     if hit != g.hit || object != g.object || moved {
         g.progress = 0.0
     }
-    g.target = g.eye + ray * nearest.distance
+    g.target = eye + ray * nearest.distance
     g.hit = hit
     g.object = object
     g.origin = origin
@@ -1522,7 +2561,7 @@ pub fn transfer(mut g: Game, i: i32, id: i32, withdraw: bool, all: bool) {
     g.cargo[i.to_usize()] = packed(material, count - delta)
     g.quantity = amount
     g.gained = material
-    g.sound = 7
+    g.sound = 16
     g.notice = if withdraw {
         51
     } else {
@@ -1933,6 +2972,10 @@ fn clear_events(mut g: Game) {
     g.felled = -1
     g.mined = -1
     g.impact_size = 0.0
+    g.step = 0
+    g.landed = 0.0
+    g.splash = 0.0
+    g.gasp = 0.0
 }
 
 /// Supply held buttons every substep, but look deltas, toggles, selection and
@@ -1961,11 +3004,21 @@ pub fn tick(mut g: Game, mut h: [f32], mut trees: [Tree], input: Input, dt: f32)
     g.yaw = yaw - 6.2831853 * (yaw / 6.2831853 + 0.5).floor()
     g.pitch = clamp(g.pitch + input.look_y, -1.53, 1.53)
     move_player(mut g, h, trees, input, dt)
-    aim(mut g, h, trees)
+    if g.swimming {
+        g.hit = 0
+        g.object = -1
+        g.ghost = empty()
+    } else {
+        aim(mut g, h, trees)
+    }
     if input.mine && input.place || selected || input.home || input.fly || input.creative || input.craft != 0 {
         interrupt(mut g)
     }
+    let revision = g.revision
     interact(mut g, mut h, mut trees, input, dt)
+    if g.strike || g.revision != revision {
+        labour(mut g, input.mine)
+    }
 }
 
 fn duration(kind: i32) -> f32 {
@@ -2019,6 +3072,12 @@ fn interact(mut g: Game, mut h: [f32], mut trees: [Tree], input: Input, dt: f32)
         return
     }
     if g.action == WAIT_RELEASE || dt <= 0.0 {
+        return
+    }
+    if g.swimming {
+        // Both hands are in the water.
+        g.notice = 15
+        interrupt(mut g)
         return
     }
     let action = if input.mine {
@@ -2339,6 +3398,7 @@ pub fn load(mut g: Game, mut h: [f32], mut trees: [Tree], data: [f32]) -> bool {
     g.flying = data[9] == 1.0
     g.creative = data[10] == 1.0
     g.grounded = false
+    settle(mut g)
     g.selected = data[11].trunc_i32()
     for i in 12usize..header {
         g.stock[i - 10usize] = data[i].trunc_i32()
@@ -2363,7 +3423,7 @@ pub fn load(mut g: Game, mut h: [f32], mut trees: [Tree], data: [f32]) -> bool {
     true
 }
 
-fn fresh() -> Game {
+pub fn fresh() -> Game {
     Game {
         region_x: 0,
         region_z: 0,
@@ -2379,6 +3439,24 @@ fn fresh() -> Game {
         swimming: false,
         grounded: false,
         creative: false,
+        sneaking: false,
+        noise: 0.0,
+        exertion: 0.0,
+        surface: 0,
+        gait: 0.0,
+        step: 0,
+        landed: 0.0,
+        splash: 0.0,
+        submerged: 0.0,
+        breath: 1.0,
+        gasp: 0.0,
+        stroking: vec2(0.0),
+        hoist: 0.0,
+        brink: false,
+        clock: 0.0,
+        gust: 0.0,
+        steady: false,
+        velocity: vec3(0.0),
         selected: 0,
         stock: [0; 22],
         blocks: [empty(); 4096],
@@ -2410,8 +3488,19 @@ fn fresh() -> Game {
         impact_size: 0.0,
         mined: -1,
         felled: -1,
-        velocity: vec3(0.0),
-        stride: 0.0,
+        crouch: vec2(0.0),
+        ledge: vec2(0.0),
+        grade: 0.0,
+        airborne: 0.0,
+        leapt: false,
+        diving: false,
+        heave: 0.0,
+        hold: vec3(0.0),
+        perch: vec3(0.0),
+        jump_held: false,
+        rose: false,
+        jump_wish: 0.0,
+        idle: 0.0,
         object: 0,
         cooldown: 0.0,
         action: IDLE,
@@ -2420,7 +3509,7 @@ fn fresh() -> Game {
     }
 }
 
-fn idle() -> Input {
+pub fn idle() -> Input {
     Input {
         strafe: 0.0,
         forward: 0.0,
@@ -2436,6 +3525,7 @@ fn idle() -> Input {
         home: false,
         select: 0,
         craft: 0,
+        shove: vec2(0.0),
     }
 }
 
@@ -2470,7 +3560,151 @@ test "target visible surfaces and avoid empty regions around round pieces" {
     assert !two_blows(PLANK) && !two_blows(EARTH) && !two_blows(SOIL) && !two_blows(LANTERN)
 }
 
-test "walk, jump, swimming and flight" {
+fn play(mut g: Game, mut h: [f32], mut trees: [Tree], k: Input, ticks: usize) {
+    for i in 0usize..ticks {
+        tick(mut g, mut h, mut trees, k, 1.0 / 60.0)
+    }
+}
+
+test "a sprint is built and spent, and hills, shallows and sneaking slow it" {
+    let mut g = fresh()
+    let mut h = [3.0; 148225]
+    let mut trees = [Tree { x: 90.0, z: 90.0, height: 10.0, cut: true }; 1]
+    start(mut g, h)
+    let walk = Input { forward: 1.0, ..idle() }
+    let run = Input { sprint: true, ..walk }
+    play(mut g, mut h, mut trees, walk, 15usize)
+    assert -g.velocity.z > 3.9 && -g.velocity.z < 4.61
+    play(mut g, mut h, mut trees, run, 10usize)
+    assert -g.velocity.z > 5.0 && -g.velocity.z < 7.0
+    play(mut g, mut h, mut trees, run, 80usize)
+    assert -g.velocity.z > 7.3 && g.noise > 0.4
+    let from = g.eye.z
+    play(mut g, mut h, mut trees, idle(), 60usize)
+    assert from - g.eye.z > 0.7 && from - g.eye.z < 1.9 && -g.velocity.z < 0.05
+    play(mut g, mut h, mut trees, Input { down: true, ..run }, 90usize)
+    assert g.sneaking && -g.velocity.z < 2.0 && g.noise < 0.12
+    assert view(g).y < g.eye.y - 0.55 && g.eye.y == 3.0 + EYE
+    play(mut g, mut h, mut trees, idle(), 60usize)
+    assert !g.sneaking && abs(view(g).y - g.eye.y) < 0.01
+    for i in 0usize..h.len() {
+        h[i] = 3.0 + 0.7 * ((i % 385usize).to_f32() - 192.0)
+    }
+    arrive(mut g, h, vec2(0.0))
+    play(mut g, mut h, mut trees, Input { strafe: 1.0, ..idle() }, 60usize)
+    let up = g.velocity.x
+    play(mut g, mut h, mut trees, Input { strafe: -1.0, ..idle() }, 60usize)
+    assert up > 2.4 && up < 3.6 && -g.velocity.x > up + 0.7
+    for i in 0usize..h.len() {
+        h[i] = -0.8
+    }
+    arrive(mut g, h, vec2(0.0))
+    play(mut g, mut h, mut trees, walk, 60usize)
+    assert g.grounded && !g.swimming && g.surface == SHALLOWS && -g.velocity.z < 3.1
+}
+
+test "feet alternate at the length of a stride and stop beside each other" {
+    let mut g = fresh()
+    let mut h = [3.0; 148225]
+    let mut trees = [Tree { x: 90.0, z: 90.0, height: 10.0, cut: true }; 1]
+    start(mut g, h)
+    let mut last = 0
+    let mut steps = 0
+    for i in 0usize..240usize {
+        tick(mut g, mut h, mut trees, Input { forward: 1.0, ..idle() }, 1.0 / 60.0)
+        if g.step != 0 {
+            assert g.step == -last || last == 0
+            last = g.step
+            steps += 1
+            assert g.surface == GRASS
+        }
+    }
+    let length = -g.eye.z / steps.to_f32()
+    assert length > 1.5 && length < 2.0
+    play(mut g, mut h, mut trees, idle(), 90usize)
+    let planted = g.gait / 3.1415927
+    assert abs(planted - (planted + 0.5).floor()) < 0.01
+    play(mut g, mut h, mut trees, idle(), 30usize)
+    assert g.step == 0
+}
+
+test "a jump forgives late and early presses and a fall is absorbed" {
+    let mut g = fresh()
+    let mut h = [0.0; 148225]
+    let mut trees = [Tree { x: 90.0, z: 90.0, height: 10.0, cut: true }; 1]
+    start(mut g, h)
+    let jump = Input { jump: true, ..idle() }
+    g.grounded = false
+    g.eye.y = 6.0 + EYE
+    play(mut g, mut h, mut trees, idle(), 4usize)
+    tick(mut g, mut h, mut trees, jump, 1.0 / 60.0)
+    assert g.velocity.y > 7.0
+    play(mut g, mut h, mut trees, idle(), 2usize)
+    tick(mut g, mut h, mut trees, jump, 1.0 / 60.0)
+    assert g.velocity.y < 7.0
+    let mut impact = 0.0
+    while !g.grounded {
+        tick(mut g, mut h, mut trees, idle(), 1.0 / 60.0)
+        impact = max(impact, g.landed)
+    }
+    assert impact > 15.0 && g.noise > 0.6 && g.eye.y == EYE
+    tick(mut g, mut h, mut trees, jump, 1.0 / 60.0)
+    while g.eye.y > EYE + 0.45 || g.velocity.y > 0.0 {
+        tick(mut g, mut h, mut trees, idle(), 1.0 / 60.0)
+    }
+    tick(mut g, mut h, mut trees, jump, 1.0 / 60.0)
+    assert !g.grounded && g.velocity.y < 0.0
+    play(mut g, mut h, mut trees, idle(), 6usize)
+    assert g.velocity.y > 5.0
+}
+
+test "the head glides over ledges the boots snap onto" {
+    let mut g = fresh()
+    let mut h = [3.0; 148225]
+    let mut trees = [Tree { x: 90.0, z: 90.0, height: 10.0, cut: true }; 1]
+    start(mut g, h)
+    for i in 0usize..5usize {
+        g.blocks[i] = Block { x: -2 + i.to_i32(), y: 3, z: -4, kind: FIRE }
+    }
+    g.count = 5
+    let mut previous = view(g).y
+    let mut climbed = false
+    for i in 0usize..90usize {
+        tick(mut g, mut h, mut trees, Input { forward: 1.0, ..idle() }, 1.0 / 60.0)
+        let y = view(g).y
+        assert abs(y - previous) < 0.05
+        previous = y
+        climbed = climbed || g.eye.y > 3.3 + EYE && g.grounded
+    }
+    assert climbed && g.eye.y == 3.0 + EYE
+}
+
+test "boots report the ground the picture shows" {
+    let mut g = fresh()
+    let mut h = [3.0; 148225]
+    start(mut g, h)
+    let at = |p: vec2, y: f32| vec3(p.x, y, p.y)
+    assert tread(g, h, at(region_center(0), 3.0)) == GRASS
+    assert tread(g, h, at(region_center(1), 3.0)) == LITTER
+    assert tread(g, h, at(region_center(3), 3.0)) == SAND
+    g.blocks[0] = Block { x: 0, y: 3, z: 0, kind: PLANK }
+    g.blocks[1] = Block { x: 2, y: 3, z: 0, kind: BRICK }
+    g.count = 2
+    assert tread(g, h, vec3(0.5, 4.0, 0.5)) == WOOD
+    assert tread(g, h, vec3(2.5, 4.0, 0.5)) == MASONRY
+    assert tread(g, h, vec3(0.5, 2.6, 5.5)) == DIRT
+    assert tread(g, h, vec3(0.5, 1.0, 5.5)) == STONE
+    for i in 0usize..h.len() {
+        h[i] = 30.0
+    }
+    assert tread(g, h, at(region_center(2), 30.0)) == SNOW
+    for i in 0usize..h.len() {
+        h[i] = -0.4
+    }
+    assert tread(g, h, vec3(0.5, -0.4, 5.5)) == SHALLOWS
+}
+
+test "walk, jump and flight" {
     let mut g = fresh()
     let mut h = [0.0; 148225]
     let mut trees = [Tree { x: 0.0, z: -2.0, height: 10.0, cut: false }; 1]
@@ -2486,24 +3720,6 @@ test "walk, jump, swimming and flight" {
         tick(mut g, mut h, mut trees, idle(), 1.0 / 60.0)
     }
     assert g.grounded && g.eye.y == EYE
-    for i in 0usize..h.len() {
-        h[i] = -4.0
-    }
-    for i in 0usize..60usize {
-        tick(mut g, mut h, mut trees, idle(), 1.0 / 60.0)
-    }
-    assert g.swimming && g.eye.y > 0.45 && g.eye.y < 0.55
-    trees[0].cut = true
-    g.blocks[0] = Block { x: 0, y: 0, z: -4, kind: PLANK }
-    g.count = 1
-    tick(mut g, mut h, mut trees, Input { jump: true, ..walk }, 1.0 / 60.0)
-    for i in 0usize..33usize {
-        tick(mut g, mut h, mut trees, walk, 1.0 / 60.0)
-    }
-    for i in 0usize..10usize {
-        tick(mut g, mut h, mut trees, idle(), 1.0 / 60.0)
-    }
-    assert g.grounded && g.eye.y == EYE + 1.0
     tick(mut g, mut h, mut trees, Input { fly: true, ..idle() }, 1.0 / 60.0)
     for i in 0usize..30usize {
         tick(mut g, mut h, mut trees, Input { jump: true, ..idle() }, 1.0 / 60.0)
@@ -3117,15 +4333,28 @@ test "a stale station target cannot configure the block that replaced it" {
     assert g.notice == 54 && nearby_station(g) == -1 && g.cargo[0] == 0
 }
 
+/// How much of a path is free, and what stands at the end of it.
+@copy
+pub struct Flight {
+    pub reach: f32,
+    /// In the numbering of the `cues` package. Means nothing in the open.
+    pub surface: i32,
+}
+
 // Sweep the tip against the same surfaces as the pick, clipping the segment
 // before testing wildlife. A wall must shield an animal behind it.
-pub fn trajectory(g: Game, h: [f32], trees: [Tree], start: vec3, end: vec3) -> f32 {
+pub fn trajectory(g: Game, h: [f32], trees: [Tree], start: vec3, end: vec3) -> Flight {
     let distance = (end - start).len()
     if distance < 0.00001 {
-        return 1.0
+        return Flight { reach: 1.0, surface: GRASS }
     }
     let ray = (end - start) / distance
     let mut d = volume.intersect(g.cuts, h, start, ray, distance)
+    let mut surface = if d < distance {
+        tread(g, h, start + ray * d)
+    } else {
+        GRASS
+    }
     if end.y > roof(g, end.xz) || abs(end.x) > 191.98 || abs(end.z) > 191.98 {
         d = min(d, 0.5 * distance)
     }
@@ -3140,8 +4369,9 @@ pub fn trajectory(g: Game, h: [f32], trees: [Tree], start: vec3, end: vec3) -> f
         } else {
             piece(b, p, ray)
         }
-        if hit.distance >= 0.0 {
-            d = min(d, hit.distance)
+        if hit.distance >= 0.0 && hit.distance < d {
+            d = hit.distance
+            surface = piece_tread(b.kind)
         }
     }
     for i in 0usize..trees.len() {
@@ -3151,8 +4381,9 @@ pub fn trajectory(g: Game, h: [f32], trees: [Tree], start: vec3, end: vec3) -> f
         }
         let p = vec3(t.x, ground(h, t.x, t.z), t.z)
         let hit = cylinder(start - p, ray, radius(t), t.height)
-        if hit.distance >= 0.0 {
-            d = min(d, hit.distance)
+        if hit.distance >= 0.0 && hit.distance < d {
+            d = hit.distance
+            surface = WOOD
         }
     }
     for i in 0usize..g.rock_count {
@@ -3161,11 +4392,12 @@ pub fn trajectory(g: Game, h: [f32], trees: [Tree], start: vec3, end: vec3) -> f
             continue
         }
         let hit = rock_contact(rock, start, ray)
-        if hit.distance >= 0.0 {
-            d = min(d, hit.distance)
+        if hit.distance >= 0.0 && hit.distance < d {
+            d = hit.distance
+            surface = STONE
         }
     }
-    d / distance
+    Flight { reach: d / distance, surface }
 }
 
 test "a javelin cannot pass through an intervening timber wall" {
@@ -3175,10 +4407,15 @@ test "a javelin cannot pass through an intervening timber wall" {
     start(mut g, h)
     let a = vec3(0.5, 1.51, 0.25)
     let b = vec3(0.5, 1.5, -0.25)
-    assert trajectory(g, h, trees, a, b) == 1.0
+    assert trajectory(g, h, trees, a, b).reach == 1.0
     g.blocks[0] = Block { x: 0, z: -1, y: 1, kind: PLANK }
     g.count = 1
-    assert abs(trajectory(g, h, trees, a, b) - 0.5) < 0.001
+    assert abs(trajectory(g, h, trees, a, b).reach - 0.5) < 0.001
+    let trunk = [Tree { x: 6.0, z: 6.0, height: 9.0, cut: false }]
+    let past = trajectory(g, h, trunk, vec3(6.0, 2.0, 9.0), vec3(6.0, 2.0, 3.0))
+    assert past.reach < 0.5 && past.surface == WOOD
+    let fall = trajectory(g, h, trunk, vec3(9.0, 1.0, 9.0), vec3(9.0, -1.0, 9.0))
+    assert fall.reach < 0.6 && fall.surface == tread(g, h, vec3(9.0, 0.0, 9.0))
 }
 
 test "two levels of excavation keep a roof, block projectiles and persist" {
@@ -3195,7 +4432,7 @@ test "two levels of excavation keep a roof, block projectiles and persist" {
     let q = vec3(3.0, -5.0, 0.0)
     assert volume.density(g.cuts, h, p) > 0.0 && volume.density(g.cuts, h, q) > 0.0
     assert volume.density(g.cuts, h, mix(p, q, 0.5)) < 0.0
-    assert trajectory(g, h, trees, p, q) < 0.35
+    assert trajectory(g, h, trees, p, q).reach < 0.35
     g.eye = p
     g.rock_marks[6144] = 1u32
     let mut buf = [0.0; 162000]
@@ -3207,8 +4444,483 @@ test "two levels of excavation keep a roof, block projectiles and persist" {
     assert g.cuts.used == count && g.eye == p
     assert mined(g, 147456) && !mined(g, 0)
     assert volume.excavate(mut g.cuts, h, mix(p, q, 0.5))
-    assert trajectory(g, h, trees, p, q) == 1.0
+    assert trajectory(g, h, trees, p, q).reach == 1.0
     buf[n - 3usize] = 1000.0
     assert !load(mut g, mut h, mut trees, buf[0usize..n])
-    assert trajectory(g, h, trees, p, q) == 1.0
+    assert trajectory(g, h, trees, p, q).reach == 1.0
+}
+
+// A lake with a sandy shore that falls away toward -Z from the origin.
+fn shore(fall: f32, bed: f32) -> [f32; 148225] {
+    let mut h = [0.0; 148225]
+    for i in 0usize..h.len() {
+        let z = (i / 385usize).to_f32() - 192.0
+        h[i] = clamp(0.5 + fall * z, bed, 6.0)
+    }
+    h
+}
+
+fn ashore() -> [Tree; 1] {
+    [Tree { x: 90.0, z: 90.0, height: 10.0, cut: true }; 1]
+}
+
+test "wading deepens into a swim and back without a jump" {
+    let mut g = fresh()
+    let mut h = shore(0.3, -5.0)
+    let mut trees = ashore()
+    start(mut g, h)
+    g.gust = 0.6
+    let mut before = view(g).y
+    let mut top = -9.0
+    let mut bottom = 9.0
+    let mut waded = 0.0
+    for i in 0usize..2300usize {
+        g.clock += 1.0 / 60.0
+        let k = Input {
+            forward: if i < 800usize {
+                1.0
+            } else {
+                -1.0
+            },
+            ..idle(),
+        }
+        tick(mut g, mut h, mut trees, k, 1.0 / 60.0)
+        let head = view(g).y
+        assert abs(head - before) < 0.05
+        before = head
+        if g.grounded && head < 0.7 {
+            waded = max(waded, abs(g.velocity.z))
+        }
+        if i > 700usize && i < 800usize {
+            assert g.swimming && g.hit == 0
+            let over = head - surface(g, h, g.eye)
+            top = max(top, over)
+            bottom = min(bottom, over)
+        }
+    }
+    assert waded > 1.5 && waded < 3.0
+    // The head rides 12 to 20 cm over the waves and is never quite still.
+    assert bottom > 0.115 && top < 0.2 && top - bottom > 0.05
+    assert g.grounded && !g.swimming && g.eye.y > EYE
+}
+
+test "a swimmer dives, meets the bed, drifts back and never leaves the water" {
+    let mut g = fresh()
+    let mut h = [-5.0; 148225]
+    let mut trees = ashore()
+    start(mut g, h)
+    assert g.swimming
+    play(mut g, mut h, mut trees, idle(), 120usize)
+    assert abs(g.eye.y - FLOAT) < 0.05 && g.submerged == 0.0
+    // C goes straight down until the belly is on the sand.
+    play(mut g, mut h, mut trees, Input { down: true, ..idle() }, 60usize)
+    assert g.eye.y < -0.8 && g.eye.y > -2.4 && g.submerged == 1.0
+    play(mut g, mut h, mut trees, Input { down: true, ..idle() }, 240usize)
+    assert abs(g.eye.y - BELLY + 5.0) < 0.01 && g.velocity.y == 0.0
+    // Letting go drifts slowly up.
+    play(mut g, mut h, mut trees, idle(), 120usize)
+    assert g.velocity.y > 0.1 && g.velocity.y < 0.5 && g.eye.y < -3.0
+    // Forward follows the eyes, up and down as well as ahead.
+    let mut from = g.eye
+    g.pitch = 0.0
+    play(mut g, mut h, mut trees, Input { forward: 1.0, ..idle() }, 60usize)
+    assert from.z - g.eye.z > 1.3 && abs(g.eye.y - from.y) < 0.25
+    let pace = g.velocity.len()
+    play(mut g, mut h, mut trees, idle(), 12usize)
+    assert g.velocity.xz.len() > 0.6 * pace && g.velocity.xz.len() < 0.95 * pace
+    let mut top = -9.0
+    for i in 0usize..300usize {
+        tick(mut g, mut h, mut trees, Input { jump: true, ..idle() }, 1.0 / 60.0)
+        top = max(top, g.eye.y)
+    }
+    assert g.swimming && top < 0.3 && abs(g.eye.y - FLOAT) < 0.05
+    // Looking down and swimming on goes under, looking level does not.
+    play(mut g, mut h, mut trees, Input { forward: 1.0, ..idle() }, 60usize)
+    assert g.submerged == 0.0
+    g.pitch = -0.8
+    from = g.eye
+    play(mut g, mut h, mut trees, Input { forward: 1.0, ..idle() }, 60usize)
+    assert g.submerged == 1.0 && g.eye.y < -0.6 && from.z - g.eye.z > 0.8
+}
+
+test "breath lasts about forty seconds, less at a sprint, and comes back at the surface" {
+    let mut g = fresh()
+    let mut h = [-9.0; 148225]
+    let mut trees = ashore()
+    start(mut g, h)
+    let down = Input { down: true, ..idle() }
+    play(mut g, mut h, mut trees, down, 120usize)
+    let mut easy = 0usize
+    g.breath = 1.0
+    while g.breath > 0.0 && easy < 6000usize {
+        g.pitch = -0.2
+        tick(mut g, mut h, mut trees, Input { forward: 1.0, ..idle() }, 1.0 / 60.0)
+        g.eye.z = 0.0
+        easy += 1usize
+    }
+    assert easy > 34usize * 60usize && easy < 44usize * 60usize
+    g.breath = 1.0
+    let mut hard = 0usize
+    while g.breath > 0.0 && hard < 6000usize {
+        g.pitch = -0.2
+        tick(mut g, mut h, mut trees, Input { forward: 1.0, sprint: true, ..idle() }, 1.0 / 60.0)
+        g.eye.z = 0.0
+        hard += 1usize
+    }
+    assert hard > 20usize * 60usize && hard < 31usize * 60usize
+    let mut gasp = 0.0
+    for i in 0usize..600usize {
+        tick(mut g, mut h, mut trees, Input { jump: true, ..idle() }, 1.0 / 60.0)
+        gasp = max(gasp, g.gasp)
+    }
+    assert gasp == 1.0 && g.breath == 1.0
+}
+
+// One of its eight sides faces +Z.
+fn boulder(center: vec3) -> Boulder {
+    let mut rock = Boulder { id: 1, center, size: 1.0, points: [vec3(0.0); 33] }
+    for side in 0usize..8usize {
+        let turn = (side.to_f32() + 0.5) * 0.7853982
+        for band in 0usize..4usize {
+            let tier = band.to_f32() * 0.5 - 0.75
+            rock.points[side * 4usize + band] = center + vec3(turn.cos(), tier, turn.sin())
+        }
+    }
+    rock.points[32] = center + vec3(0.0, 0.8, 0.0)
+    rock
+}
+
+test "banks, pieces, trunks and boulders stop a swimmer" {
+    let mut g = fresh()
+    let mut h = [-5.0; 148225]
+    for i in 0usize..h.len() {
+        if i / 385usize < 180usize {
+            h[i] = 9.0
+        }
+    }
+    let mut trees = [Tree { x: 3.5, z: -4.0, height: 9.0, cut: false }; 1]
+    start(mut g, h)
+    g.blocks[0] = Block { x: 0, y: -2, z: -4, kind: LOG }
+    g.count = 1
+    g.eye.y = -1.4
+    let ahead = Input { forward: 1.0, ..idle() }
+    g.diving = true
+    // A post under water.
+    play(mut g, mut h, mut trees, ahead, 180usize)
+    assert g.swimming && g.eye.z > -2.75 && g.eye.z < -2.6
+    // The cliff behind it.
+    g.count = 0
+    play(mut g, mut h, mut trees, ahead, 480usize)
+    assert g.swimming && g.eye.z > -12.1 && g.eye.z < -11.5 && g.eye.y < 0.3
+    // A trunk.
+    g.eye = vec3(3.5, -1.4, 0.0)
+    play(mut g, mut h, mut trees, ahead, 240usize)
+    assert g.eye.z > -3.6 && g.eye.z < -3.3
+    // A boulder, met head on.
+    trees[0].cut = true
+    g.rocks[0] = boulder(vec3(0.0, -1.6, -5.0))
+    g.rock_count = 1usize
+    g.eye = vec3(0.0, -1.4, -1.0)
+    g.diving = true
+    g.velocity = vec3(0.0)
+    play(mut g, mut h, mut trees, ahead, 180usize)
+    assert g.eye.z > -3.82 && g.eye.z < -3.7
+}
+
+test "an animal can push a swimmer aside, but not out of the water or into anything" {
+    let mut g = fresh()
+    let mut h = [-5.0; 148225]
+    for i in 0usize..h.len() {
+        if i / 385usize < 180usize {
+            h[i] = 0.4
+        }
+    }
+    let mut trees = [Tree { x: 3.5, z: -4.0, height: 9.0, cut: false }; 1]
+    let push = Input { shove: vec2(0.0, -0.37), ..idle() }
+    // Where a post, a wall, a trunk, a boulder that breaks the surface and the
+    // bank behind open water end the way.
+    let ends = [-2.71, -2.71, -3.55, -3.79, -12.6]
+    for obstacle in 0usize..5usize {
+        for depth in [-FLOAT, 1.4] {
+            start(mut g, h)
+            g.eye = vec3(if obstacle == 2usize {
+                3.5
+            } else {
+                0.0
+            }, -depth, -1.0)
+            g.diving = depth > 0.0
+            for i in 0usize..2usize {
+                let kind = if obstacle == 0usize {
+                    LOG
+                } else {
+                    BRICK
+                }
+                g.blocks[i] = Block { x: 0, y: -1 - i.to_i32(), z: -4, kind }
+            }
+            g.count = if obstacle < 2usize {
+                2
+            } else {
+                0
+            }
+            g.rocks[0] = boulder(vec3(0.0, -0.5, -5.0))
+            g.rock_count = if obstacle == 3usize {
+                1usize
+            } else {
+                0usize
+            }
+            for i in 0usize..200usize {
+                g.clock += 1.0 / 60.0
+                tick(mut g, mut h, mut trees, push, 1.0 / 60.0)
+                assert g.swimming && g.eye.y - surface(g, h, g.eye) < 0.25 && g.eye.z > ends[obstacle] - 0.03
+            }
+            assert g.eye.z < ends[obstacle] + 0.55
+        }
+    }
+    // Nobody swims against an animal that comes their way.
+    start(mut g, h)
+    play(mut g, mut h, mut trees, Input { forward: 1.0, shove: vec2(0.0, 0.01), ..idle() }, 60usize)
+    assert g.eye.z > 0.4 && g.velocity.z > -0.1
+    // On a beach they end up on their feet.
+    let mut beach = shore(0.3, -5.0)
+    start(mut g, beach)
+    g.eye = vec3(0.0, FLOAT, -10.0)
+    let mut swum = false
+    for i in 0usize..240usize {
+        swum = swum || g.swimming
+        tick(mut g, mut beach, mut trees, Input { shove: vec2(0.0, 0.03), ..idle() }, 1.0 / 60.0)
+    }
+    assert swum && g.grounded && !g.swimming && abs(g.eye.y - EYE - ground(beach, 0.0, g.eye.z)) < 0.02
+}
+
+test "space climbs a jetty or a bank a metre high and nothing higher" {
+    let mut g = fresh()
+    let mut h = [-5.0; 148225]
+    let mut trees = ashore()
+    start(mut g, h)
+    let climb = Input { jump: true, ..idle() }
+    // Open water gives no push to jump from.
+    let mut top = 0.0
+    for i in 0usize..90usize {
+        tick(mut g, mut h, mut trees, climb, 1.0 / 60.0)
+        top = max(top, g.eye.y)
+    }
+    assert g.swimming && top < 0.25 && !g.brink
+    g.blocks[0] = Block { x: 0, y: 0, z: -2, kind: PLANK }
+    g.blocks[1] = Block { x: 0, y: 0, z: -3, kind: PLANK }
+    g.count = 2
+    play(mut g, mut h, mut trees, Input { forward: 1.0, ..idle() }, 60usize)
+    assert g.swimming && g.brink && g.eye.z > -0.72
+    let mut before = view(g)
+    // Whoever has a hold keeps it, even with an animal in their back.
+    let pushed = Input { shove: vec2(0.2, 0.1), ..climb }
+    tick(mut g, mut h, mut trees, climb, 1.0 / 60.0)
+    let mut ticks = 0usize
+    while !g.grounded && ticks < 120usize {
+        tick(mut g, mut h, mut trees, pushed, 1.0 / 60.0)
+        assert (view(g) - before).len() < 0.13
+        before = view(g)
+        ticks += 1usize
+    }
+    assert ticks > 35usize && ticks < 75usize
+    // Space that is still held from the climb does not jump.
+    play(mut g, mut h, mut trees, climb, 30usize)
+    assert g.grounded && !g.swimming && g.eye.y == 1.0 + EYE && g.eye.z < -1.0 && g.submerged == 0.0
+    // A second course is out of reach.
+    start(mut g, h)
+    g.blocks[0] = Block { x: 0, y: 0, z: -2, kind: PLANK }
+    g.blocks[1] = Block { x: 0, y: 1, z: -2, kind: PLANK }
+    g.count = 2
+    play(mut g, mut h, mut trees, Input { forward: 1.0, ..climb }, 90usize)
+    assert g.swimming && !g.brink
+    // A bank that rises straight from deep water.
+    for i in 0usize..h.len() {
+        if i / 385usize < 190usize {
+            h[i] = 0.8
+        }
+    }
+    start(mut g, h)
+    ticks = 0usize
+    while !g.grounded && ticks < 180usize {
+        tick(mut g, mut h, mut trees, Input { forward: 1.0, ..climb }, 1.0 / 60.0)
+        ticks += 1usize
+    }
+    assert g.grounded && !g.swimming && g.eye.z < -2.0 && g.eye.y > EYE + 0.5
+}
+
+test "falls end softly in deep water, and a save made on the bed loads there" {
+    let mut g = fresh()
+    let mut h = [-6.0; 148225]
+    let mut trees = ashore()
+    start(mut g, h)
+    g.swimming = false
+    g.eye.y = 20.0
+    let mut landed = 0.0
+    let mut splash = 0.0
+    let mut low = 0.0
+    for i in 0usize..660usize {
+        tick(mut g, mut h, mut trees, idle(), 1.0 / 60.0)
+        landed = max(landed, g.landed)
+        splash = max(splash, g.splash)
+        low = min(low, g.eye.y)
+    }
+    assert landed == 0.0 && splash > 0.9 && low < -1.0 && low > -4.6
+    assert g.swimming && abs(g.eye.y - FLOAT) < 0.05
+    play(mut g, mut h, mut trees, Input { down: true, ..idle() }, 300usize)
+    let deep = g.eye
+    let mut data = [0.0; 200000]
+    let used = save(g, h, trees, mut data).to_usize()
+    assert load(mut g, mut h, mut trees, data[0usize..used])
+    tick(mut g, mut h, mut trees, idle(), 1.0 / 60.0)
+    assert g.swimming && (g.eye - deep).len() < 0.02 && g.submerged == 1.0 && g.breath > 0.99
+    // Flying takes over from the swim and hands back to it.
+    tick(mut g, mut h, mut trees, Input { fly: true, ..idle() }, 1.0 / 60.0)
+    assert g.flying && !g.swimming && g.submerged == 1.0
+    play(mut g, mut h, mut trees, Input { jump: true, ..idle() }, 60usize)
+    tick(mut g, mut h, mut trees, Input { fly: true, ..idle() }, 1.0 / 60.0)
+    play(mut g, mut h, mut trees, idle(), 240usize)
+    assert g.swimming && abs(g.eye.y - FLOAT) < 0.05
+}
+
+test "no keys held together lift a swimmer out of the water" {
+    let mut h = [-5.0; 148225]
+    let mut trees = ashore()
+    let mut g = fresh()
+    for i in 0usize..48usize {
+        start(mut g, h)
+        g.gust = 1.0
+        g.pitch = [-1.4, -0.7, -0.45, 0.0, 0.7, 1.5][i / 8usize]
+        let k = Input {
+            forward: 1.0,
+            strafe: flag(i % 2usize == 1usize),
+            jump: i / 2usize % 2usize == 1usize,
+            down: i / 4usize % 2usize == 1usize,
+            sprint: true,
+            ..idle(),
+        }
+        for j in 0usize..300usize {
+            g.clock += 1.0 / 60.0
+            tick(mut g, mut h, mut trees, k, 1.0 / 60.0)
+            assert g.swimming && g.eye.y - surface(g, h, g.eye) < 0.25
+        }
+        // Space alone always comes up and C alone always goes down.
+        assert k.jump == k.down || g.submerged == flag(k.down)
+    }
+}
+
+test "a swimmer cannot climb through a wall onto the floor behind it" {
+    let mut g = fresh()
+    let mut h = [-5.0; 148225]
+    let mut trees = ashore()
+    for gate in 0usize..2usize {
+        start(mut g, h)
+        for i in 0usize..5usize {
+            let x = i.to_i32() - 2
+            g.blocks[i] = Block { x, y: 0, z: -2, kind: FENCE }
+            g.blocks[i + 5usize] = Block { x, y: 1, z: -2, kind: FENCE }
+            g.blocks[i + 10usize] = Block { x, y: 0, z: -3, kind: PLANK }
+            g.blocks[i + 15usize] = Block { x, y: 0, z: -4, kind: PLANK }
+        }
+        g.count = 20
+        if gate == 1usize {
+            // The upper rails gone, the lower ones are an edge like any other.
+            for i in 5usize..10usize {
+                g.blocks[i].z = -5
+            }
+        }
+        play(mut g, mut h, mut trees, Input { forward: 1.0, ..idle() }, 120usize)
+        play(mut g, mut h, mut trees, Input { jump: true, ..idle() }, 120usize)
+        assert g.grounded == (gate == 1usize) && g.swimming == (gate == 0usize)
+    }
+}
+
+test "a fall ends in the water wherever it is deep enough to swim, at any frame rate" {
+    let mut g = fresh()
+    let mut h = [-1.4; 148225]
+    let mut trees = ashore()
+    for i in 0usize..3usize {
+        let rate = [60.0, 100.0, 144.0][i]
+        // As someone is left who glides over a border onto the next lake.
+        start(mut g, h)
+        assert g.swimming
+        g.eye.y = 70.0
+        let mut splash = 0.0
+        let mut before = g.eye.y
+        for j in 0usize..900usize {
+            tick(mut g, mut h, mut trees, idle(), 1.0 / rate)
+            splash = max(splash, g.splash)
+            assert g.landed == 0.0 && before - g.eye.y < 38.0 / rate
+            before = g.eye.y
+        }
+        assert g.swimming && splash == 1.0 && abs(g.eye.y - FLOAT) < 0.1
+    }
+}
+
+test "pits and galleries dug in the lake bed never trap or throw a swimmer" {
+    let mut g = fresh()
+    let mut h = [-1.6; 148225]
+    let mut trees = ashore()
+    start(mut g, h)
+    // A shaft in the bed, and a gallery that leaves it under a thin crust.
+    assert volume.excavate(mut g.cuts, h, vec3(0.0, -2.2, 0.0))
+    for i in 0usize..7usize {
+        assert volume.excavate(mut g.cuts, h, vec3(1.3 * i.to_f32(), -3.6 - 0.13 * i.to_f32(), 0.0))
+    }
+    let mut dry = 0
+    for i in 0usize..12usize {
+        arrive(mut g, h, vec2(0.0))
+        g.yaw = 0.5236 * i.to_f32()
+        for j in 0usize..900usize {
+            let k = Input {
+                forward: flag(j > 150usize && j % 90usize > 20usize),
+                down: j < 400usize,
+                jump: j >= 500usize,
+                ..idle(),
+            }
+            let before = g.eye
+            tick(mut g, mut h, mut trees, k, 1.0 / 60.0)
+            assert (g.eye - before).len() < 1.4 && g.eye.y > -6.0 && g.eye.y < 1.2
+            assert !g.swimming || volume.density(g.cuts, h, g.eye) > -0.05
+            if g.grounded && g.eye.y < -1.8 {
+                dry += 1
+            }
+        }
+    }
+    assert dry > 60
+}
+
+test "there is room to swim under the jetty and between its posts" {
+    let mut g = fresh()
+    let mut h = [-3.0; 148225]
+    let mut trees = ashore()
+    start(mut g, h)
+    let mut n = 0usize
+    for i in 0..13 {
+        for x in -7..-5 {
+            g.blocks[n] = Block { x, y: 0, z: -8 - i, kind: PLANK }
+            n += 1usize
+        }
+        for y in -3..2 {
+            if i % 4 == 0 {
+                g.blocks[n] = Block { x: -8, y, z: -8 - i, kind: LOG }
+                g.blocks[n + 1usize] = Block { x: -5, y, z: -8 - i, kind: LOG }
+                n += 2usize
+            }
+        }
+    }
+    g.count = n.to_i32()
+    let ahead = Input { forward: 1.0, ..idle() }
+    for i in 0usize..2usize {
+        // Between two pairs of posts, then straight at one.
+        arrive(mut g, h, vec2(-11.0, [-13.5, -11.5][i]))
+        g.yaw = 1.5707964
+        for j in 0usize..300usize {
+            tick(mut g, mut h, mut trees, ahead, 1.0 / 60.0)
+            assert g.swimming && g.submerged == 0.0
+        }
+        assert if i == 0usize {
+            g.eye.x > -4.0
+        } else {
+            abs(g.eye.x + 7.5 + WIDTH + POST) < 0.06
+        }
+    }
 }

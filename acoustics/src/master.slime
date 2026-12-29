@@ -1,0 +1,185 @@
+//! The last stage. A slow, gentle compressor plays the part of the ear,
+//! which opens up at a quiet dawn and tightens in a storm. A limiter that
+//! sees three milliseconds ahead makes clipping impossible, in the numbers
+//! and in the wave that a converter draws between them.
+
+const HOP: usize = 16
+
+const HOLD: usize = 8
+
+/// Highest point of the wave itself, 1.2 dB under full scale. The rules of
+/// broadcasters and consoles ask for at least 1.
+const CEILING: f32 = 0.87
+
+/// The wave a quarter, a half and three quarters of the way between two
+/// samples, from the six on either side of the gap.
+const BETWEEN: [vec3; 12] = [vec3(-0.00488, -0.00484, -0.00227), vec3(0.01472, 0.01633, 0.00889), vec3(-0.03430, -0.03984, -0.02293), vec3(0.07240, 0.08515, 0.05005), vec3(-0.16345, -0.18445, -0.10608), vec3(0.89778, 0.62765, 0.29008), vec3(0.29008, 0.62765, 0.89778), vec3(-0.10608, -0.18445, -0.16345), vec3(0.05005, 0.08515, 0.07240), vec3(-0.02293, -0.03984, -0.03430), vec3(0.00889, 0.01633, 0.01472), vec3(-0.00227, -0.00484, -0.00488)]
+
+/// Level of the whole. Walking and working lie between -28 and -21 LUFS.
+pub const LEVEL: f32 = 2.0
+
+pub struct Master {
+    floor: vec2,
+    energy: f32,
+    glue: f32,
+    line: [vec2; 256],
+    cursor: usize,
+    peak: f32,
+    needs: [f32; 16],
+    holds: [f32; 16],
+    turn: usize,
+    released: f32,
+    from: f32,
+    to: f32,
+}
+
+fn glue(energy: f32) -> f32 {
+    // A wide knee, open below about -20 dBFS and two to one far above it.
+    LEVEL * pow(1.0 + energy * 45.0, -0.25)
+}
+
+// A hop's peak lowers the gain for the next eight hops. Averaging seven of
+// those holds reaches the needed gain just before the peak leaves the line.
+fn plan(mut m: Master) {
+    m.needs[m.turn] = if m.peak > CEILING {
+        CEILING / m.peak
+    } else {
+        1.0
+    }
+    let mut hold = 1.0
+    for i in 0usize..HOLD {
+        hold = min(hold, m.needs[m.turn + 16usize - i & 15usize])
+    }
+    m.released = min(hold, m.released + (1.0 - m.released) * 0.004)
+    m.holds[m.turn] = m.released
+    let mut sum = 0.0
+    for i in 1usize..HOLD {
+        sum += m.holds[m.turn + 17usize - i & 15usize]
+    }
+    m.from = m.to
+    m.to = sum / 7.0
+    m.turn = m.turn + 1usize & 15usize
+    m.peak = 0.0
+}
+
+// The highest point of the wave around the gap six samples ago.
+fn crest(line: [vec2], newest: usize) -> f32 {
+    let mut a = vec2(0.0)
+    let mut b = vec2(0.0)
+    let mut c = vec2(0.0)
+    for i in 0usize..12usize {
+        let x = line[newest + 245usize + i & 255usize]
+        let k = BETWEEN[i]
+        a = a + x * k.x
+        b = b + x * k.y
+        c = c + x * k.z
+    }
+    let top = max(max(abs(a), abs(b)), abs(c))
+    max(top.x, top.y)
+}
+
+pub fn finish(mut m: Master, mut left: [f32], mut right: [f32], dt: f32) {
+    if m.glue == 0.0 {
+        m.glue = glue(0.0)
+        m.released = 1.0
+        m.from = 1.0
+        m.to = 1.0
+        for i in 0usize..16usize {
+            m.needs[i] = 1.0
+            m.holds[i] = 1.0
+        }
+    }
+    let rumble = 1.0 - exp(-6.2831853 * 21.0 * dt)
+    let attack = 1.0 - exp(-dt / 0.03)
+    let release = 1.0 - exp(-dt / 0.5)
+    for i in 0usize..left.len() {
+        let x = vec2(left[i], right[i])
+        m.floor = m.floor + (x - m.floor) * rumble
+        let y = x - m.floor
+        let power = 0.5 * dot(y, y)
+        m.energy += (power - m.energy) * if power > m.energy {
+            attack
+        } else {
+            release
+        }
+        let step = m.cursor & HOP - 1usize
+        if step == 0usize {
+            m.glue += (glue(m.energy) - m.glue) * 0.2
+        }
+        m.line[m.cursor] = y * m.glue
+        // The wave on either side of a gap is known six samples later.
+        let sides = max(abs(m.line[m.cursor + 250usize & 255usize]), abs(m.line[m.cursor + 251usize & 255usize]))
+        let top = max(sides.x, sides.y)
+        m.peak = max(m.peak, if top > 0.4 * CEILING {
+            max(top, crest(m.line, m.cursor))
+        } else {
+            top
+        })
+        let out = m.line[m.cursor + 122usize & 255usize]
+        let gain = m.from + (m.to - m.from) * (step.to_f32() * 0.0625)
+        left[i] = out.x * gain
+        right[i] = out.y * gain
+        m.cursor = m.cursor + 1usize & 255usize
+        if step == HOP - 1usize {
+            plan(mut m)
+        }
+    }
+}
+
+fn asleep() -> Master {
+    Master {
+        floor: vec2(0.0),
+        energy: 0.0,
+        glue: 0.0,
+        line: [vec2(0.0); 256],
+        cursor: 0usize,
+        peak: 0.0,
+        needs: [0.0; 16],
+        holds: [0.0; 16],
+        turn: 0usize,
+        released: 0.0,
+        from: 0.0,
+        to: 0.0,
+    }
+}
+
+test "nothing leaves the limiter above its ceiling" {
+    let mut m = asleep()
+    let mut left = [0.0; 64]
+    let mut right = [0.0; 64]
+    for block in 0usize..60usize {
+        for i in 0usize..64usize {
+            let k = (block * 64usize + i).to_f32()
+            left[i] = 9.0 * sin(k * k * 0.0021) * if block % 7usize == 3usize {
+                1.0
+            } else {
+                0.01
+            }
+            right[i] = -0.4 * left[i]
+        }
+        finish(mut m, mut left, mut right, 1.0 / 48000.0)
+        for i in 0usize..64usize {
+            assert abs(left[i]) <= CEILING + 0.0001
+        }
+    }
+}
+
+test "the wave between the samples keeps under the ceiling too" {
+    // Four samples to a turn always miss the tops of this one, so its height
+    // follows from any two neighbours.
+    let mut m = asleep()
+    let mut left = [0.0; 64]
+    let mut right = [0.0; 64]
+    let mut highest = 0.0
+    for block in 0usize..60usize {
+        for i in 0usize..64usize {
+            left[i] = 3.0 * sin(1.5707963 * ((i % 4usize).to_f32() + 0.5))
+            right[i] = 0.5 * left[i]
+        }
+        finish(mut m, mut left, mut right, 1.0 / 48000.0)
+        for i in 1usize..64usize {
+            highest = max(highest, sqrt(left[i] * left[i] + left[i - 1usize] * left[i - 1usize]))
+        }
+    }
+    assert highest > 0.95 * CEILING && highest < 1.01 * CEILING
+}

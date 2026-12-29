@@ -23,6 +23,7 @@ use crate.panels.{
     CRAFT,
     ATLAS,
     BELT,
+    SNEAK,
     PAUSE,
     AUDIO,
     RESUME,
@@ -31,6 +32,7 @@ use crate.panels.{
     HOME,
     TIME,
     GUIDE,
+    SOUND,
     MINE,
     BUILD,
     JUMP,
@@ -54,6 +56,8 @@ use crate.frontier.{title as realm_name}
 use crate.atlas.{atlas}
 
 use crate.pack.{pack}
+
+use crate.levels.{levels}
 
 fn emblem(mut q: [f32], x: f32, y: f32) {
     poly(mut q, x, y, 1.0, WHITE, [0, 28, 16, 3, 24, 16, 28, 10, 40, 28, 35, 28, 28, 17, 19, 28, 13, 28, 21, 19, 16, 11, 5, 28])
@@ -233,7 +237,10 @@ fn corner(mut p: Hud, mut q: [f32], hour: f32, g: Game) {
     utility(mut p, mut q, AUDIO, x - 141.0, y)
 }
 
-fn bar(mut p: Hud, mut q: [f32], g: Game) {
+// Shown with the number of rations instead of a plain message.
+const GATHERED: i32 = 74
+
+fn bar(mut p: Hud, mut q: [f32], g: Game, wild: Wild) {
     let compact = p.w < 720.0 || p.h < 520.0
     let step = min(if compact {
         52.0
@@ -326,7 +333,7 @@ fn bar(mut p: Hud, mut q: [f32], g: Game) {
     } else {
         g.selected
     }
-    if compact && !hovering && p.duration <= 0.0 {
+    if (compact || g.swimming) && !hovering && p.duration <= 0.0 {
         return
     }
     let center = p.w * 0.5
@@ -335,11 +342,19 @@ fn bar(mut p: Hud, mut q: [f32], g: Game) {
         if p.quantity == 0 {
             text(mut q, center, baseline, 14.0, 600, 0, WHITE, hint(43))
         } else if p.extra_quantity > 0 {
-            yield_label(mut q, center - 55.0, baseline, p.tip - HARVEST, p.quantity)
-            yield_label(mut q, center + 55.0, baseline, p.extra, p.extra_quantity)
+            yield_label(mut q, center - 55.0, baseline, material(p.tip - HARVEST, p.quantity), p.quantity)
+            yield_label(mut q, center + 55.0, baseline, material(p.extra, p.extra_quantity), p.extra_quantity)
         } else {
-            yield_label(mut q, center, baseline, p.tip - HARVEST, p.quantity)
+            yield_label(mut q, center, baseline, material(p.tip - HARVEST, p.quantity), p.quantity)
         }
+        return
+    }
+    if p.duration > 0.0 && p.tip == GATHERED && !hovering {
+        yield_label(mut q, center, baseline, if wild.gathered == 1 {
+            "Ration"
+        } else {
+            "Rations"
+        }, wild.gathered)
         return
     }
     let title = if flip && !p.touch || p.duration > 0.0 && p.tip == BELT {
@@ -351,7 +366,7 @@ fn bar(mut p: Hud, mut q: [f32], g: Game) {
         }
     } else if p.duration > 0.0 && p.tip >= TRAVEL && p.tip < TRAVEL + 6 {
         biome_name(p.tip - TRAVEL)
-    } else if p.duration > 0.0 && p.tip > 70 && p.tip <= 84 && !hovering {
+    } else if p.duration > 0.0 && p.tip > 70 && p.tip <= 85 && !hovering {
         message(p.tip - 70)
     } else if p.duration > 0.0 && p.tip > 0 && !hovering {
         hint(p.tip)
@@ -363,12 +378,15 @@ fn bar(mut p: Hud, mut q: [f32], g: Game) {
     text(mut q, center, baseline, 14.0, 600, 0, WHITE, title)
 }
 
-fn yield_label(mut q: [f32], mid: f32, y: f32, id: i32, amount: i32) {
-    let label = if id == 2 && amount > 1 {
+fn material(id: i32, amount: i32) -> str {
+    if id == 2 && amount > 1 {
         "Logs"
     } else {
         name(id)
     }
+}
+
+fn yield_label(mut q: [f32], mid: f32, y: f32, label: str, amount: i32) {
     let x = mid + 9.0 - 3.66 * label.as_bytes().len().to_f32()
     text(mut q, x - 9.0, y, 14.0, 700, 1, GOLD, "+")
     number(mut q, x, y, 14.0, 1, GOLD, amount, 1usize)
@@ -397,7 +415,57 @@ fn meter(mut q: [f32], x: f32, y: f32, length: f32, value: f32, ink: i32) {
     }
 }
 
-fn vitals(mut p: Hud, mut q: [f32], wild: Wild, raised: bool, motion: bool) {
+// A health bar turns red when little is left.
+fn flush(health: f32) -> i32 {
+    if health < 0.32 {
+        0xff8471
+    } else {
+        0xffb091
+    }
+}
+
+// Air shows a few seconds into a dive and goes once the lungs are full again.
+fn lungs(mut q: [f32], x: f32, y: f32, breath: f32) {
+    let shown = clamp((0.96 - breath) * 14.0, 0.0, 1.0)
+    if shown == 0.0 {
+        return
+    }
+    let ink = if breath < 0.25 {
+        0xff8471
+    } else {
+        0x9fdbe0
+    }
+    rect(mut q, x, y, 147.0, 24.0, 10.0, INK, 0.65 * shown, 0.0)
+    circle(mut q, x + 13.2, y + 14.2, 3.6, 1.4, ink, shown)
+    circle(mut q, x + 19.3, y + 9.6, 1.7, 0.0, ink, shown)
+    circle(mut q, x + 14.6, y + 6.2, 1.2, 0.0, ink, shown)
+    rect(mut q, x + 27.0, y + 10.0, 68.0, 4.0, 2.0, WHITE, 0.18 * shown, 0.0)
+    if breath > 0.0 {
+        rect(mut q, x + 27.0, y + 10.0, breath * 68.0, 4.0, 2.0, ink, shown, 0.0)
+    }
+    text(mut q, x + 121.0, y + 12.0, 10.0, 650, 0, WHITE, if shown > 0.5 {
+        "Air"
+    } else {
+        ""
+    })
+}
+
+// What the keys do in the water, in place of the tools that are put away.
+fn afloat(mut q: [f32], w: f32, h: f32, under: bool) {
+    // A narrow window leaves no room beside the belt.
+    let base = if w > 1135.0 {
+        h - 44.0
+    } else {
+        h - 118.0
+    }
+    key(mut q, 28.0, base, 54.0, "WASD", "Swim")
+    key(mut q, 147.0, base, 25.0, "C", "Dive")
+    if under {
+        key(mut q, 227.0, base, 54.0, "Space", "Rise")
+    }
+}
+
+fn vitals(mut p: Hud, mut q: [f32], wild: Wild, breath: f32, raised: bool, motion: bool) {
     let compact = p.w < 720.0 || p.h < 520.0
     let x = if compact {
         14.0
@@ -421,11 +489,7 @@ fn vitals(mut p: Hud, mut q: [f32], wild: Wild, raised: bool, motion: bool) {
     } else {
         0.65
     }, 0.0)
-    let health = if wild.health < 0.32 {
-        0xff8471
-    } else {
-        0xffb091
-    }
+    let health = flush(wild.health)
     let u = x + 15.0
     circle(mut q, u - 2.25, y + 12.0, 3.0, 0.0, health, 1.0)
     circle(mut q, u + 2.25, y + 12.0, 3.0, 0.0, health, 1.0)
@@ -444,12 +508,20 @@ fn vitals(mut p: Hud, mut q: [f32], wild: Wild, raised: bool, motion: bool) {
         "J · Eat"
     })
     number(mut q, x + 121.0, y + 26.0, 12.0, 0, GOLD, wild.food, 1usize)
-    if wild.focus != 0 {
-        let mid = p.w * 0.5
-        let base = p.h * 0.5 + 29.0
-        rect(mut q, mid - 68.0, base, 136.0, 38.0, 9.0, INK, 0.78, 0.0)
-        text(mut q, mid, base + 13.0, 13.0, 620, 0, WHITE, species(wild.focus))
-        meter(mut q, mid - 52.0, base + 25.0, 104.0, wild.enemy_hp, health)
+    lungs(mut q, x, y + 43.0, breath)
+}
+
+// The animal under the crosshair.
+fn quarry(mut q: [f32], mid: f32, base: f32, wild: Wild) {
+    if wild.focus == 0 {
+        return
+    }
+    rect(mut q, mid - 68.0, base, 136.0, 38.0, 9.0, INK, 0.78, 0.0)
+    text(mut q, mid, base + 13.0, 13.0, 620, 0, WHITE, species(wild.focus))
+    if wild.carcass {
+        text(mut q, mid, base + 26.0, 11.0, 550, 0, GOLD, "Hold strike to butcher")
+    } else {
+        meter(mut q, mid - 52.0, base + 25.0, 104.0, wild.enemy_hp, flush(wild.enemy_hp))
     }
 }
 
@@ -461,9 +533,15 @@ fn overlay(mut p: Hud, mut q: [f32], g: Game, hour: f32, wild: Wild, motion: boo
     let fade = reserve(mut q, 6, 2usize)
     color(mut q, fade, 0x071113, 0.5)
     corner(mut p, mut q, hour, g)
-    vitals(mut p, mut q, wild, g.creative || g.gliding || g.flying, motion)
-    bar(mut p, mut q, g)
-    if !p.touch && p.x > -90.0 && w > 1135.0 && h > 500.0 {
+    // Nobody goes hungry in creative mode.
+    if !g.creative {
+        vitals(mut p, mut q, wild, g.breath, g.gliding || g.flying, motion)
+    }
+    quarry(mut q, x, y + 29.0, wild)
+    bar(mut p, mut q, g, wild)
+    if g.swimming && g.hoist == 0.0 && !p.touch && w > 460.0 && h > 400.0 {
+        afloat(mut q, w, h, g.submerged > 0.5)
+    } else if !p.touch && p.x > -90.0 && w > 1135.0 && h > 500.0 {
         let base = h - 44.0
         key(mut q, 28.0, base, 54.0, "WASD", "Move")
         key(mut q, 147.0, base, 25.0, "E", "Craft")
@@ -486,9 +564,29 @@ fn overlay(mut p: Hud, mut q: [f32], g: Game, hour: f32, wild: Wild, motion: boo
             "E    Open crate"
         })
     }
-    if g.progress > 0.0 {
+    if g.brink {
+        rect(mut q, x - 62.0, y + 22.0, 124.0, 27.0, 8.0, INK, 0.74, 0.0)
+        text(mut q, x, y + 35.0, 12.0, 620, 0, WHITE, if p.touch {
+            "Up to climb out"
+        } else {
+            "Space    Climb out"
+        })
+    }
+    let progress = max(g.progress, wild.dressing)
+    if progress > 0.0 {
         arc(mut q, x, y, 15.0, 2.8, INK, 0.6, 0.0, 6.283)
-        arc(mut q, x, y, 15.0, 2.2, GOLD, 1.0, -1.57, 6.283 * g.progress - 1.57)
+        arc(mut q, x, y, 15.0, 2.2, GOLD, 1.0, -1.57, 6.283 * progress - 1.57)
+    }
+    // A low arc widens from its middle with every sound a crouching player makes.
+    let stoop = clamp(g.crouch.x, 0.0, 1.0)
+    if stoop > 0.02 {
+        let spread = 0.045 + 0.6 * min(1.0, g.noise * 1.9)
+        arc(mut q, x, y, 18.0, 2.6, INK, 0.34 * stoop, 0.92, 2.22)
+        arc(mut q, x, y, 18.0, 1.5, if g.noise > 0.3 {
+            GOLD
+        } else {
+            WHITE
+        }, 0.88 * stoop, 1.57 - spread, 1.57 + spread)
     }
     for i in 0usize..4usize {
         let dx = if i == 0usize {
@@ -508,7 +606,7 @@ fn overlay(mut p: Hud, mut q: [f32], g: Game, hour: f32, wild: Wild, motion: boo
         line(mut q, x + dx * 3.1, y + dy * 3.1, x + dx * 8.0, y + dy * 8.0, 1.7, WHITE, 0.94)
     }
     if p.touch {
-        pad(mut p, mut q, g.flying, g.selected == 1)
+        pad(mut p, mut q, g.flying || g.swimming, !g.swimming, g.selected == 1)
     }
 }
 
@@ -520,12 +618,14 @@ pub fn pad_y(h: f32) -> f32 {
     }
 }
 
-pub fn thumb_action(w: f32, h: f32, x: f32, y: f32, flying: bool) -> i32 {
+/// `deep` turns jump and spear into up and down, and `hands` says whether
+/// there is a tool to use.
+pub fn thumb_action(w: f32, h: f32, x: f32, y: f32, deep: bool, hands: bool) -> i32 {
     let base = pad_y(h)
     if x < 139.0 && abs(y - base) < 66.0 {
         return -1
     }
-    if abs(y - base) < 27.0 {
+    if hands && abs(y - base) < 27.0 {
         if abs(x - w + 101.0) < 27.0 {
             return MINE
         }
@@ -538,25 +638,44 @@ pub fn thumb_action(w: f32, h: f32, x: f32, y: f32, flying: bool) -> i32 {
             return JUMP
         }
         if abs(x - w + 101.0) < 26.0 {
-            return if flying {
+            return if deep {
                 DOWN
             } else {
                 28
             }
         }
     }
-    if y < 66.0 || y > h - 80.0 {
+    if y < 66.0 || y > h - 80.0 || !deep && x < 70.0 && abs(y - base + STOOP) < 25.0 {
         return 0
     }
     -2
 }
 
-fn pad(mut p: Hud, mut q: [f32], flying: bool, pick: bool) {
+// How far above the stick the button for sneaking sits.
+const STOOP: f32 = 91.0
+
+fn pad(mut p: Hud, mut q: [f32], deep: bool, hands: bool, pick: bool) {
     let y = pad_y(p.h)
+    if !deep {
+        let _ = hit(mut p, SNEAK, 20.0, y - STOOP - 23.0, 46.0, 46.0)
+        let ink = if p.stoop {
+            GOLD
+        } else {
+            WHITE
+        }
+        circle(mut q, 43.0, y - STOOP, 23.0, 0.0, INK, 0.59)
+        circle(mut q, 43.0, y - STOOP, 23.0, 1.0, ink, 0.64)
+        text(mut q, 43.0, y - STOOP, 12.0, 600, 0, ink, "Sneak")
+    }
     circle(mut q, 72.0, y, 49.0, 0.0, INK, 0.43)
     circle(mut q, 72.0, y, 49.0, 1.3, WHITE, 0.6)
     circle(mut q, 72.0 + p.joystick.x * 31.0, y - p.joystick.y * 31.0, 18.0, 0.0, WHITE, 0.83)
-    for i in 0usize..4usize {
+    let first = if hands {
+        0usize
+    } else {
+        2usize
+    }
+    for i in first..4usize {
         let x = p.w - if i == 0usize || i == 3usize {
             101.0
         } else {
@@ -576,12 +695,12 @@ fn pad(mut p: Hud, mut q: [f32], flying: bool, pick: bool) {
             } else {
                 "Place"
             },
-            2 => if flying {
+            2 => if deep {
                 "Up"
             } else {
                 "Jump"
             },
-            _ => if flying {
+            _ => if deep {
                 "Down"
             } else {
                 "Spear"
@@ -593,56 +712,59 @@ fn pad(mut p: Hud, mut q: [f32], flying: bool, pick: bool) {
 
 fn guide(mut q: [f32], x: f32, y: f32, w: f32, h: f32, touch: bool) {
     let count = if touch {
-        12usize
+        13usize
     } else {
-        14usize
+        15usize
     }
     for i in 0usize..count {
         let k = i.to_i32()
         let title = match k {
-            0 => "Move",
+            0 => "Move / sprint",
             1 => "Look",
             2 => "Jump / rise",
-            3 => "Mine or strike",
-            4 => "Guard or build",
-            5 => "Select material",
-            6 => "Craft",
-            7 => "Pause",
-            8 => "Region map",
-            9 => "Switch belt",
-            10 => "Eat a ration",
-            11 => "Throw spear",
-            12 => "Return to lake",
+            3 => "Sneak / dive",
+            4 => "Mine or strike",
+            5 => "Guard or build",
+            6 => "Select material",
+            7 => "Craft",
+            8 => "Pause",
+            9 => "Region map",
+            10 => "Switch belt",
+            11 => "Eat a ration",
+            12 => "Throw spear",
+            13 => "Return to lake",
             _ => "Hide interface",
         }
         let keys = match k {
             0 => "WASD / Shift",
             1 => "Click / arrows",
-            2 => "Space / C down",
-            3 => "Hold click / Z",
-            4 => "Right click / X",
-            5 => "1–7 / scroll",
-            6 => "E",
-            7 => "Esc / P",
-            8 => "B",
-            9 => "Q",
-            10 => "J",
-            11 => "Hold V",
-            12 => "R",
+            2 => "Space",
+            3 => "Hold C",
+            4 => "Hold click / Z",
+            5 => "Right click / X",
+            6 => "1–7 / scroll",
+            7 => "E",
+            8 => "Esc / P",
+            9 => "B",
+            10 => "Q",
+            11 => "J",
+            12 => "Hold V",
+            13 => "R",
             _ => "H",
         }
         let fingers = match k {
             0 => "Left stick",
             1 => "Drag terrain",
             2 => "Jump / Up",
-            3 => "Hold Mine",
-            4 => "Guard / Place",
-            5 => "Tap a slot",
-            6 => "Backpack",
-            8 => "Map",
-            9 => "Belt arrow",
-            10 => "Eat",
-            11 => "Hold Spear",
+            3 => "Sneak / Down",
+            4 => "Hold Mine",
+            5 => "Guard / Place",
+            6 => "Tap a slot",
+            7 => "Backpack",
+            9 => "Map",
+            10 => "Belt arrow",
+            11 => "Eat",
+            12 => "Hold Spear",
             _ => "Pause",
         }
         let cy = y + (i.to_f32() + 0.5) * h / count.to_f32()
@@ -665,15 +787,13 @@ fn modal(mut p: Hud, mut q: [f32], g: Game, hour: f32, keys: [f32]) {
         atlas(mut p, mut q, g, keys)
         return
     }
-    navigate(mut p, keys, if help {
-        1
-    } else {
-        7
-    })
+    let sound = p.page == SOUND
     let width = max(240.0, min(p.w - 24.0, 418.0))
     let h = max(267.0, min(p.h - 16.0, 454.0))
     let area = panel(mut p, mut q, width, h, if help {
         "Controls"
+    } else if sound {
+        "Sound"
     } else {
         "Slimeworld"
     })
@@ -686,6 +806,15 @@ fn modal(mut p: Hud, mut q: [f32], g: Game, hour: f32, keys: [f32]) {
     let w = area.z
     let bottom = area.w
     let available = bottom - start
+    if sound {
+        levels(mut p, mut q, keys, left, start, w, bottom)
+        return
+    }
+    navigate(mut p, keys, if help {
+        1
+    } else {
+        7
+    })
     if help {
         guide(mut q, left, start, w, available - 52.0, p.touch)
         let hot = row(mut p, mut q, PAUSE, 1, left, bottom - 43.0, w, 43.0)
@@ -696,7 +825,7 @@ fn modal(mut p: Hud, mut q: [f32], g: Game, hour: f32, keys: [f32]) {
         }, "Back")
         return
     }
-    let ids = [RESUME, GUIDE, FREE, FLIGHT, TIME, HOME, AUDIO]
+    let ids = [RESUME, GUIDE, FREE, FLIGHT, TIME, HOME, SOUND]
     let step = (available + 5.0) / 7.0
     for j in 0usize..7usize {
         let id = ids[j]
@@ -733,7 +862,7 @@ fn modal(mut p: Hud, mut q: [f32], g: Game, hour: f32, keys: [f32]) {
                 "Off"
             },
             18 => time,
-            13 => if p.muted {
+            20 => if p.muted {
                 "Off"
             } else {
                 "On"
@@ -746,7 +875,7 @@ fn modal(mut p: Hud, mut q: [f32], g: Game, hour: f32, keys: [f32]) {
             15 => "F",
             18 => "T",
             17 => "R",
-            13 => "M",
+            20 => "M",
             _ => "?",
         }
         text(mut q, left + 14.0, cy, 14.0, 600, -1, if on || j == 0usize {

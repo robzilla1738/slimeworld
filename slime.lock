@@ -4,15 +4,36 @@ toolchain = "slime-0.0.8"
 targets = ["native", "web"]
 
 [[package]]
+name = "anatomy"
+version = "1.0.0"
+source = "path:anatomy"
+sha256 = "aaabd191b69ddaa2d9a4f9d388af83977410f9a25a52b2aa440eb04845285d59"
+dependencies = []
+
+[[package]]
+name = "cues"
+version = "1.0.0"
+source = "path:cues"
+sha256 = "6595a9224c09a3439108ecc42910b892ba3d3bca41507739fd3b3cc4d9dc9370"
+dependencies = []
+
+[[package]]
+name = "motion"
+version = "1.0.0"
+source = "path:motion"
+sha256 = "fc3dd073749a94ea2384e99c3b493034ee4bf1492a9ae0f4e61bfaebdc58c4f9"
+dependencies = ["anatomy", "sandbox"]
+
+[[package]]
 name = "sandbox"
 version = "1.0.0"
 source = "path:sandbox"
-sha256 = "934d92c1f24d9fe26b737191710100f2657b14cf8e67c9b97f3cd4ff079aba42"
-dependencies = []
+sha256 = "3f07630a041351c27e2032ebd05c6869ef6a94dedb35c6e29949073cef637c82"
+dependencies = ["cues"]
 
 [[package]]
 name = "slimeworld"
 version = "1.0.0"
 source = "path:slimeworld"
-sha256 = "5f126771e95e640536f56d14da9439ba2f9d9132c62227e1b982e45a797e7a53"
-dependencies = ["sandbox"]
+sha256 = "2205f71fb3cc43d35f40cc029a4bb0d58603473fe5a4737bd7c77e991d36f540"
+dependencies = ["anatomy", "cues", "motion", "sandbox"]

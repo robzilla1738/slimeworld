@@ -1,0 +1,178 @@
+//! Teeth, claws, hide, grass and water: struck solids that ring, turbulence
+//! in two broad bands and fine irregular grains.
+
+use super.voice_airway.{noise, swell}
+
+const TURN: f32 = 6.2831855
+
+/// What the contact sounds like at one moment. Bands are loudness and hertz,
+/// grains and teeth are as tall as their strength.
+@copy
+pub struct Grit {
+    pub low: vec2,
+    pub high: vec2,
+    /// Crackles per second and their strength.
+    pub grains: vec2,
+    /// A row of teeth drawn across an edge: teeth per second and strength.
+    pub comb: vec2,
+}
+
+pub const SILENCE: Grit = Grit {
+    low: vec2(0.0, 400.0),
+    high: vec2(0.0, 3000.0),
+    grains: vec2(0.0, 0.0),
+    comb: vec2(200.0, 0.0),
+}
+
+@copy
+struct Mode {
+    hz: f32,
+    /// Seconds to fall to a third.
+    ring: f32,
+    gain: f32,
+    /// Octaves climbed per second, as a closing bubble does.
+    glide: f32,
+    swing: f32,
+    loss: f32,
+    kick: f32,
+    /// How much of a blow is still arriving each sample. Flesh gives.
+    give: f32,
+    y: f32,
+    z: f32,
+}
+
+@copy
+pub struct Matter {
+    modes: [Mode; 8],
+    tooth: f32,
+    levels: vec4,
+    low: vec2,
+    high: vec2,
+}
+
+pub fn matter() -> Matter {
+    let mode = Mode {
+        hz: 1000.0,
+        ring: 0.001,
+        gain: 0.0,
+        glide: 0.0,
+        swing: 0.0,
+        loss: 0.0,
+        kick: 0.0,
+        give: 0.0,
+        y: 0.0,
+        z: 0.0,
+    }
+    Matter { modes: [mode; 8], tooth: 0.0, levels: vec4(0.0), low: vec2(0.0), high: vec2(0.0) }
+}
+
+// Sine and cosine of a small positive angle, near enough for a resonator.
+fn turn(w: f32) -> vec2 {
+    let h = 0.25 * w
+    let q = h * h
+    let s = h * (1.0 - q * (0.16666667 - q * (0.00833333 - q * 0.00019841)))
+    let c = 1.0 - q * (0.5 - q * (0.04166667 - q * 0.00138889))
+    let s2 = 2.0 * s * c
+    let c2 = 1.0 - 2.0 * s * s
+    vec2(2.0 * s2 * c2, 1.0 - 2.0 * s2 * s2)
+}
+
+fn set(mut m: Mode, dt: f32) {
+    let r = 1.0 - min(dt / m.ring, 0.9)
+    m.swing = 2.0 * r * turn(TURN * min(m.hz * dt, 0.45)).y
+    m.loss = r * r
+}
+
+/// Give a resonance its note without sounding it.
+pub fn tune(mut m: Matter, slot: usize, hz: f32, ring: f32, gain: f32, dt: f32) {
+    m.modes[slot].hz = hz
+    m.modes[slot].ring = ring
+    m.modes[slot].gain = gain
+    m.modes[slot].glide = 0.0
+    m.modes[slot].give = 0.0
+    set(mut m.modes[slot], dt)
+}
+
+pub fn strike(mut m: Matter, slot: usize, hz: f32, ring: f32, gain: f32, dt: f32) {
+    tune(mut m, slot, hz, ring, 0.0, dt)
+    m.modes[slot].kick += gain * turn(TURN * min(hz * dt, 0.45)).x
+}
+
+/// Strike something soft, which takes `contact` seconds to yield.
+pub fn thud(mut m: Matter, slot: usize, hz: f32, ring: f32, gain: f32, contact: f32, dt: f32) {
+    let give = 1.0 - min(dt / contact, 1.0)
+    let w = TURN * hz * contact
+    strike(mut m, slot, hz, ring, gain * (1.0 - give) * sqrt(1.0 + w * w), dt)
+    m.modes[slot].give = give
+}
+
+/// A pocket of air closing under water, its note climbing as it shrinks.
+pub fn bubble(mut m: Matter, slot: usize, hz: f32, ring: f32, gain: f32, dt: f32) {
+    strike(mut m, slot, hz, ring, gain, dt)
+    m.modes[slot].glide = 9.0
+}
+
+// One step of a band filter whose peak stays at unity.
+fn band(mut s: vec2, x: f32, g: f32, k: f32, a: f32) -> f32 {
+    let v = a * (g * (x - s.y) + s.x)
+    let w = s.y + g * v
+    s.x = 2.0 * v - s.x
+    s.y = 2.0 * w - s.y
+    k * v
+}
+
+pub fn scrape(mut m: Matter, p: Grit, mut out: [f32], from: usize, count: usize, dt: f32, gain: vec2, mut seed: u32) {
+    let goal = vec4(p.low.x, p.high.x, p.grains.y, p.comb.y)
+    let ramp = (goal - m.levels) / count.to_f32()
+    let mut levels = m.levels
+    let g = 3.1415927 * dt * p.low.y
+    let h = 3.1415927 * dt * p.high.y
+    let low_k = 1.3
+    let high_k = 1.1
+    let low_a = 1.0 / (1.0 + g * (g + low_k))
+    let high_a = 1.0 / (1.0 + h * (h + high_k))
+    let low_noise = 1.733 / sqrt(low_k * g)
+    let high_noise = 1.733 / sqrt(high_k * h)
+    let low_grain = 0.25 / (low_k * g)
+    let high_grain = 0.5 / (high_k * h)
+    let chance = 1.0 - 2.0 * p.grains.x * dt
+    let step = p.comb.x * dt
+    let span = count.to_f32() * dt
+    for i in 0usize..8usize {
+        if m.modes[i].glide > 0.0 {
+            m.modes[i].hz *= 1.0 + 0.6931472 * m.modes[i].glide * span
+            set(mut m.modes[i], dt)
+        }
+    }
+    let mut level = gain.x
+    let fade = (gain.y - gain.x) / count.to_f32()
+    for i in from..from + count {
+        level += fade
+        levels = levels + ramp
+        let x = noise(mut seed)
+        let mut grain = 0.0
+        if noise(mut seed) > chance {
+            let size = noise(mut seed)
+            grain = levels.z * size * size * size
+        }
+        m.tooth += step
+        let mut tooth = 0.0
+        if m.tooth >= 1.0 {
+            // Worn teeth catch unevenly and never quite on time.
+            m.tooth += 0.34 * noise(mut seed) - 1.0
+            tooth = levels.w * (0.62 + 0.38 * noise(mut seed))
+        }
+        let mut y = band(mut m.low, x * levels.x * low_noise + grain * low_grain, g, low_k, low_a)
+        y += band(mut m.high, x * levels.y * high_noise + (grain + 0.3 * tooth) * high_grain, h, high_k, high_a)
+        for k in 0usize..8usize {
+            let mode = m.modes[k]
+            let ring = mode.kick + tooth * mode.gain + mode.swing * mode.y - mode.loss * mode.z
+            m.modes[k].z = mode.y
+            m.modes[k].y = ring
+            m.modes[k].kick = mode.kick * mode.give
+            y += ring
+        }
+        out[i] = out[i] + swell(level * y)
+    }
+    m.levels = levels
+}

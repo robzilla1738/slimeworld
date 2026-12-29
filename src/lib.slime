@@ -4,11 +4,15 @@ mod hud
 
 mod panels
 
+mod levels
+
 mod atlas
 
 mod pack
 
 mod pick
+
+mod arms
 
 use hud.{pad_y, draw, thumb_action}
 
@@ -17,6 +21,7 @@ use panels.{
     notify,
     ATLAS,
     BELT,
+    SNEAK,
     SLOT,
     SECTION,
     TRAVEL,
@@ -31,6 +36,7 @@ use panels.{
     HOME,
     TIME,
     GUIDE,
+    SOUND,
     RECIPE,
     STORE,
     TAKE,
@@ -45,11 +51,27 @@ use pick.{model}
 
 mod paint
 
+mod bird
+
+mod body
+
+mod life
+
+mod archive
+
+use archive.{Journey}
+
 mod frontier
 
 use frontier.{Region, LAKE, BELOW, VEIL, legacy, current, address}
 
 mod wildlife
+
+mod herd
+
+mod weather
+
+use weather.{Climate}
 
 mod stratum
 
@@ -67,6 +89,14 @@ mod mesh
 
 mod sound
 
+mod wake
+
+mod water
+
+use cues.{PAGE, CALM, TAME}
+
+use levels.{LEVEL, share}
+
 use sandbox.{
     ground,
     arrive,
@@ -79,24 +109,32 @@ use sandbox.{
     Tree,
     Input,
     start,
+    substance,
     tick,
     save,
     load,
     interrupt,
+    break_time,
     two_blows,
     ROCK,
     travel,
     Block,
     fence,
+    exert,
+    swell,
 }
 
 use valley.{populate, pier, ramp, migrate_regions}
 
 use mesh.{Mesh, layer, lamps, impacts, landing_time, landing_point, nearby_rocks}
 
+use herd.{Herd, HEADS}
+
 use fracture.{Strike, Burst, advance, shatter, TIMBER, BANK, CHIP}
 
-use sound.{Sound, mix as synth, play, set_fire, strike_sound}
+use sound.{Sound, play, set_fire, strike_at, swing}
+
+use cues.{BREATH, PLACE as SET_DOWN}
 
 @copy
 struct Puff {
@@ -112,6 +150,7 @@ pub struct Client {
     trailhead: Region,
     gate: i32,
     wild: wildlife.Wild,
+    herd: Herd,
     tunnel_origin: vec3,
     motion: bool,
     hunt: hunt.Hunt,
@@ -120,12 +159,18 @@ pub struct Client {
     total: usize,
     sound: Sound,
     time: f32,
+    /// Seconds of play with reduced motion. Leaves, clouds and water stood
+    /// still for as long.
+    stillness: f32,
     hour: f32,
     daylight: f32,
+    /// Whole days since the world began.
+    day: i32,
     ui: Hud,
     swing: f32,
     force: f32,
     pose: vec3,
+    arms: arms.Arms,
     start_pose: vec2,
     last_phase: f32,
     recovery: f32,
@@ -134,10 +179,13 @@ pub struct Client {
     hits: [Burst; 12],
     dust: [Puff; 2],
     settle: f32,
-    pace: f32,
-    stride: f32,
+    body: body.Body,
+    head: body.Carriage,
+    life: life.Life,
+    water: water.Water,
+    /// What the animals and the ducks leave behind on the lake.
+    wakes: wake.Wakes,
     sway: vec2,
-    swim: f32,
     wake: vec4,
     trail: vec4,
     active: bool,
@@ -151,6 +199,13 @@ pub struct Client {
     buffer_size: vec2,
     frame_period: f32,
     frames: i32,
+    /// Seconds between frames that this display and processor manage at best.
+    pace: f32,
+    /// Seconds between frames when the quality last began to fall.
+    strain: f32,
+    /// Spans of 48 frames before the quality may rise, now and next time.
+    wait: i32,
+    patience: i32,
     dirty: i32,
 }
 
@@ -188,9 +243,15 @@ fn terrain(mut c: Client, region: Region, data: [f32]) -> bool {
         }
     }
     c.last_eye = c.game.eye
+    body.rest(mut c.body)
+    arms.rest(mut c.arms)
+    c.head = body.still(c.game)
     c.rock_origin = vec3(1000.0)
     c.dirty = 511
     hunt.clear(mut c.hunt)
+    life.reset(mut c.life, c.game, c.heights)
+    water.dry(mut c.water)
+    wake.calm(mut c.wakes)
     c.settle = 0.0
     for i in 0usize..c.hits.len() {
         c.hits[i].until = 0.0
@@ -202,75 +263,57 @@ fn terrain(mut c: Client, region: Region, data: [f32]) -> bool {
     true
 }
 
-const EXPEDITION: f32 = -6.0
-
-// Earlier saves ended with the time and audio preference, then version
-// five added numeric map slots. Every new snapshot writes coordinate pairs.
-fn footer(data: [f32]) -> usize {
-    let n = data.len()
-    if n > 15usize && data[n - 1usize] == EXPEDITION {
-        return n - 15usize
-    }
-    if n > 8usize && data[n - 1usize] == -5.0 {
-        return n - 8usize
-    }
-    n.saturating_sub(2usize)
+// Days since the world began. The weather and the animals go by it, so both
+// carry on from there when a save is opened.
+fn date(day: i32, hour: f32) -> f32 {
+    day.to_f32() + hour / 24.0
 }
 
-fn archived(tail: [f32]) -> Region {
-    if tail.len() == 15usize {
-        return frontier.decode(tail[6usize..10usize], tail[2])
-    }
-    if tail.len() == 8usize {
-        let slot = tail[2]
-        if !(slot >= 2.0 && slot <= VEIL.to_f32() && slot == floor(slot)) {
-            return legacy(0)
-        }
-        return legacy(slot.trunc_i32())
-    }
-    legacy(LAKE)
+// The weather over the player, or none as far as they are buried.
+fn sky(c: Client, time: f32, burial: f32) -> Climate {
+    weather.climate(time, date(c.day, c.hour), c.game.realm, burial)
 }
 
 @export("open_world")
 pub fn open_world(mut c: Client, saved: [f32]) -> i32 {
-    c.hour = 7.21
     c.destination = legacy(0)
     c.gate = 0
-    c.trailhead = Region { x: 6, z: -3, realm: 0 }
     c.scaling = 1.0
-    c.wild.health = 1.0
-    c.wild.hunger = 1.0
-    c.wild.food = 3
-    let i = footer(saved)
-    let tail = saved[i..saved.len()]
-    let region = archived(tail)
-    let mut valid = saved.len() == 0usize || i > 0usize && region.realm >= 0 && tail[0] >= 0.0 && tail[0] < 24.0
-    if tail.len() >= 8usize {
-        if tail.len() == 15usize {
-            c.trailhead = frontier.decode(tail[10usize..14usize], 0.0)
-        } else if tail[6] >= 2.0 && tail[6] < BELOW.to_f32() {
-            c.trailhead = legacy(tail[6].trunc_i32())
-        }
-        let life = tail[3]
-        let hunger = tail[4]
-        let food = tail[5]
-        valid = valid && c.trailhead.realm == 0 && life > 0.0 && life <= 1.0 && hunger >= 0.0 && hunger <= 1.0 && food >= 0.0 && food <= 999999.0
-        if valid {
-            c.wild.health = life
-            c.wild.hunger = hunger
-            c.wild.food = food.trunc_i32()
-        }
+    c.pace = PACE
+    c.patience = 1
+    herd.open(mut c.herd)
+    let end = archive.body(saved)
+    let mut story = archive.outset()
+    let mut valid = true
+    if saved.len() > 0usize {
+        story = archive.read(saved)
+        valid = end > 0usize && story.region.realm >= 0
     }
-    if !valid || !terrain(mut c, region, saved[0usize..i]) {
-        let _ = terrain(mut c, legacy(LAKE), saved[0usize..0usize])
+    if !valid || !terrain(mut c, story.region, saved[0usize..end]) {
+        story = archive.outset()
+        let _ = terrain(mut c, story.region, saved[0usize..0usize])
         valid = false
-    } else if i > 0usize {
-        c.hour = tail[0]
+    } else if end > 0usize {
         c.ui.alternate = c.game.selected >= 8
         c.active = true
-        c.ui.muted = tail[1] == 1.0
     }
-    wildlife.reset(mut c.wild, c.game, c.heights, c.trees[0usize..c.total])
+    c.day = story.day
+    c.hour = story.hour
+    c.trailhead = story.trailhead
+    c.ui.muted = story.muted
+    c.ui.cuts = story.cuts
+    c.wild.health = story.health
+    c.wild.hunger = story.hunger
+    c.wild.food = story.food
+    let animals = if valid {
+        archive.animals(saved)
+    } else {
+        saved[0usize..0usize]
+    }
+    wildlife.reset(mut c.wild, c.game, c.heights, c.trees[0usize..c.total], animals, 0.0, false)
+    if !c.active {
+        wildlife.welcome(mut c.wild, c.heights)
+    }
     if valid {
         1
     } else {
@@ -278,23 +321,24 @@ pub fn open_world(mut c: Client, saved: [f32]) -> i32 {
     }
 }
 
+fn journey_of(c: Client) -> Journey {
+    Journey {
+        day: c.day,
+        hour: c.hour,
+        muted: c.ui.muted,
+        cuts: c.ui.cuts,
+        region: current(c.game),
+        trailhead: c.trailhead,
+        health: c.wild.health,
+        hunger: c.wild.hunger,
+        food: c.wild.food,
+    }
+}
+
 @export("snapshot")
 pub fn snapshot(c: Client, mut data: [f32]) -> i32 {
     let n = save(c.game, c.heights[0usize..148225usize], c.trees[0usize..c.total], mut data)
-    let i = n.to_usize()
-    if n == 0 || i + 15usize > data.len() {
-        return 0
-    }
-    data[i] = c.hour
-    data[i + 1usize] = flag(c.ui.muted)
-    data[i + 2usize] = c.game.realm.to_f32()
-    data[i + 3usize] = c.wild.health
-    data[i + 4usize] = c.wild.hunger
-    data[i + 5usize] = c.wild.food.to_f32()
-    frontier.encode(current(c.game), mut data[i + 6usize..i + 10usize])
-    frontier.encode(c.trailhead, mut data[i + 10usize..i + 14usize])
-    data[i + 14usize] = EXPEDITION
-    n + 15
+    archive.write(journey_of(c), c.wild, mut data, n.to_usize())
 }
 
 fn landmark(mut c: Client, id: i32) {
@@ -316,13 +360,14 @@ fn landmark(mut c: Client, id: i32) {
 pub fn enter_region(mut c: Client, saved: [f32]) -> i32 {
     let region = c.destination
     c.destination = legacy(0)
-    let end = footer(saved)
+    let end = archive.body(saved)
+    let story = archive.read(saved)
     let key = address(region)
     if region.realm < 0 {
         return 0
     }
     if saved.len() > 0usize {
-        let stored = archived(saved[end..saved.len()])
+        let stored = story.region
         if end == 0usize || region.x != stored.x || region.z != stored.z || region.realm != stored.realm {
             return 0
         }
@@ -333,6 +378,8 @@ pub fn enter_region(mut c: Client, saved: [f32]) -> i32 {
     let flying = c.game.flying
     let facing = vec2(c.game.yaw, c.game.pitch)
     let eye = c.game.eye
+    let velocity = c.game.velocity
+    let breath = c.game.breath
     let origin = current(c.game)
     let underground = stratum.burial(c.game, c.heights) > 0.0
     let revision = c.game.revision
@@ -351,6 +398,8 @@ pub fn enter_region(mut c: Client, saved: [f32]) -> i32 {
         c.game.yaw = facing.x
         c.game.pitch = facing.y
         c.game.flying = flying
+        c.game.velocity = velocity
+        c.game.breath = breath
     } else if key == LAKE {
         landmark(mut c, c.gate)
     } else if region.realm == 0 {
@@ -364,14 +413,21 @@ pub fn enter_region(mut c: Client, saved: [f32]) -> i32 {
             c.game.pitch = -0.02
         }
     }
-    notify(mut c.ui, if c.gate == 0 {
+    let on_foot = c.gate == 0
+    notify(mut c.ui, if on_foot {
         69
     } else {
         c.gate
     })
+    // Whoever is rescued has slept for a while, and the hunters are gone.
+    let hours = if c.gate == 70 {
+        12.0
+    } else {
+        24.0 * (date(c.day, c.hour) - date(story.day, story.hour))
+    }
     c.gate = 0
     c.game.depth = max(0.0, ground(c.heights, c.game.eye.x, c.game.eye.z) - c.game.eye.y)
-    wildlife.reset(mut c.wild, c.game, c.heights, c.trees[0usize..c.total])
+    wildlife.reset(mut c.wild, c.game, c.heights, c.trees[0usize..c.total], archive.animals(saved), hours, on_foot)
     1
 }
 
@@ -380,12 +436,10 @@ pub fn chart(c: Client, mut pixels: [u32]) {
     atlas.relief(c.game, c.heights, c.trees[0usize..c.total], mut pixels)
 }
 
-@export("samples")
-pub fn samples(mut c: Client, mut out: [f32], n: i32, rate: f32) {
-    let cover = stratum.burial(c.game, c.heights)
-    let lake = ramp(6.0, 1.6, c.game.eye.y)
-    let pool = ramp(17.0, 7.0, (c.game.eye - vec3(-137.0, 23.94, -151.0)).len())
-    synth(mut c.sound, mut out, n, rate, mix(lake, pool, cover), c.daylight, cover)
+/// The stage, then eight floats for each cue since the last call.
+@export("hear")
+pub fn hear(mut c: Client, mut out: [f32]) -> i32 {
+    sound.deliver(mut c.sound, mut out)
 }
 
 @export("geometry")
@@ -405,8 +459,23 @@ pub fn geometry(c: Client, id: i32, mut vertices: [f32], mut indices: [u32]) -> 
             realm: c.game.realm,
             offset: c.game.offset,
         }
-        wildlife.render(mut vertices, mut indices, mut m, c.wild, c.game)
         hunt.shafts(mut vertices, mut indices, mut m, c.hunt)
+        life.render(mut vertices, mut indices, mut m, c.life, c.game, c.time)
+        vertices[last] = m.vertex.to_f32()
+        return m.index.to_i32()
+    }
+    if id == 9 {
+        let mut m = Mesh {
+            vertex: 0usize,
+            index: 0usize,
+            realm: c.game.realm,
+            offset: c.game.offset,
+        }
+        water.draw(mut vertices, mut indices, mut m, c.water, c.head.eye, water.still(c.game, c.heights, stratum.burial(c.game, c.heights), c.head.eye), c.time)
+        if c.game.realm == 0 {
+            life.patter(mut vertices, mut indices, mut m, c.life, c.time)
+        }
+        let last = vertices.len() - 1usize
         vertices[last] = m.vertex.to_f32()
         return m.index.to_i32()
     }
@@ -439,9 +508,10 @@ fn vector(mut data: [f32], i: usize, v: vec3, w: f32) {
 // Two weights describe a stroke, from the raised pose to exact contact.
 // Begin each wind-up from the current pose, even if the target changed
 // or a new stroke interrupted the previous recovery.
-fn animate_pick(mut c: Client, dt: f32, aspect: f32, motion: bool) {
-    let equipped = c.hunt.held || c.wild.guard > 0.0 || c.game.selected == 1 && !c.ui.touch && aspect > 0.72 && !c.game.gliding && c.hunt.pause < 0.24
-    if !motion || c.ui.page != 0 {
+fn animate_pick(mut c: Client, dt: f32, aspect: f32) {
+    let busy = c.game.swimming || c.arms.shown > 0.0
+    let equipped = !busy && (c.hunt.held || c.wild.guard > 0.0 || c.game.selected == 1 && !c.ui.touch && aspect > 0.72 && !c.game.gliding && c.hunt.pause < 0.24)
+    if !c.motion || c.ui.page != 0 {
         c.pose = vec3(0.0, 0.0, flag(equipped))
         c.last_phase = 0.0
         c.recovery = 0.0
@@ -486,7 +556,7 @@ fn animate_pick(mut c: Client, dt: f32, aspect: f32, motion: bool) {
             weights = c.start_pose * ramp(0.0, 0.94, c.recovery)
         }
     }
-    let visible = equipped || phase > 0.0 || c.swing > 0.39
+    let visible = equipped || !busy && (phase > 0.0 || c.swing > 0.39)
     let show = clamp(c.pose.z + dt * if visible {
         10.8
     } else {
@@ -505,14 +575,22 @@ fn lighting(g: Game, h: [f32]) -> [vec4; 3] {
     sources
 }
 
+// Cotangent of half the vertical field of view.
+fn lens(aspect: f32) -> f32 {
+    1.605 * min(1.0, max(0.51, aspect))
+}
+
 fn camera(mut c: Client, aspect: f32, res: f32, mut f: [f32]) {
-    let lateral = vec3(c.game.yaw.cos(), 0.0, c.game.yaw.sin())
-    let front = vec3(lateral.z * c.game.pitch.cos(), c.game.pitch.sin(), -lateral.x * c.game.pitch.cos())
-    let up = cross(lateral, front)
-    let vertical = 1.605 * min(1.0, max(0.51, aspect))
+    let head = c.head
+    let level = vec3(c.game.yaw.cos(), 0.0, c.game.yaw.sin())
+    let pitch = c.game.pitch + head.pitch
+    let front = vec3(level.z * pitch.cos(), pitch.sin(), -level.x * pitch.cos())
+    let crown = cross(level, front)
+    let lateral = level * head.roll.cos() - crown * head.roll.sin()
+    let up = crown * head.roll.cos() + level * head.roll.sin()
+    let vertical = lens(aspect) * head.zoom
     let kick = c.force * c.swing * c.swing * sin((1.0 - c.swing) * 8.5)
-    let lift = 0.017 * kick + 0.021 * c.stride * sin(2.0 * c.pace) + 0.043 * c.swim * sin(3.48 * c.time)
-    vector(mut f, 0usize, c.game.eye + vec3(0.0, lift, 0.0), c.time)
+    vector(mut f, 0usize, head.eye + vec3(0.0, 0.017 * kick, 0.0), c.time - c.stillness)
     vector(mut f, 4usize, lateral, vertical / aspect)
     vector(mut f, 8usize, up, vertical)
     vector(mut f, 12usize, front, 1.0)
@@ -532,7 +610,7 @@ fn camera(mut c: Client, aspect: f32, res: f32, mut f: [f32]) {
         flag(c.hunt.held)
     }
     f[108] = c.game.realm.to_f32()
-    let bodies = wildlife.contacts(c.wild, c.game.eye)
+    let bodies = herd.contacts(c.herd, c.game.eye)
     for i in 0usize..8usize {
         vector(mut f, 112usize + 4usize * i, bodies[i].xyz, bodies[i].w)
     }
@@ -572,13 +650,11 @@ fn camera(mut c: Client, aspect: f32, res: f32, mut f: [f32]) {
     vector(mut f, 36usize, c.game.target, c.game.progress)
     let light = lighting(c.game, c.heights)
     let fire = light[2]
-    let delta = fire.xyz - c.game.eye
-    let distance = max(0.1, delta.len())
-    let intensity = fire.w * ramp(12.0, 1.15, distance) / (1.0 + 0.057 * distance * distance)
-    set_fire(mut c.sound, intensity, dot(delta, lateral) / distance)
+    // Hearths beyond twelve metres are not reported, so ease out before then.
+    set_fire(mut c.sound, fire.xyz, fire.w * ramp(12.0, 8.0, (fire.xyz - c.game.eye).len()))
     vector(mut f, 40usize, light[0].xyz, light[0].w)
     vector(mut f, 44usize, light[1].xyz, light[1].w)
-    vector(mut f, 48usize, vec3(c.pace, c.pose.y, aspect), c.pose.x)
+    vector(mut f, 48usize, vec3(c.game.gait - 0.785398, c.pose.y, aspect), c.pose.x)
     vector(mut f, 80usize, c.game.normal, c.game.hit.to_f32())
     vector(mut f, 84usize, c.game.origin, flag(two_blows(c.game.hit)))
     vector(mut f, 88usize, vec3(c.pose.z, kick, flag(c.game.stock[18] > 0)), flag(c.ui.touch))
@@ -589,9 +665,9 @@ fn camera(mut c: Client, aspect: f32, res: f32, mut f: [f32]) {
         vector(mut f, a, d.point, age)
         vector(mut f, a + 4usize, d.normal, d.kind * flag(age < 1.48))
     }
-    vector(mut f, 68usize, vec3(c.sway, c.stride), c.swim)
-    vector(mut f, 72usize, c.wake.xyz, c.wake.w)
-    vector(mut f, 76usize, c.trail.xyz, c.trail.w)
+    vector(mut f, 68usize, vec3(c.sway, c.body.stride), c.body.swim)
+    vector(mut f, 72usize, vec3(c.wake.xy, c.wake.z - c.stillness), c.wake.w)
+    vector(mut f, 76usize, vec3(c.trail.xy, c.trail.z - c.stillness), c.trail.w)
     // Keep the projection matched to its cached valley shadow texture.
     let refresh = (sun - c.shadow_sun).len() > 0.0018 || c.dirty & 23 != 0 || c.shadow_res != res
     if refresh {
@@ -602,6 +678,24 @@ fn camera(mut c: Client, aspect: f32, res: f32, mut f: [f32]) {
     vector(mut f, 52usize, c.shadow_sun, flag(refresh))
     vector(mut f, 56usize, axis, 1.0 / 835.0)
     vector(mut f, 60usize, cross(axis, c.shadow_sun), 1.0 / 565.0)
+    let air = sky(c, c.time, f[109])
+    let strike = weather.bolt(c.time)
+    vector(mut f, 144usize, vec3(air.storm, air.wet, air.gust), air.flash * flag(c.motion))
+    vector(mut f, 148usize, vec3(air.wind.x, air.wind.y, strike.bearing), strike.distance)
+    life.trace(c.life, c.game.realm, mut f[152usize..224usize])
+    let wakes = wake.nearest(c.wakes, c.game.eye.xz)
+    for i in 0usize..wakes.len() {
+        vector(mut f, 224usize + 4usize * i, wakes[i].xyz, wakes[i].w)
+    }
+    let level = water.still(c.game, c.heights, f[109], head.eye)
+    let film = level + swell(head.eye.xz, c.time, air.gust)
+    vector(mut f, 288usize, vec3(c.game.submerged, film, c.water.wet), c.game.breath)
+    arms.write(c.arms, c.game, !c.motion, head.eye, lateral, up, front, mut f[292usize..332usize])
+    // The lens is a window a hand's breadth ahead of the eye.
+    let half = abs(lateral.y) * aspect / vertical + abs(up.y) / vertical
+    c.water.under = head.eye.y + 0.08 * max(front.y + half, 0.0) < film - 0.006
+    c.water.touched = head.eye.y + 0.08 * min(front.y - half, 0.0) < film + 0.012
+    vector(mut f, 332usize, vec3(level, flag(c.water.under), flag(c.water.touched || c.water.wet > 0.0)), 0.0)
 }
 
 // The mask is the set of mesh buffers required for this pass.
@@ -613,6 +707,9 @@ pub fn pass(c: Client, id: i32, mut f: [f32]) -> i32 {
         1.0
     }
     f[35] = flag(id == 4)
+    // Only the scene has several samples a pixel to hold partial coverage. Its
+    // solid ground, drawn alone before it, has to match it.
+    f[66] = flag(id == 2 || id == 6)
     match id {
         4 => if f[55] > 0.0 {
             23
@@ -624,11 +721,30 @@ pub fn pass(c: Client, id: i32, mut f: [f32]) -> i32 {
         } else {
             414
         }, // local shadow atlas
-        1 => 415, // reflected landscape
+        1 => if f[333] > 0.0 {
+            411
+        } else {
+            415
+        }, // reflected landscape, or the bed mirrored by the surface overhead
+        5 => if f[333] > 0.0 {
+            415
+        } else {
+            -1
+        }, // the land above, for an eye under water
+        6 => if f[333] > 0.0 {
+            282
+        } else {
+            286
+        }, // solid ground of the scene, for the shade where it meets
         2 => {
             let guide = !c.ui.hidden && c.game.progress == 0.0 && c.swing == 0.0 && c.ui.page == 0
-            let tool = f[88] > 0.0 && !c.ui.hidden && c.ui.page == 0
-            415 + if guide {
+            let tool = (f[88] > 0.0 || c.arms.shown > 0.0) && !c.ui.hidden && c.ui.page == 0
+            let land = if f[333] > 0.0 {
+                411
+            } else {
+                415
+            }
+            land + if guide {
                 32
             } else {
                 0
@@ -640,6 +756,19 @@ pub fn pass(c: Client, id: i32, mut f: [f32]) -> i32 {
         },
         _ => 0, // full-screen lake and film
     }
+}
+
+/// A form has been sculpted. The errors are those of its levels of detail.
+@export("admit")
+pub fn admit(mut c: Client, form: i32, coat: f32, near: f32, middle: f32, far: f32) {
+    herd.admit(mut c.herd, form, herd.Figure { error: [0.0, near, middle, far], coat })
+}
+
+/// Place every visible animal: one row of bones and one draw entry each.
+@export("herd")
+pub fn herds(c: Client, mut bones: [f32], mut parts: [f32]) -> i32 {
+    let forward = vec3(c.game.yaw.sin() * c.game.pitch.cos(), c.game.pitch.sin(), -c.game.yaw.cos() * c.game.pitch.cos())
+    wildlife.present(c.wild, c.herd, c.game, forward, mut bones, mut parts)
 }
 
 // Single-press keys occupy the upper half of the keyboard report so an
@@ -661,7 +790,7 @@ fn control(c: Client, keys: [f32]) -> i32 {
         return PAUSE
     }
     if keys[12] > 0.0 || pressed(keys, 80usize) {
-        if c.ui.page == GUIDE {
+        if c.ui.page == GUIDE || c.ui.page == SOUND {
             return PAUSE
         }
         if c.ui.page != 0 {
@@ -726,6 +855,10 @@ fn journey(id: i32) -> bool {
     id >= TRAVEL && id < TRAVEL + 9
 }
 
+fn setting(id: i32) -> bool {
+    id >= LEVEL && id < LEVEL + 3
+}
+
 fn selection(id: i32) -> bool {
     id > SLOT && id <= SLOT + 12
 }
@@ -734,13 +867,16 @@ fn toggle(mut c: Client, id: i32) {
     if id == BELT {
         c.ui.alternate = !c.ui.alternate
         notify(mut c.ui, BELT)
-        play(mut c.sound, 8)
+        play(mut c.sound, 8, 0)
+    }
+    if id == SNEAK {
+        c.ui.stoop = !c.ui.stoop
     }
     if id >= SECTION && id < SECTION + 6 {
         c.ui.section = id - SECTION
         c.ui.focus = 0
         c.ui.duration = 0.0
-        play(mut c.sound, 8)
+        play(mut c.sound, 8, 0)
     }
     if id == CRAFT {
         c.ui.section = if c.game.hit == 10 && nearby_crate(c.game) >= 0 {
@@ -754,7 +890,7 @@ fn toggle(mut c: Client, id: i32) {
     }
     if id == AMOUNT {
         c.ui.bulk = !c.ui.bulk
-        play(mut c.sound, 8)
+        play(mut c.sound, 8, 0)
     }
     if selection(id) {
         let k = id - SLOT
@@ -764,6 +900,9 @@ fn toggle(mut c: Client, id: i32) {
     }
     if id == TIME {
         if c.hour < 6.0 || c.hour > 19.0 {
+            if c.hour > 19.0 {
+                c.day += 1
+            }
             c.hour = 7.21
             notify(mut c.ui, 16)
         } else if c.hour < 10.0 {
@@ -786,6 +925,13 @@ fn toggle(mut c: Client, id: i32) {
             21
         })
     }
+    if setting(id) {
+        if id == LEVEL + 2 {
+            sound.sample(mut c.sound)
+        } else {
+            play(mut c.sound, 8, 0)
+        }
+    }
     if id == FLIGHT {
         notify(mut c.ui, if c.game.flying {
             11
@@ -801,30 +947,32 @@ fn toggle(mut c: Client, id: i32) {
         })
     }
     let resume = id == RESUME || id == HOME || journey(id) || selection(id) && c.ui.page == CRAFT
-    if resume || id == PAUSE || id == CRAFT || id == GUIDE || id == ATLAS {
+    if resume || id == PAUSE || id == CRAFT || id == GUIDE || id == SOUND || id == ATLAS {
         c.ui.page = if resume {
             0
         } else {
             id
         }
         c.ui.focus = 0
+        c.ui.held = 0
         c.ui.hidden = false
         c.ui.duration = 0.0
     }
-    if id >= CRAFT && id <= GUIDE || id == ATLAS || journey(id) {
-        play(mut c.sound, 8)
+    if id >= CRAFT && id <= SOUND || id == ATLAS || journey(id) {
+        play(mut c.sound, 8, 0)
     }
 }
 
-fn touches(mut ui: Hud, mut input: Input, k: [f32], flying: bool) -> bool {
+fn touches(mut ui: Hud, mut input: Input, k: [f32], deep: bool, hands: bool) -> bool {
     let mut spear = false
     ui.joystick = vec2(0.0)
+    input.down = ui.stoop
     for i in 0usize..4usize {
         let j = 220usize + 8usize * i
         if k[j] == 0.0 {
             continue
         }
-        let action = thumb_action(k[1], k[2], k[j + 1usize], k[j + 2usize], flying)
+        let action = thumb_action(k[1], k[2], k[j + 1usize], k[j + 2usize], deep, hands)
         if action == -1 {
             let v = vec2(k[j + 3usize] - 72.0, pad_y(k[2]) - k[j + 4usize]) / 35.0
             ui.joystick = v / max(v.len(), 1.0)
@@ -844,6 +992,7 @@ fn touches(mut ui: Hud, mut input: Input, k: [f32], flying: bool) -> bool {
         }
         if action == JUMP {
             input.jump = true
+            ui.stoop = false
         }
         if action == DOWN {
             input.down = true
@@ -855,6 +1004,26 @@ fn touches(mut ui: Hud, mut input: Input, k: [f32], flying: bool) -> bool {
     spear
 }
 
+// Rings spread from a splash, and small ones from hands that tread water.
+fn ripple(mut c: Client) {
+    let treading = c.game.swimming && c.game.submerged < 0.5 && c.time - c.wake.z > 1.35
+    if c.game.splash == 0.0 && !treading {
+        return
+    }
+    let strength = if c.game.splash > 0.0 {
+        0.55 + c.game.splash
+    } else {
+        0.34
+    }
+    let ahead = if c.game.swimming {
+        vec2(c.game.yaw.sin(), -c.game.yaw.cos()) * 0.35
+    } else {
+        vec2(0.0)
+    }
+    c.trail = c.wake
+    c.wake = vec4(c.game.eye.xz + ahead, c.time, strength)
+}
+
 fn puff(mut c: Client, point: vec3, normal: vec3, kind: f32, time: f32) {
     c.dust[1] = c.dust[0]
     c.dust[0] = Puff { point, normal, time, kind }
@@ -864,9 +1033,19 @@ fn puff(mut c: Client, point: vec3, normal: vec3, kind: f32, time: f32) {
     }
 }
 
+// What the hands just did, and to which item.
+fn report(mut c: Client) {
+    let item = if c.game.sound == SET_DOWN {
+        c.game.selected
+    } else {
+        c.game.gained
+    }
+    play(mut c.sound, c.game.sound, item)
+}
+
 // A strike never edits the world. It consumes the simulation's captured
 // contact, which stays valid even when the aim ray hits something new.
-fn impact(mut c: Client, category: i32, now: f32, motion: bool) {
+fn impact(mut c: Client, category: i32, now: f32) {
     let light = category == CHIP
     let kind = if !light {
         c.game.gained
@@ -884,16 +1063,12 @@ fn impact(mut c: Client, category: i32, now: f32, motion: bool) {
     } else {
         1
     }
-    let material = if kind == 8 {
-        4
-    } else if kind >= 9 {
-        3
-    } else {
-        kind
-    }
-    strike_sound(mut c.sound, material, stage)
-    if !motion {
-        return
+    let material = substance(kind)
+    let contact = c.game.impact
+    strike_at(mut c.sound, contact, material, stage)
+    if stage == 2 {
+        let height = c.trees[c.game.felled.to_usize()].height
+        sound.topple(mut c.sound, contact, height, landing_time(height))
     }
     c.swing = 1.0
     c.force = if light {
@@ -958,7 +1133,7 @@ fn animate_breaks(mut c: Client, now: f32) {
             if c.time < when && now >= when {
                 let at = landing_point(c.heights, hit, height)
                 puff(mut c, at, vec3(0.0, 1.0, 0.0), 8.0, when)
-                strike_sound(mut c.sound, 2, 3)
+                sound.topple_end(mut c.sound, at, height)
             }
         }
         advance(mut c.hits[i], c.heights, c.game.blocks[0usize..c.game.count.to_usize()], c.time, now)
@@ -996,6 +1171,7 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
         } else {
             0
         },
+        shove: vec2(0.0),
     }
     if input.select > 0 && !c.ui.hidden && cmd != BELT {
         notify(mut c.ui, 0)
@@ -1010,7 +1186,9 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
         input.look_x = 0.0
         input.look_y = 0.0
     } else if c.ui.touch {
-        spear = touches(mut c.ui, mut input, k, c.game.flying)
+        // Nobody sneaks through the air or the water.
+        c.ui.stoop = c.ui.stoop && !c.game.flying && !c.game.swimming
+        spear = touches(mut c.ui, mut input, k, c.game.flying || c.game.swimming, !c.game.swimming)
     }
     if cmd != 0 || spear || input.mine || input.place || input.forward != 0.0 || input.strafe != 0.0 || k[10] > 0.0 || input.look_x != 0.0 || input.look_y != 0.0 {
         c.active = true
@@ -1034,12 +1212,11 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
         input.home = false
         hunt.cancel(mut c.hunt)
         landmark(mut c, id)
-        wildlife.reset(mut c.wild, c.game, c.heights, c.trees[0usize..c.total])
+        wildlife.revisit(mut c.wild, c.game, c.heights)
         notify(mut c.ui, id)
     }
     if journey(cmd) || cmd == HOME {
-        c.stride = 0.0
-        c.swim = 0.0
+        body.rest(mut c.body)
         c.sway = vec2(0.0)
         c.dirty |= 300
         if c.game.count > 160 {
@@ -1053,7 +1230,6 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
     c.swing = max(0.0, c.swing - dt * 4.5)
     let revision = c.game.revision
     let under = c.game.depth > 1.0
-    let old = c.game.eye
     let look = vec2(input.look_x, input.look_y)
     let mut remaining = if awake {
         dt
@@ -1061,39 +1237,67 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
         0.0
     }
     let mut eat = cmd == 27
+    let mut splash = 0.0
+    // The swimmer rides the waves that the lake is about to show.
+    c.game.gust = sky(c, c.time, stratum.burial(c.game, c.heights)).gust
+    c.game.steady = !c.motion
+    let now = wildlife.moment(c.game, c.heights, c.time, date(c.day, c.hour), c.daylight)
     loop {
         let step = min(remaining, 1.0 / 60.0)
         let before = c.game.revision
         let previous = c.game.progress
         let blocks = c.game.count
         let mut intent = input
+        let afloat = c.game.swimming
+        if afloat {
+            // Nobody swings, guards or throws with both hands in the water.
+            hunt.cancel(mut c.hunt)
+            intent.mine = false
+            intent.place = false
+        }
         if awake && c.active {
-            let throwing = hunt.update(mut c.hunt, mut c.game, mut intent, mut c.sound, spear, step)
+            let throwing = if afloat {
+                0
+            } else {
+                hunt.update(mut c.hunt, mut c.game, mut intent, mut c.sound, spear, step)
+            }
             if throwing != 0 {
                 notify(mut c.ui, throwing)
             }
             let pose = c.wild.phase
-            wildlife.step(mut c.wild, mut c.game, c.heights, mut intent, mut c.sound, step, c.daylight, eat)
+            let hurt = c.wild.hurt
+            wildlife.step(mut c.wild, c.game, c.heights, mut intent, mut c.sound, step, now, eat)
             let result = hunt.advance(mut c.hunt, mut c.wild, mut c.game, c.heights, c.trees[0usize..c.total], mut c.sound, step)
             if result != 0 {
                 notify(mut c.ui, result)
             }
             eat = false
-            if pose < 0.49 && c.wild.phase >= 0.49 && k[18] == 0.0 {
+            if pose < 0.49 && c.wild.phase >= 0.49 {
+                exert(mut c.game, 0.045)
                 c.swing = 1.0
                 c.force = 0.74
+            }
+            if c.wild.hurt > hurt {
+                exert(mut c.game, 0.14)
             }
             if c.wild.notice > 0 {
                 notify(mut c.ui, 70 + c.wild.notice)
             }
             if c.wild.health <= 0.0 {
-                c.wild.health = 1.0
-                c.wild.hunger = 0.8
-                c.wild.food = max(1.0, c.wild.food.to_f32() - 1.0).trunc_i32()
+                wildlife.rescue(mut c.wild)
                 c.destination = legacy(LAKE)
                 c.gate = 70
                 return
             }
+        }
+        if afloat {
+            intent.mine = input.mine || spear
+            intent.place = input.place
+        }
+        c.game.clock = if c.motion {
+            c.time + dt - remaining + step
+        } else {
+            c.time
         }
         tick(mut c.game, mut c.heights, mut c.trees[0usize..c.total], intent, step)
         if c.game.notice != 0 {
@@ -1111,16 +1315,17 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
                 c.ui.alternate = c.game.gained >= 8
             }
         }
-        let motion = k[18] == 0.0
         let phase = c.game.progress
         let double = two_blows(c.game.hit)
-        let start = if double {
-            0.14
+        // The head is fastest just before it lands. That is when air tears.
+        let span = break_time(c.game, c.game.hit)
+        let lead = min(0.24 / span, if double {
+            0.36
         } else {
-            0.28
-        }
-        if previous < start && phase >= start || double && previous < 0.64 && phase >= 0.64 {
-            strike_sound(mut c.sound, 0, 4)
+            0.72
+        })
+        if previous < 1.0 - lead && phase >= 1.0 - lead || double && previous < 0.5 - lead && phase >= 0.5 - lead {
+            swing(mut c.sound, lead * span, 1.0)
         }
         if c.game.strike || broke {
             let category = if c.game.strike {
@@ -1135,7 +1340,7 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
                 BANK
             }
             let when = c.time + dt - remaining + step
-            impact(mut c, category, when, motion)
+            impact(mut c, category, when)
             if broke {
                 c.ui.quantity = c.game.quantity
                 c.ui.extra = c.game.extra
@@ -1144,10 +1349,16 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
             }
         }
         if c.game.sound > 0 && !broke {
-            play(mut c.sound, c.game.sound)
-            if c.game.sound == 6 && motion {
-                c.trail = c.wake
-                c.wake = vec4(c.game.eye.xz, c.time, 1.0)
+            report(mut c)
+        }
+        body.contact(mut c.body, mut c.game, mut c.sound, c.heights, c.trees[0usize..c.total])
+        if c.motion {
+            ripple(mut c)
+        }
+        if c.game.splash > 0.0 {
+            splash = max(splash, c.game.splash)
+            if c.motion {
+                water.throw(mut c.water, c.game, water.still(c.game, c.heights, stratum.burial(c.game, c.heights), c.game.eye))
             }
         }
         if input.home {
@@ -1155,6 +1366,7 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
             c.rock_origin = c.game.eye
         }
         if changed && input.craft == 0 {
+            wildlife.cover(mut c.wild, c.game, c.heights, c.trees[0usize..c.total])
             if c.game.felled < 0 {
                 nearby_rocks(mut c.game, c.heights)
                 c.rock_origin = c.game.eye
@@ -1162,7 +1374,6 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
             if c.game.count != blocks {
                 c.dirty |= 24
             } else if c.game.felled >= 0 {
-                wildlife.cover(mut c.wild, c.trees[0usize..c.total])
                 c.dirty |= 4
             } else if c.game.mined >= 0 {
                 c.dirty |= 8
@@ -1170,12 +1381,13 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
                 // Only mineral deposits and the underground mesh changed.
                 c.dirty |= 264
             } else {
-                wildlife.cover(mut c.wild, c.trees[0usize..c.total])
                 c.dirty |= 30
             }
         }
         remaining -= step
         if remaining <= 0.00001 {
+            // The rest of the frame hears its loudest splash, whichever step made it.
+            c.game.splash = splash
             break
         }
         input.look_x = 0.0
@@ -1186,12 +1398,7 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
         input.craft = 0
         input.select = 0
     }
-    if awake && k[18] == 0.0 {
-        let step = min(8.0 * dt, (c.game.eye.xz - old.xz).len()) * flag(c.game.grounded && cmd != HOME)
-        let speed = step / max(0.001, dt)
-        c.stride = mix(c.stride, min(1.12, speed * 0.201), min(1.0, dt * 10.0))
-        c.swim = mix(c.swim, flag(c.game.swimming), min(1.0, dt * 6.0))
-        c.pace += step * 1.701
+    if awake {
         let sway = c.sway * max(0.0, 1.0 - dt * 9.0) + look * 0.076
         c.sway = sway / max(1.0, sway.len() * 21.0)
     }
@@ -1220,19 +1427,46 @@ fn simulate(mut c: Client, k: [f32], cmd: i32, dt: f32, was_playing: bool) {
     }
 }
 
+/// Seconds between frames that the game aims for.
+const PACE: f32 = 0.0166667
+
+/// Lowest scale of the 3D buffers.
+const COARSEST: f32 = 0.55
+
+// Quality falls as soon as a quarter of the frames come late. It rises again
+// when they are on time, after a longer wait each time it had to fall, so it
+// settles instead of swinging.
+fn adapt(mut c: Client, period: f32) {
+    c.pace = clamp(period, PACE, c.pace)
+    if period <= c.pace * 1.25 {
+        if c.wait > 0 {
+            c.wait -= 1
+        } else {
+            c.scaling = min(1.0, c.scaling + 0.075)
+        }
+    } else if c.scaling > COARSEST {
+        if c.wait < c.patience {
+            c.strain = period
+        }
+        c.scaling = max(COARSEST, c.scaling - 0.15)
+        c.patience = min(32, c.patience * 2)
+        c.wait = c.patience
+    } else if period > c.strain * 0.9 {
+        // A third of the pixels took as long as all of them. The limit lies
+        // elsewhere, as in a browser that saves power by skipping frames.
+        c.pace = period
+        c.scaling = 1.0
+    }
+}
+
 // Adjust the 3D buffers only. The overlay keeps the native text resolution.
-// A wide gap between thresholds keeps a stable frame size during normal play.
 fn resolution(mut c: Client, k: [f32], mut out: [f32]) {
     if c.ui.page == 0 && k[0] < 0.16 {
         c.frame_period += k[0]
         c.frames += 1
         if c.frames == 48 {
-            if c.frame_period > 1.45 {
-                c.scaling = max(0.55, c.scaling - 0.15)
-            }
-            if c.frame_period < 0.89 {
-                c.scaling = min(1.0, c.scaling + 0.075)
-            }
+            let period = c.frame_period / 48.0
+            adapt(mut c, period)
             c.frames = 0
             c.frame_period = 0.0
         }
@@ -1252,17 +1486,34 @@ fn resolution(mut c: Client, k: [f32], mut out: [f32]) {
     } else {
         3072.0
     }
+    let slow = c.ui.touch || c.scaling < 0.8
+    out[10] = if slow {
+        2.0
+    } else {
+        4.0
+    }
+    c.herd.lens = lens(k[1] / k[2]) * out[6] * 0.5
+    c.herd.quality = if c.ui.touch {
+        c.scaling * 0.6
+    } else {
+        c.scaling
+    }
 }
 
 @export("frame")
 pub fn frame(mut c: Client, keys: [f32], mut f: [f32], mut q: [f32], mut signals: [f32]) -> i32 {
     let dt = clamp(keys[0], 0.0, 0.09)
     let was_playing = c.ui.page == 0
+    let heading = c.game.yaw
     if keys[17] != 0.0 && !c.save_error {
         notify(mut c.ui, 14);
         c.save_error = true
     }
     c.motion = keys[18] == 0.0
+    if keys[20] != 0.0 {
+        // The graphics card holds nothing yet, or no longer.
+        c.dirty = 1023
+    }
     draw(mut c.ui, mut q, c.game, keys, c.hour, c.wild)
     if c.hunt.held && !c.ui.hidden {
         hunt.sight(mut q, c.hunt, c.ui.w * 0.5, c.ui.h * 0.5)
@@ -1282,7 +1533,7 @@ pub fn frame(mut c: Client, keys: [f32], mut f: [f32], mut q: [f32], mut signals
     if configuring {
         configure(mut c.game, cmd - 400)
         if c.game.sound > 0 {
-            play(mut c.sound, c.game.sound)
+            report(mut c)
         }
         notify(mut c.ui, c.game.notice)
     } else if cmd >= STORE && cmd <= TAKE && c.ui.page == CRAFT {
@@ -1294,7 +1545,7 @@ pub fn frame(mut c: Client, keys: [f32], mut f: [f32], mut q: [f32], mut signals
         }
         transfer(mut c.game, index, id, cmd == TAKE, c.ui.bulk)
         if c.game.sound > 0 {
-            play(mut c.sound, c.game.sound)
+            report(mut c)
         }
         notify(mut c.ui, c.game.notice)
     } else if playing || cmd == FLIGHT || cmd == FREE || cmd > RECIPE && cmd < STORE {
@@ -1311,26 +1562,36 @@ pub fn frame(mut c: Client, keys: [f32], mut f: [f32], mut q: [f32], mut signals
             c.destination = frontier.crossing(c.game)
         }
         c.dirty |= 128
-        if keys[18] > 0.0 {
-            c.stride = 0.0
-            c.swim = 0.0
+        if !c.motion {
+            // The view keeps still. The world goes on as it would.
             c.sway = vec2(0.0)
             c.swing = 0.0
             c.wake = vec4(0.0)
             c.trail = vec4(0.0)
-            if c.settle > c.time {
-                c.time = c.settle
-                c.dirty |= 128
-            }
-        } else {
-            let now = c.time + dt
-            animate_breaks(mut c, now)
-            c.time = now
+            c.stillness += dt
+        }
+        let now = c.time + dt
+        animate_breaks(mut c, now)
+        c.time = now
+        let cover = stratum.burial(c.game, c.heights)
+        let air = sky(c, now, cover)
+        let lamps = lighting(c.game, c.heights)
+        life.step(mut c.life, c.game, c.heights, c.trees[0usize..c.total], lamps, mut c.sound, air, now, c.daylight, dt)
+        if c.motion {
+            water.step(mut c.water, c.game, water.still(c.game, c.heights, cover, c.head.eye), now, air.gust, dt)
+        }
+        wildlife.animate(mut c.wild, mut c.herd, c.game, c.heights, dt)
+        for i in 0usize..HEADS {
+            wake.tow(mut c.wakes, i, wildlife.swimmer(c.wild, c.herd, c.game, c.heights, i), dt)
+        }
+        for i in 0usize..life.DUCKS {
+            wake.tow(mut c.wakes, HEADS + i, life.swimmer(c.life, i), dt)
         }
         if c.active {
             c.hour += dt / 90.0
             if c.hour >= 24.0 {
                 c.hour -= 24.0
+                c.day += 1
             }
         }
         c.save_due += dt
@@ -1339,17 +1600,11 @@ pub fn frame(mut c: Client, keys: [f32], mut f: [f32], mut q: [f32], mut signals
     signals[0] = flag(take_mouse)
     signals[1] = flag(!playing)
     signals[2] = flag(c.ui.cursor > 0)
-    signals[3] = if c.ui.muted {
-        0.0
-    } else if playing {
-        1.0
-    } else {
-        0.27
-    }
+    signals[3] = flag(!c.ui.muted) * share(c.ui.cuts[0])
     if was_holding != hunt.tool(c.hunt) {
         c.dirty |= 64
     }
-    let store = food != c.wild.food || boards != c.game.stock[3] || !playing && was_playing || c.save_due >= 10.0 || revision != c.game.revision || cmd > RECIPE && cmd <= TAKE || cmd == AUDIO || journey(cmd) || cmd == HOME
+    let store = food != c.wild.food || boards != c.game.stock[3] || !playing && was_playing || c.save_due >= 10.0 || revision != c.game.revision || cmd > RECIPE && cmd <= TAKE || cmd == AUDIO || setting(cmd) || journey(cmd) || cmd == HOME
     signals[8] = address(c.destination).to_f32()
     if c.destination.realm >= 0 {
         signals[9] = address(current(c.game)).to_f32()
@@ -1367,13 +1622,37 @@ pub fn frame(mut c: Client, keys: [f32], mut f: [f32], mut q: [f32], mut signals
         c.buffer_size = size
     }
     let aspect = keys[1] / keys[2]
-    animate_pick(mut c, dt, aspect, keys[18] == 0.0)
+    animate_pick(mut c, dt, aspect)
+    if playing {
+        arms.step(mut c.arms, c.game, c.pose.z == 0.0, dt)
+    }
+    c.head = if !c.motion {
+        body.rest(mut c.body)
+        body.still(c.game)
+    } else if playing {
+        body.carry(mut c.body, c.game, heading, c.wild.hurt, c.sound.stage[BREATH], dt)
+    } else {
+        c.head
+    }
+    let touched = c.water.touched
     camera(mut c, aspect, signals[7], mut f)
-    vector(mut f, 64usize, vec3(1.0 / size.x, 1.0 / size.y, 0.0), flag(keys[18] == 0.0))
+    water.drain(mut c.water, c.motion, dt)
+    if c.water.touched || touched || c.water.spray || life.pattering(c.life, c.time) {
+        c.dirty |= 512
+    }
+    vector(mut f, 64usize, vec3(1.0 / size.x, 1.0 / size.y, 0.0), flag(c.motion))
     if c.dirty & 2 != 0 || (c.game.eye - c.tunnel_origin).len() > 12.0 {
         c.tunnel_origin = c.game.eye
         c.dirty |= 256
     }
+    let cover = stratum.burial(c.game, c.heights)
+    sound.survey(mut c.sound, c.game, c.heights, c.trees[0usize..c.total], cover, c.time, date(c.day, c.hour), c.daylight, dt)
+    sound.suffer(mut c.sound, c.wild.health, c.wild.hurt, c.wild.menace, dt)
+    wildlife.stage(c.wild, mut c.sound.stage)
+    // Levels are set by ear, so their page leaves the world as loud as it is.
+    c.sound.stage[PAGE] = flag(!playing && c.ui.page != SOUND)
+    c.sound.stage[CALM] = 1.0 - share(c.ui.cuts[1])
+    c.sound.stage[TAME] = 1.0 - share(c.ui.cuts[2])
     let mask = c.dirty
     c.dirty = 0
     mask

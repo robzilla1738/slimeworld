@@ -1,0 +1,440 @@
+//! Who sings, where from, and when. Singers hold places in the world and
+//! change them as the light, weather and country change. A neighbour of the
+//! same kind waits for a song to end and then answers it.
+
+use crate.nature.dsp.{Bus, noise, chance, between, wave, approach, ramp, vigil}
+
+use crate.nature.air.{Air, Path, arrive}
+
+use crate.nature.water.{bearing}
+
+use crate.nature.songs.{
+    Note,
+    habit,
+    note,
+    SPECIES,
+    NOBODY,
+    HERMIT_THRUSH,
+    FEE_BEE,
+    CHICKADEE,
+    YELLOW_WARBLER,
+    GREEN_WARBLER,
+    WOODPECKER,
+    CUCKOO,
+    JAY,
+    RAVEN,
+    MEADOWLARK,
+    SKYLARK,
+    CANYON_WREN,
+    BLACKBIRD,
+    SPARROW,
+    SNIPE,
+    HORNED_OWL,
+    SAW_WHET,
+    LOON,
+    TREMOLO,
+    POORWILL,
+    PEEPER,
+    TREE_FROG,
+    BULLFROG,
+}
+
+struct Singer {
+    species: i32,
+    at: vec2,
+    key: u32,
+    song: i32,
+    step: i32,
+    left: i32,
+    wait: f32,
+    singing: bool,
+    age: f32,
+    note: Note,
+    phase: f32,
+    second: f32,
+    grain: f32,
+    level: f32,
+    quiet: f32,
+    path: Path,
+}
+
+/// The first perches belong to birds and the rest to frogs at the water.
+const PERCHES: usize = 12
+
+pub struct Chorus {
+    pub seed: u32,
+    singers: [Singer; 18],
+    /// Seconds each kind stays silent after a bout.
+    rests: [f32; 24],
+    /// Frogs strike up together and fall silent together.
+    croaking: bool,
+    turn: f32,
+    mono: [f32; 128],
+}
+
+/// First and last song of the day. Each kind waits for a light of its own:
+/// thrushes sing in near darkness and jays only once the sun is up.
+fn waking(species: i32) -> vec2 {
+    match species {
+        SNIPE => vec2(4.3, 20.3),
+        HERMIT_THRUSH => vec2(4.95, 19.3),
+        SPARROW | CUCKOO => vec2(5.15, 19.0),
+        SKYLARK => vec2(5.2, 18.3),
+        BLACKBIRD | MEADOWLARK => vec2(5.3, 18.9),
+        FEE_BEE => vec2(5.5, 17.6),
+        YELLOW_WARBLER | CANYON_WREN => vec2(5.6, 18.4),
+        GREEN_WARBLER | RAVEN => vec2(5.8, 18.1),
+        CHICKADEE | WOODPECKER => vec2(6.0, 17.8),
+        _ => vec2(6.3, 17.6),
+    }
+}
+
+/// How likely each kind is to be heard here and now.
+fn appetite(species: i32, a: Air) -> f32 {
+    let watch = waking(species)
+    let dawn = vigil(a.hour, watch.x, watch.x + 0.6, 7.4, 9.6)
+    let dusk = vigil(a.hour, 16.8, 17.8, watch.y - 0.7, watch.y)
+    let day = vigil(a.hour, watch.x + 0.4, watch.x + 1.6, watch.y - 1.2, watch.y)
+    let night = vigil(a.hour, 18.7, 19.8, 28.2, 29.2)
+    let gloam = vigil(a.hour, 18.6, 19.0, 21.0, 22.5) + vigil(a.hour, 27.9, 28.3, 28.9, 29.4)
+    let evening = vigil(a.hour, 17.8, 19.4, 21.5, 24.5)
+    let lake = a.land[0]
+    let gold = a.land[1]
+    let snow = a.land[2]
+    let steppe = a.land[3]
+    let meadow = a.land[4]
+    let fen = a.land[5]
+    let trees = ramp(0.04, 0.5, a.canopy)
+    let calls = match species {
+        HERMIT_THRUSH => (1.7 * dawn + 1.5 * dusk + 0.07 * day) * (lake + 0.8 * gold + 0.55 * snow + 0.45 * fen) * trees,
+        FEE_BEE => (1.1 * dawn + 0.34 * day) * (lake + gold + 0.8 * snow + 0.25 * meadow) * trees,
+        CHICKADEE => (0.35 * dawn + 0.5 * day) * (0.8 * lake + 0.7 * gold + 1.1 * snow) * trees,
+        YELLOW_WARBLER => (0.9 * dawn + 0.42 * day) * (0.5 * lake + gold + 0.8 * fen + 0.35 * meadow),
+        GREEN_WARBLER => (0.8 * dawn + 0.42 * day) * (0.9 * lake + 0.3 * gold) * trees,
+        WOODPECKER => (0.6 * dawn + 0.3 * day) * (0.8 * lake + gold + 0.55 * snow + 0.3 * fen) * trees,
+        CUCKOO => (0.55 * dawn + 0.22 * day + 0.25 * dusk) * (0.6 * lake + 0.9 * meadow + 0.5 * fen),
+        JAY => (0.12 * dawn + 0.3 * day) * (0.7 * lake + 0.9 * gold + 0.35 * snow + 0.35 * steppe),
+        RAVEN => (0.15 * dawn + 0.24 * day) * (0.5 * lake + 0.3 * gold + 1.3 * snow + 0.9 * steppe + 0.2 * meadow),
+        MEADOWLARK => (1.1 * dawn + 0.42 * day + 0.5 * dusk) * (0.75 * steppe + meadow),
+        SKYLARK => (0.7 * dawn + 0.5 * day) * meadow,
+        CANYON_WREN => (0.9 * dawn + 0.3 * day + 0.3 * dusk) * steppe,
+        BLACKBIRD => (1.2 * dawn + 0.5 * day + 0.6 * dusk) * (1.2 * fen + 0.25 * lake * a.shore),
+        SPARROW => (1.0 * dawn + 0.24 * day + 0.45 * dusk) * (0.9 * lake + 0.6 * snow + 0.25 * gold) * trees,
+        SNIPE => (vigil(a.hour, watch.x, watch.x + 0.5, 5.8, 6.8) + vigil(a.hour, 18.0, 18.6, watch.y - 0.9, watch.y)) * (fen + 0.35 * meadow),
+        HORNED_OWL => night * (0.75 * lake + 0.9 * gold + 0.35 * snow + 0.4 * steppe + 0.3 * fen),
+        SAW_WHET => vigil(a.hour, 20.0, 22.0, 27.0, 28.5) * (0.14 * lake + 0.95 * snow) * trees,
+        LOON => (0.6 * night + 0.4 * gloam) * (lake + 0.12 * fen) * (0.35 + 0.65 * a.shore),
+        TREMOLO => (0.2 * night + 0.16 * gloam) * lake * (0.25 + 0.75 * a.shore),
+        POORWILL => (0.8 * gloam + 0.35 * night) * (0.9 * steppe + 0.3 * meadow + 0.12 * gold),
+        PEEPER => (evening + 0.1 * night) * (0.35 * lake + 0.9 * fen + 0.3 * meadow),
+        TREE_FROG => (evening + 0.14 * night) * (0.55 * lake + fen + 0.2 * gold),
+        BULLFROG => (0.5 * evening + 0.2 * night) * (0.35 * lake + 0.8 * fen),
+        _ => 0.0,
+    }
+    // The Veil keeps one sound of the living world: loons on black water.
+    if species == LOON {
+        return calls * a.open + 0.3 * a.veil
+    }
+    calls * a.open
+}
+
+fn sunrise(a: Air) -> f32 {
+    vigil(a.hour, 4.7, 5.9, 7.6, 10.0)
+}
+
+/// How busy the air is overall. Fullest at first light, sparse through the
+/// heat of the day, sparser at night and silent under a storm.
+fn bustle(a: Air) -> f32 {
+    let dawn = sunrise(a)
+    let dusk = vigil(a.hour, 16.6, 17.8, 18.6, 19.8)
+    let noon = vigil(a.hour, 10.0, 12.4, 14.0, 16.6)
+    let base = max(max(dawn, 0.72 * dusk), a.light * (0.52 - 0.26 * noon) + (1.0 - a.light) * 0.42)
+    base * (1.0 - ramp(0.1, 0.46, a.storm)) * (1.0 - 0.42 * a.land[2]) * (1.0 - 0.36 * a.land[3] * (1.0 - dawn))
+}
+
+/// How many of a kind hold places within earshot, apart from perch `i`.
+fn gathered(c: Chorus, i: usize, species: i32) -> i32 {
+    let mut count = 0
+    for j in 0usize..c.singers.len() {
+        if j != i && c.singers[j].species == species && c.singers[j].left > 0 {
+            count += 1
+        }
+    }
+    count
+}
+
+// Someone for perch `i`. A kind that holds a territory leaves no room for
+// many, and after a bout it stays silent for minutes.
+fn choose(c: Chorus, a: Air, i: usize, mut seed: u32) -> i32 {
+    let range = if i >= PERCHES {
+        PEEPER..SPECIES
+    } else {
+        1..PEEPER
+    }
+    let mut wants = [0.0; 24]
+    let mut total = 0.0
+    for s in range {
+        let k = s.to_usize()
+        if c.rests[k] <= 0.0 && gathered(c, i, s) < habit(s).crowd {
+            wants[k] = appetite(s, a)
+            total += wants[k]
+        }
+    }
+    let mut pick = chance(mut seed) * max(total, 1.2)
+    for s in range {
+        pick -= wants[s.to_usize()]
+        if pick < 0.0 {
+            return s
+        }
+    }
+    NOBODY
+}
+
+fn settle(mut s: Singer, a: Air, species: i32, mut seed: u32) {
+    let h = habit(species)
+    s.species = species
+    s.key = 2u32 + (chance(mut seed) * 8388607.0).trunc_i32().to_u32()
+    s.song = (chance(mut seed) * 7.99).trunc_i32()
+    s.left = max(1.0, h.bout * between(0.5, 1.4, mut seed)).trunc_i32()
+    s.quiet = 0.0
+    s.level = h.level
+    let u = chance(mut seed)
+    let distance = h.near + (h.far - h.near) * u
+    let aquatic = species == LOON || species == TREMOLO || species >= PEEPER
+    let toward = if aquatic {
+        bearing(a, 0.19 * noise(mut seed))
+    } else {
+        bearing(a, 0.5 * noise(mut seed))
+    }
+    s.at = a.here + toward * distance
+}
+
+pub fn sing(mut c: Chorus, a: Air, mut bus: Bus, frames: usize) {
+    if a.cave > 0.98 {
+        return
+    }
+    let audible = (a.open + a.veil) * (1.0 - a.under)
+    if a.arrived {
+        for i in 0usize..c.singers.len() {
+            c.singers[i].left = 0
+            c.singers[i].wait = min(c.singers[i].wait, between(0.0, 4.0, mut c.seed))
+        }
+    }
+    for i in 0usize..c.rests.len() {
+        c.rests[i] = if a.arrived {
+            0.0
+        } else {
+            max(0.0, c.rests[i] - a.span)
+        }
+    }
+    chorus(mut c, a)
+    for i in 0usize..c.singers.len() {
+        if !c.singers[i].singing {
+            if c.singers[i].key == 0u32 {
+                replace(mut c, a, i)
+                c.singers[i].wait = between(0.0, 9.0, mut c.seed)
+            }
+            c.singers[i].wait -= a.span
+            if c.singers[i].wait <= 0.0 {
+                begin(mut c, a, i)
+            }
+        }
+        if !c.singers[i].singing {
+            continue
+        }
+        let species = c.singers[i].species
+        let done = perform(mut c.singers[i], a.dt, mut c.mono, mut c.seed, frames)
+        // High fliers and far lakes carry up to a glider. Little else does.
+        let carry = if species == RAVEN || species == LOON || species == SKYLARK {
+            0.5 + 0.5 * a.ground
+        } else {
+            a.ground
+        }
+        let distance = max((c.singers[i].at - a.here).len(), 6.0)
+        // The fuller the chorus, the further off most of it is.
+        let level = mix(20.0, 11.0, sunrise(a)) * c.singers[i].level * carry * audible * a.crisp / distance
+        arrive(mut c.singers[i].path, a, c.singers[i].at, level, habit(species).echo, c.mono[0usize..frames], mut bus, frames)
+        if done {
+            rest(mut c, a, i)
+        }
+    }
+}
+
+// Through the evening the pauses are short. Later the pond is silent for
+// most of a minute before one frog sets off the rest.
+fn chorus(mut c: Chorus, a: Air) {
+    c.turn -= a.span
+    if c.turn > 0.0 {
+        return
+    }
+    let evening = vigil(a.hour, 17.8, 19.4, 21.5, 24.5)
+    c.croaking = !c.croaking
+    c.turn = if c.croaking {
+        between(4.0, 9.0, mut c.seed) + between(8.0, 40.0, mut c.seed) * evening
+    } else {
+        between(4.0, 12.0, mut c.seed) + between(18.0, 42.0, mut c.seed) * (1.0 - evening)
+    }
+}
+
+fn replace(mut c: Chorus, a: Air, i: usize) {
+    let mut seed = c.seed
+    let species = choose(c, a, i, mut seed)
+    settle(mut c.singers[i], a, species, mut seed)
+    c.singers[i].wait = if species == NOBODY {
+        between(5.0, 24.0, mut seed)
+    } else {
+        between(1.0, 7.0, mut seed)
+    }
+    c.seed = seed
+}
+
+fn begin(mut c: Chorus, a: Air, i: usize) {
+    let species = c.singers[i].species
+    let h = habit(species)
+    let gap = (c.singers[i].at - a.here).len()
+    // Songbirds fly from a perch someone walks up to. Runners silence all.
+    let crowded = gap < 6.5
+    let lost = gap > 1.9 * h.far + 25.0
+    if species == NOBODY || c.singers[i].left <= 0 || crowded || lost {
+        c.singers[i].left = 0
+        replace(mut c, a, i)
+        return
+    }
+    let frog = i >= PERCHES
+    let keen = if frog {
+        if c.croaking {
+            0.9 * (1.0 - ramp(0.1, 0.46, a.storm))
+        } else {
+            0.0
+        }
+    } else {
+        bustle(a) + 0.4 * a.veil
+    }
+    let willing = appetite(species, a) > 0.02 + 0.1 * chance(mut c.seed) && chance(mut c.seed) < keen
+    if !willing || chance(mut c.seed) < a.hush {
+        c.singers[i].wait = if frog {
+            between(0.6, 4.0, mut c.seed)
+        } else {
+            between(3.0, 11.0, mut c.seed)
+        }
+        // A frog keeps its place through the pause.
+        if !frog || appetite(species, a) < 0.02 {
+            tire(mut c, i)
+        }
+        return
+    }
+    let step = 1 + (chance(mut c.seed) * 4.99).trunc_i32()
+    c.singers[i].song = (c.singers[i].song + step) % 9
+    c.singers[i].step = 0
+    c.singers[i].age = 0.0
+    c.singers[i].phase = 0.0
+    c.singers[i].second = 0.0
+    c.singers[i].singing = true
+    c.singers[i].note = note(species, 0, c.singers[i].song, c.singers[i].key, mut c.seed)
+}
+
+// One song fewer to go. The place of a singer that has finished its bout
+// stays empty for a while, though a partner may go on alone.
+fn tire(mut c: Chorus, i: usize) {
+    c.singers[i].left -= 1
+    if c.singers[i].left == 0 {
+        let species = c.singers[i].species
+        c.rests[species.to_usize()] = habit(species).lull * between(0.6, 1.5, mut c.seed)
+    }
+}
+
+fn rest(mut c: Chorus, a: Air, i: usize) {
+    let species = c.singers[i].species
+    let h = habit(species)
+    c.singers[i].singing = false
+    tire(mut c, i)
+    c.singers[i].wait = between(h.least, h.most, mut c.seed)
+    for j in 0usize..c.singers.len() {
+        if j == i || c.singers[j].species != species || c.singers[j].singing {
+            continue
+        }
+        if c.singers[j].wait > 2.4 && chance(mut c.seed) < 0.72 {
+            c.singers[j].wait = between(0.35, 2.1, mut c.seed)
+            c.singers[i].wait += 0.8
+        }
+        return
+    }
+    // Alone. Sometimes a rival takes up a silent perch within earshot.
+    let j = (chance(mut c.seed) * (PERCHES.to_f32() - 0.01)).trunc_i32().to_usize()
+    let room = i < PERCHES && c.rests[species.to_usize()] <= 0.0 && gathered(c, i, species) + 1 < h.crowd
+    if room && j != i && !c.singers[j].singing && c.singers[j].species == NOBODY && chance(mut c.seed) < 0.6 {
+        settle(mut c.singers[j], a, species, mut c.seed)
+        // Even keys are male and odd ones female, so owls answer as a pair.
+        c.singers[j].key = (c.singers[j].key | 1u32) ^ c.singers[i].key & 1u32
+        c.singers[j].wait = between(0.8, 3.0, mut c.seed)
+    }
+}
+
+/// One span of the song. Returns true once it has ended.
+fn perform(mut singer: Singer, dt: f32, mut out: [f32], mut seed: u32, frames: usize) -> bool {
+    let mut n = singer.note
+    let mut age = singer.age
+    let mut phase = singer.phase
+    let mut second = singer.second
+    let mut grain = singer.grain
+    let torn = min(0.9, 9000.0 * dt)
+    let mut done = false
+    for i in 0usize..frames {
+        if age >= n.seconds + n.gap && !done {
+            singer.step += 1
+            age -= n.seconds + n.gap
+            n = note(singer.species, singer.step, singer.song, singer.key, mut seed)
+            singer.note = n
+            done = n.seconds == 0.0
+        }
+        if done || age >= n.seconds {
+            out[i] = 0.0
+            age += dt
+            continue
+        }
+        let u = age / n.seconds
+        let v = 1.0 - u
+        let mut hz = n.hz.x * v * (v - u) + 4.0 * n.hz.y * u * v + n.hz.z * u * (u - v)
+        if n.trill.y > 0.0 {
+            hz *= 1.0 + n.trill.y * wave(n.trill.x * age)
+        }
+        phase += hz * dt
+        let mut level = n.gain
+        if n.swell > 0.0 {
+            level *= smooth(age / n.swell)
+        }
+        if n.fade > 0.0 {
+            level *= smooth((n.seconds - age) / n.fade)
+        }
+        if n.knock > 0.0 {
+            let q = 1.0 / (1.0 + 0.25 * age / n.knock)
+            level *= q * q * q * q
+        }
+        if n.tremor.y > 0.0 {
+            level *= 1.0 - n.tremor.y * (0.5 + 0.5 * wave(n.tremor.x * age))
+        }
+        let mut bend = n.spread * wave(phase)
+        if n.rasp > 0.0 {
+            approach(mut grain, noise(mut seed), torn)
+            bend += n.rasp * 3.0 * grain
+        }
+        bend *= 0.15915494
+        let mut voice = wave(n.formant * phase + bend)
+        if n.duet.y > 0.0 {
+            second += hz * n.duet.x * dt
+            voice = (voice + n.duet.y * wave(second + bend)) * (1.0 / (1.0 + 0.6 * n.duet.y))
+        }
+        out[i] = voice * level
+        age += dt
+    }
+    singer.age = age
+    singer.phase = phase - phase.floor()
+    singer.second = second - second.floor()
+    singer.grain = grain
+    done
+}
+
+fn smooth(x: f32) -> f32 {
+    let t = clamp(x, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}

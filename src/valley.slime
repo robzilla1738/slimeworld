@@ -196,6 +196,22 @@ pub fn height(p: vec2) -> f32 {
     regional_height(p, basin(p))
 }
 
+/// Average colour of open ground, as `landscape` in shaders/src/lib.slime
+/// paints it.
+pub fn ground_color(p: vec2, y: f32) -> vec3 {
+    let c = climate(p)
+    let north = max(0.0, -c.y)
+    let meadow = mix(vec3(0.2, 0.165, 0.12), vec3(0.09, 0.085, 0.03), ramp(0.3, 1.1, y))
+    let pasture = mix(meadow, vec3(0.113, 0.17, 0.027), max(0.0, c.y) * (1.0 - abs(c.x)) * 0.84)
+    let side = if c.x < 0.0 {
+        let snow = mix(meadow, vec3(0.5, 0.56, 0.62), ramp(6.0, 27.0, y))
+        mix(vec3(0.17, 0.07, 0.02), snow, ramp(0.21, 0.86, north))
+    } else {
+        mix(vec3(0.06, 0.1, 0.028), vec3(0.5, 0.25, 0.09), north)
+    }
+    mix(pasture, side, abs(c.x))
+}
+
 fn grid_point(i: usize) -> vec2 {
     vec2((i % 385usize).to_f32() - 192.0, (i / 385usize).to_f32() - 192.0)
 }

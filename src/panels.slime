@@ -20,6 +20,8 @@ pub const TIME: i32 = 18
 
 pub const GUIDE: i32 = 19
 
+pub const SOUND: i32 = 20
+
 pub const MINE: i32 = 21
 
 pub const BUILD: i32 = 22
@@ -31,6 +33,8 @@ pub const DOWN: i32 = 24
 pub const ATLAS: i32 = 25
 
 pub const BELT: i32 = 26
+
+pub const SNEAK: i32 = 29
 
 pub const SLOT: i32 = 30
 
@@ -57,6 +61,10 @@ pub const BG: i32 = 0x13201e
 pub struct Hud {
     pub page: i32,
     pub muted: bool,
+    /// How far the game, the ambience and the animals are turned down.
+    pub cuts: [f32; 3],
+    /// The slider in hand.
+    pub held: i32,
     pub hidden: bool,
     pub touch: bool,
     pub cursor: i32,
@@ -73,6 +81,8 @@ pub struct Hud {
     pub bulk: bool,
     pub duration: f32,
     pub joystick: vec2,
+    /// Crouching, set by a tap on the touch pad and kept until the next one.
+    pub stoop: bool,
     pub w: f32,
     pub h: f32,
     pub x: f32,
@@ -97,6 +107,7 @@ pub fn hint(id: i32) -> str {
         12 => "Unlimited materials",
         13 => "Using inventory",
         14 => "Local save unavailable",
+        15 => "Both hands are busy swimming",
         16 => "Morning",
         17 => "Midday",
         18 => "Sunset",
@@ -176,7 +187,7 @@ pub fn panel(mut p: Hud, mut q: [f32], width: f32, h: f32, title: str) -> vec4 {
     let x = (p.w - width) * 0.5
     let y = (p.h - h) * 0.5
     let compact = h < 430.0
-    let help = p.page == GUIDE
+    let deep = p.page == GUIDE || p.page == SOUND
     rect(mut q, 0.0, 0.0, p.w, p.h, 0.0, 0x070f11, 0.43, 0.0)
     rect(mut q, x, y, width, h, 19.0, BG, 0.966, 0.0)
     rect(mut q, x, y, width, h, 19.0, WHITE, 0.21, 1.0)
@@ -201,7 +212,7 @@ pub fn panel(mut p: Hud, mut q: [f32], width: f32, h: f32, title: str) -> vec4 {
         24.0
     }, 660, -1, WHITE, title)
     let close = x + width - inset - 11.0
-    let over_close = hit(mut p, if help {
+    let over_close = hit(mut p, if deep {
         PAUSE
     } else {
         RESUME

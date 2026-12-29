@@ -1,0 +1,36 @@
+//! Parts too thin or too crisp for flesh, drawn as a surface of two
+//! parameters: leaves of ears, claws of a hoof, rims of eyelids, antlers.
+
+use crate.{Model, Paint, put, triangle}
+
+/// Everything about a point of the surface except where it is.
+@copy
+pub struct Dress {
+    pub bone: vec4,
+    pub weight: vec4,
+    pub open: f32,
+    pub coat: Paint,
+}
+
+/// Draw `shape` for both parameters from 0 to 1. The visible side is the one
+/// from which `u` turns counterclockwise toward `v`.
+pub fn loft(mut m: Model, us: usize, vs: usize, shape: fn(f32, f32) -> vec3, dress: fn(f32, f32) -> Dress) {
+    let base = m.vertices
+    let e = 0.002
+    for i in 0usize..us + 1usize {
+        let u = i.to_f32() / us.to_f32()
+        for j in 0usize..vs + 1usize {
+            let v = j.to_f32() / vs.to_f32()
+            let du = shape(u + e, v) - shape(u - e, v)
+            let dv = shape(u, clamp(v + e, e, 1.0)) - shape(u, clamp(v - e, 0.0, 1.0 - e))
+            let d = dress(u, v)
+            put(mut m, shape(u, v), cross(du, dv).normalize(), d.bone, d.weight, d.open, d.coat)
+            if i > 0usize && j > 0usize {
+                let at = (base + i * (vs + 1usize) + j).to_u32()
+                let old = at - (vs + 1usize).to_u32()
+                triangle(mut m, old - 1u32, at - 1u32, at)
+                triangle(mut m, old - 1u32, at, old)
+            }
+        }
+    }
+}

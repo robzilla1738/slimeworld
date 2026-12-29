@@ -1,0 +1,438 @@
+//! Brown hare. Long bones and little flesh: a narrow chest on straight
+//! forelegs, quarters like springs, and ears that outreach the skull.
+
+use anatomy.{
+    Plan,
+    PELVIS,
+    LOIN,
+    CHEST,
+    NECK,
+    NAPE,
+    POLL,
+    HEAD,
+    JAW,
+    EAR_L,
+    EAR_R,
+    TAIL,
+    LIMBS,
+    GIRDLE,
+    UPPER,
+    LOWER,
+    CANNON,
+    FOOT,
+    EYE_L,
+    LID_L,
+    slit,
+}
+
+use crate.{Model, Paint, STRIDE, put, triangle, COAT, SKIN, HORN, MOUTH, IVORY}
+
+use crate.flesh.{Flesh, Lobe, add, pair, focus}
+
+use crate.growth.{sweep, eyeball, lid}
+
+use crate.mottle.{mottle}
+
+use crate.muscle.{muscle}
+
+// Labels that let the coat tell the parts apart.
+const TRUNK: i32 = 0
+
+const HEAD_: i32 = 1
+
+const LEG: i32 = 2
+
+const PAW: i32 = 3
+
+const SCUT: i32 = 4
+
+/// Height of the closed lips, and how far back they part.
+const LIPS: f32 = 0.2432
+
+const CORNER: f32 = 0.226
+
+const HINGE: vec3 = vec3(0.172, 0.264, 0.0)
+
+/// The mouth is sculpted this far open and shut afterwards. A grid can find
+/// two lips that stand apart but not two that touch.
+const AJAR: f32 = 0.1
+
+/// Swing a point of the lower jaw about its hinge. Positive angles shut it.
+fn swing(v: vec3, angle: f32) -> vec3 {
+    vec3(v.x * angle.cos() - v.y * angle.sin(), v.x * angle.sin() + v.y * angle.cos(), v.z)
+}
+
+fn trunk(mut f: Flesh) {
+    // Ribs, loin and croup under an arched spine.
+    add(mut f, muscle(vec4(0.066, 0.17, 0.0, 0.047), vec4(-0.012, 0.176, 0.0, 0.053), [CHEST, LOIN], 0.8, 0.02, TRUNK))
+    add(mut f, muscle(vec4(-0.02, 0.179, 0.0, 0.053), vec4(-0.1, 0.18, 0.0, 0.052), [LOIN, PELVIS], 0.84, 0.02, TRUNK))
+    add(mut f, muscle(vec4(-0.105, 0.176, 0.0, 0.05), vec4(-0.163, 0.15, 0.0, 0.036), [PELVIS, PELVIS], 0.9, 0.02, TRUNK))
+    // Long muscles beside the spine, then brisket and belly.
+    pair(mut f, muscle(vec4(0.03, 0.205, 0.012, 0.018), vec4(-0.1, 0.214, 0.015, 0.02), [CHEST, LOIN], 0.9, 0.02, TRUNK))
+    add(mut f, muscle(vec4(0.098, 0.168, 0.0, 0.03), vec4(0.04, 0.142, 0.0, 0.026), [CHEST, CHEST], 0.85, 0.018, TRUNK))
+    add(mut f, muscle(vec4(0.0, 0.15, 0.0, 0.034), vec4(-0.1, 0.146, 0.0, 0.034), [CHEST, LOIN], 0.95, 0.02, TRUNK))
+}
+
+fn foreleg(mut f: Flesh, j: [vec3]) {
+    let b = LIMBS + 5usize
+    // Blade, point of the shoulder, triceps and elbow.
+    pair(mut f, muscle(vec4(0.05, 0.203, 0.02, 0.02), vec4(0.1, 0.176, 0.031, 0.02), [b + GIRDLE, b + UPPER], 0.55, 0.014, LEG))
+    pair(mut f, muscle(vec4(0.106, 0.174, 0.032, 0.0165), vec4(0.06, 0.142, 0.036, 0.015), [b + UPPER, b + LOWER], 0.8, 0.011, LEG))
+    pair(mut f, muscle(vec4(0.052, 0.182, 0.032, 0.021), vec4(0.046, 0.142, 0.035, 0.0115), [b + GIRDLE, b + UPPER], 0.55, 0.011, LEG))
+    pair(mut f, muscle(vec4(0.044, 0.137, 0.034, 0.0085), vec4(0.053, 0.12, 0.034, 0.0105), [b + UPPER, b + LOWER], 1.0, 0.009, LEG))
+    // Forearm to knee, then straight tendons down to the toes.
+    pair(mut f, Lobe {
+        belly: 0.0012,
+        ..muscle(vec4(j[b + LOWER], 0.0125), vec4(j[b + CANNON], 0.0068), [b + LOWER, b + LOWER], 0.85, 0.008, LEG),
+    })
+    pair(mut f, muscle(vec4(0.071, 0.039, 0.027, 0.0078), vec4(0.071, 0.031, 0.027, 0.0074), [b + LOWER, b + CANNON], 1.0, 0.005, LEG))
+    pair(mut f, muscle(vec4(j[b + CANNON], 0.0068), vec4(j[b + FOOT], 0.0078), [b + CANNON, b + CANNON], 1.0, 0.005, PAW))
+    for i in 0usize..4usize {
+        let s = i.to_f32() - 1.5
+        let reach = 0.0165 - 0.0022 * s * s
+        pair(mut f, muscle(vec4(0.086, 0.009, 0.027 + s * 0.0044, 0.0052), vec4(0.086 + reach, 0.0056, 0.027 + s * 0.0056, 0.0044), [b + FOOT, b + FOOT], 1.0, 0.0022, PAW))
+    }
+}
+
+fn hindleg(mut f: Flesh, j: [vec3]) {
+    let b = LIMBS + 15usize
+    // The spring: gluteals, the great flat thigh, hamstrings and stifle.
+    pair(mut f, muscle(vec4(-0.115, 0.186, 0.022, 0.031), vec4(-0.148, 0.156, 0.033, 0.036), [PELVIS, b + UPPER], 0.7, 0.018, LEG))
+    pair(mut f, muscle(vec4(-0.125, 0.15, 0.036, 0.049), vec4(-0.074, 0.118, 0.047, 0.035), [b + UPPER, b + UPPER], 0.5, 0.014, LEG))
+    pair(mut f, muscle(vec4(-0.158, 0.138, 0.035, 0.034), vec4(-0.118, 0.084, 0.046, 0.025), [PELVIS, b + LOWER], 0.6, 0.013, LEG))
+    pair(mut f, muscle(vec4(-0.062, 0.114, 0.049, 0.021), vec4(-0.05, 0.103, 0.05, 0.0165), [b + UPPER, b + LOWER], 0.75, 0.01, LEG))
+    // Gaskin folded beneath it, and the string to the point of the hock.
+    pair(mut f, Lobe {
+        belly: 0.003,
+        ..muscle(vec4(-0.058, 0.094, 0.049, 0.019), vec4(-0.152, 0.035, 0.044, 0.0095), [b + LOWER, b + LOWER], 0.8, 0.009, LEG),
+    })
+    pair(mut f, muscle(vec4(-0.138, 0.078, 0.044, 0.01), vec4(-0.174, 0.028, 0.043, 0.0062), [b + LOWER, b + CANNON], 0.8, 0.007, LEG))
+    pair(mut f, muscle(vec4(-0.171, 0.02, 0.043, 0.0095), vec4(-0.155, 0.021, 0.043, 0.0105), [b + CANNON, b + CANNON], 0.95, 0.006, PAW))
+    pair(mut f, Lobe {
+        axis: vec3(0.0, 1.0, 0.0),
+        ..muscle(vec4(-0.158, 0.0165, 0.043, 0.0112), vec4(j[b + FOOT] - vec3(0.0, 0.001, 0.0), 0.0122), [b + CANNON, b + CANNON], 0.85, 0.006, PAW),
+    })
+    for i in 0usize..4usize {
+        let s = i.to_f32() - 1.5
+        let reach = 0.035 - 0.0024 * s * s
+        pair(mut f, muscle(vec4(-0.078, 0.0105, 0.045 + s * 0.0056, 0.0068), vec4(-0.076 + reach, 0.006, 0.046 + s * 0.0068, 0.0048), [b + FOOT, b + FOOT], 1.0, 0.0026, PAW))
+    }
+}
+
+fn head(mut f: Flesh) {
+    // Neck, then braincase, forehead and the long straight muzzle.
+    add(mut f, muscle(vec4(0.078, 0.188, 0.0, 0.041), vec4(0.112, 0.222, 0.0, 0.0295), [CHEST, NECK], 0.82, 0.02, TRUNK))
+    add(mut f, muscle(vec4(0.112, 0.222, 0.0, 0.029), vec4(0.146, 0.258, 0.0, 0.023), [NAPE, POLL], 0.86, 0.016, TRUNK))
+    add(mut f, muscle(vec4(0.108, 0.186, 0.0, 0.026), vec4(0.158, 0.244, 0.0, 0.015), [NECK, POLL], 0.85, 0.016, TRUNK))
+    add(mut f, muscle(vec4(0.156, 0.272, 0.0, 0.0215), vec4(0.198, 0.272, 0.0, 0.0205), [HEAD, HEAD], 0.88, 0.008, HEAD_))
+    add(mut f, muscle(vec4(0.198, 0.269, 0.0, 0.021), vec4(0.2395, 0.2565, 0.0, 0.0155), [HEAD, HEAD], 0.8, 0.008, HEAD_))
+    pair(mut f, muscle(vec4(0.156, 0.286, 0.011, 0.0105), vec4(0.168, 0.287, 0.011, 0.009), [HEAD, HEAD], 1.0, 0.008, HEAD_))
+    add(mut f, muscle(vec4(0.202, 0.2785, 0.0, 0.0125), vec4(0.24, 0.2635, 0.0, 0.0108), [HEAD, HEAD], 0.95, 0.008, HEAD_))
+    // Brow that shades the eye, cheekbone and masseter.
+    pair(mut f, muscle(vec4(0.182, 0.284, 0.0155, 0.0062), vec4(0.21, 0.28, 0.0155, 0.0048), [HEAD, HEAD], 1.0, 0.008, HEAD_))
+    pair(mut f, muscle(vec4(0.176, 0.264, 0.0175, 0.0075), vec4(0.222, 0.2575, 0.0125, 0.0075), [HEAD, HEAD], 1.0, 0.01, HEAD_))
+    pair(mut f, muscle(vec4(0.174, 0.256, 0.0125, 0.0135), vec4(0.2, 0.248, 0.0105, 0.0125), [HEAD, JAW], 0.8, 0.008, HEAD_))
+    // Whisker pads meet in the split lip below the nose.
+    pair(mut f, muscle(vec4(0.226, 0.252, 0.0072, 0.0112), vec4(0.2425, 0.251, 0.006, 0.0092), [HEAD, HEAD], 0.95, 0.005, HEAD_))
+    add(mut f, muscle(vec4(0.243, 0.2605, 0.0, 0.0095), vec4(0.2475, 0.2575, 0.0, 0.0078), [HEAD, HEAD], 1.0, 0.004, HEAD_))
+    // Lower jaw.
+    let low = |v: vec4| vec4(HINGE + swing(v.xyz - HINGE, -AJAR), v.w)
+    add(mut f, muscle(low(vec4(0.19, 0.2465, 0.0, 0.0145)), low(vec4(0.2385, 0.2372, 0.0, 0.0082)), [JAW, JAW], 0.95, 0.007, HEAD_))
+    // Mouth, lip cleft, nostrils and eye sockets.
+    let cut = |a: vec4, b: vec4, squash: f32| Lobe {
+        carve: true,
+        axis: vec3(0.0, 1.0, 0.0),
+        ..muscle(a, b, [HEAD, HEAD], squash, 0.0012, HEAD_),
+    }
+    let gape = |x: f32| {
+        let half = 0.5 * AJAR * (x - HINGE.x)
+        vec4(x, LIPS - half, 0.0, half / 0.32)
+    }
+    add(mut f, cut(gape(0.266), gape(CORNER + 0.003), 0.32))
+    add(mut f, Lobe {
+        axis: vec3(0.0, 0.0, 1.0),
+        ..cut(vec4(0.2545, 0.252, 0.0, 0.0035), vec4(0.253, 0.244, 0.0, 0.0045), 0.22),
+    })
+    pair(mut f, cut(vec4(0.2555, 0.2585, 0.003, 0.0016), vec4(0.249, 0.2605, 0.0088, 0.0022), 0.9))
+    pair(mut f, cut(vec4(0.1985, 0.2732, 0.0148, 0.0103), vec4(0.2, 0.2736, 0.03, 0.0112), 1.0))
+}
+
+pub fn build(mut f: Flesh, p: Plan) {
+    f.lo = vec3(-0.27, -0.006, -0.085)
+    f.hi = vec3(0.272, 0.315, 0.085)
+    f.step = 0.0042
+    f.yield_ = 0.007
+    focus(mut f, vec3(0.16, 0.235, -0.024), vec3(0.258, 0.292, 0.024), 0.0022)
+    focus(mut f, vec3(0.234, 0.24, -0.008), vec3(0.258, 0.263, 0.008), 0.0014)
+    focus(mut f, vec3(0.05, -0.006, 0.018), vec3(0.11, 0.012, 0.058), 0.0024)
+    focus(mut f, vec3(-0.08, -0.006, -0.058), vec3(-0.03, 0.012, -0.018), 0.0024)
+    trunk(mut f)
+    foreleg(mut f, p.joint)
+    hindleg(mut f, p.joint)
+    head(mut f)
+    let t = TAIL
+    add(mut f, muscle(vec4(p.joint[t], 0.0095), vec4(p.joint[t + 1usize], 0.0095), [PELVIS, t], 1.0, 0.008, SCUT))
+    add(mut f, muscle(vec4(p.joint[t + 1usize], 0.0095), vec4(p.joint[t + 3usize] + vec3(-0.004, -0.004, 0.0), 0.006), [t + 1usize, t + 3usize], 1.0, 0.004, SCUT))
+}
+
+const INK: vec3 = vec3(0.014, 0.011, 0.009)
+
+const CREAM: vec3 = vec3(0.37, 0.325, 0.255)
+
+const BUFF: vec3 = vec3(0.225, 0.158, 0.092)
+
+const TAWNY: vec3 = vec3(0.165, 0.106, 0.057)
+
+const RUFOUS: vec3 = vec3(0.195, 0.112, 0.056)
+
+const ASH: vec3 = vec3(0.135, 0.103, 0.069)
+
+// Agouti: every guard hair is banded black and ochre, so the coat is a
+// mixture of tips and never one brown.
+fn ticked(base: vec3, p: vec3, dark: f32) -> vec3 {
+    let tip = 0.7 * mottle(p, 0.0052) + 0.3 * mottle(p * vec3(0.45, 1.0, 1.0), 0.011)
+    mix(base * 1.13, INK, clamp((tip - 0.62 + dark * 0.5) * 2.2, 0.0, 0.85))
+}
+
+fn fur(color: vec3, length: f32, lay: vec3) -> Paint {
+    Paint { color, length, lay, kind: COAT }
+}
+
+fn face(p: vec3, n: vec3) -> Paint {
+    let back = vec3(-1.0, 0.22, 0.0)
+    let within = p.y < LIPS + 0.0007 && p.y > LIPS - AJAR * (p.x - HINGE.x) - 0.0007
+    if within && (p.x > CORNER - 0.001 || n.x > 0.0 && abs(p.z) < 0.0105) {
+        return Paint { color: vec3(0.05, 0.013, 0.012), length: 0.0, lay: back, kind: MOUTH }
+    }
+    let side = abs(p.z)
+    let eye = (vec2(p.x, p.y) - vec2(0.2, 0.272)).len()
+    let crown = smoothstep(0.258, 0.282, p.y + 0.35 * (p.x - 0.2))
+    let mut color = ticked(mix(BUFF * 0.85, TAWNY * 0.9, crown), p, 0.16 + 0.2 * crown)
+    // A pale ring round the eye runs forward toward the nose and back to the
+    // root of the ear.
+    let stripe = smoothstep(0.008, 0.001, abs(p.y - 0.262 + 0.28 * (p.x - 0.216))) * smoothstep(0.2, 0.212, p.x) * smoothstep(0.24, 0.228, p.x)
+    let ring = smoothstep(0.0185, 0.0125, eye)
+    color = mix(color, CREAM * 0.8, max(ring * 0.85, stripe * 0.4) * smoothstep(0.008, 0.013, side))
+    let chin = smoothstep(0.246, 0.239, p.y - 0.12 * (p.x - 0.22)) * smoothstep(0.172, 0.19, p.x)
+    color = mix(color, CREAM, chin)
+    // The nose is only a pair of bare slits in fine down.
+    let nose = smoothstep(0.0052, 0.0022, abs(p.y - 0.2592)) * smoothstep(0.2455, 0.2495, p.x)
+    let length = mix(0.0017, 0.0062, smoothstep(0.235, 0.165, p.x)) * (1.0 - nose)
+    fur(mix(color, vec3(0.045, 0.026, 0.022), nose), length, back + vec3(0.0, -0.9, 0.0) * (1.0 - crown) * smoothstep(0.2, 0.17, p.x))
+}
+
+fn scut(n: vec3) -> Paint {
+    fur(mix(INK * 1.4, CREAM * 1.15, smoothstep(0.1, -0.35, n.y)), 0.019, vec3(-1.0, -0.42, 0.0) + n * 0.35)
+}
+
+pub fn coat(p: vec3, n: vec3, tag: i32) -> Paint {
+    if tag == HEAD_ {
+        return face(p, n)
+    }
+    if tag == SCUT {
+        return scut(n)
+    }
+    let inward = clamp(-n.z * sign(p.z) * 1.6, 0.0, 1.0)
+    let low = smoothstep(0.115, 0.06, p.y)
+    let rear = smoothstep(-0.02, -0.14, p.x)
+    let front = smoothstep(0.03, 0.09, p.x)
+    let high = smoothstep(0.14, 0.225, p.y + 0.02 * mottle(p, 0.03))
+    let limb = if tag == TRUNK {
+        0.0
+    } else {
+        1.0
+    }
+    let flank = mix(mix(BUFF * 0.8, ASH, rear), RUFOUS, front)
+    let side = mix(mix(flank, TAWNY * 0.8, high * 0.8), mix(RUFOUS, BUFF, 0.4), low)
+    let color = ticked(side, p, high * 0.34 - 0.06 + 0.08 * rear * (1.0 - low))
+    // White runs under the belly and up the inside of every leg.
+    let belly = smoothstep(0.152, 0.132, p.y) * smoothstep(0.075, 0.04, p.x) * smoothstep(-0.05, -0.5, n.y) * (1.0 - limb)
+    let throat = 0.6 * smoothstep(0.1, 0.13, p.x) * smoothstep(-0.2, -0.7, n.y)
+    let inside = limb * inward * smoothstep(0.17, 0.13, p.y) * 0.8
+    let pale = mix(color, CREAM, max(max(belly, throat), inside))
+    if tag == PAW {
+        let sole = smoothstep(-0.2, -0.7, n.y)
+        return fur(mix(pale, vec3(0.1, 0.066, 0.038), sole), if p.x < 0.0 {
+            0.0055
+        } else {
+            0.004
+        }, vec3(1.0, -0.25, 0.0))
+    }
+    let coarse = mix(0.0135, 0.0175, max(belly, front * smoothstep(0.17, 0.14, p.y)))
+    let lay = if p.x < 0.0 {
+        mix(vec3(-1.0, -0.3 - 0.7 * limb, 0.0), vec3(-0.75, -0.6, 0.0), low)
+    } else {
+        mix(vec3(-1.0, -0.3 - 0.5 * front, 0.0), vec3(0.1, -1.0, 0.0), low)
+    }
+    fur(pale, mix(coarse, 0.004, smoothstep(0.125, 0.06, p.y) * limb), lay)
+}
+
+// The lips part along a line that no melting of lobes can follow. Give the
+// flesh above it to the skull and the flesh below to the jaw, then shut the
+// jaw it was sculpted with.
+fn close(mut m: Model) {
+    for i in 0usize..m.vertices {
+        let at = i * STRIDE
+        let read = |k: usize| vec3(m.vertex[at + k], m.vertex[at + k + 1usize], m.vertex[at + k + 2usize])
+        let p = read(0usize)
+        if p.x < 0.19 || p.y < 0.22 {
+            continue
+        }
+        let behind = max(0.0, CORNER - p.x)
+        let line = LIPS - 0.5 * AJAR * (p.x - HINGE.x) + behind * 0.4
+        let soft = 0.0011 + behind * 0.4
+        let jaw = smoothstep(line + soft, line - soft, p.y)
+        let shut = AJAR * 0.97 * jaw
+        let q = HINGE + swing(p - HINGE, shut)
+        let n = swing(read(3usize), shut)
+        let row = [q.x, q.y, q.z, n.x, n.y, n.z, HEAD.to_f32(), JAW.to_f32(), 0.0, 0.0, 1.0 - jaw, jaw, 0.0]
+        for k in 0usize..13usize {
+            m.vertex[at + k] = row[k]
+        }
+    }
+}
+
+// An ear is one leaf rolled into a tube at the root and opening to a spoon.
+fn ear(mut m: Model, bone: usize, root: vec3, s: f32) {
+    let rise = vec3(-0.36, 0.9, 0.23 * s).normalize()
+    let mouth = vec3(0.62, 0.0, 0.78 * s)
+    let open = (mouth - rise * dot(mouth, rise)).normalize()
+    let fore = cross(rise, open) * s
+    let rows = 18usize
+    let columns = 12usize
+    for sheet in 0usize..2usize {
+        let base = m.vertices.to_u32()
+        for r in 0usize..rows + 1usize {
+            let t = r.to_f32() / rows.to_f32()
+            let taper = max(0.0, t - 0.36) / 0.64
+            let half = 0.0205 * (0.66 + 0.34 * smoothstep(0.0, 0.45, t)) * sqrt(max(0.0, 1.0 - pow(taper, 2.4)))
+            let curl = mix(2.45, 0.85, smoothstep(0.02, 0.5, t))
+            let radius = half / curl + 0.0002
+            let spine = root + rise * (0.128 * t - 0.007) + vec3(-0.014, 0.0, 0.004 * s) * (t * t)
+            let hold = smoothstep(0.02, 0.18, t)
+            for c in 0usize..columns + 1usize {
+                let u = c.to_f32() / columns.to_f32() * 2.0 - 1.0
+                let a = u * curl
+                let out = fore * a.sin() - open * a.cos()
+                let edge = abs(u)
+                let skin = 0.0014 * (1.0 - pow(edge, 4.0)) * (1.0 - 0.6 * t)
+                let point = spine + open * radius + out * (radius + if sheet == 0usize {
+                    0.0
+                } else {
+                    -skin
+                })
+                let black = smoothstep(0.73, 0.79, t + 0.05 * (mottle(point, 0.006) - 0.5) - 0.05 * edge)
+                let fringe = smoothstep(0.8, 1.0, edge)
+                let paint = if sheet == 0usize {
+                    let color = ticked(mix(ASH * 1.15, RUFOUS, smoothstep(-0.35, 0.3, u)), point, 0.05)
+                    fur(mix(mix(color, CREAM * 0.8, fringe), INK, black), 0.0028 + 0.0035 * fringe, rise + fore * (u * fringe))
+                } else {
+                    let color = mix(vec3(0.2, 0.118, 0.088), CREAM * 0.75, smoothstep(0.55, 1.0, edge))
+                    let downy = smoothstep(0.5, 1.0, edge)
+                    fur(mix(color, INK * 2.0, black * smoothstep(0.3, 0.8, edge + t - 0.7)), 0.0065 * downy, rise + fore * (u * 0.6))
+                }
+                let n = if sheet == 0usize {
+                    out
+                } else {
+                    -out
+                }
+                let shade = if sheet == 0usize {
+                    0.95
+                } else {
+                    0.4 + 0.5 * smoothstep(0.1, 0.8, t)
+                }
+                let id = put(mut m, point, n, vec4(bone.to_f32(), HEAD.to_f32(), 0.0, 0.0), vec4(hold, 1.0 - hold, 0.0, 0.0), shade, paint)
+                if r > 0usize && c > 0usize {
+                    let below = id - (columns + 1usize).to_u32()
+                    // Mirroring the ear or turning to its inner face each
+                    // reverse the winding.
+                    if (s > 0.0) != (sheet == 0usize) {
+                        triangle(mut m, id, below - 1u32, below)
+                        triangle(mut m, id, id - 1u32, below - 1u32)
+                    } else {
+                        triangle(mut m, id, below, below - 1u32)
+                        triangle(mut m, id, below - 1u32, id - 1u32)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Lids around the resting eye: a wet dark rim, drawn out into a tear duct in
+// front, then a cuff of short fur that runs into the socket.
+fn lids(mut m: Model, eye: vec3, gaze: vec3, slant: f32, s: f32) {
+    let look = gaze.normalize()
+    let (fore, up) = slit(look, slant)
+    let ring = [vec2(-0.02, 0.98), vec2(0.0, 1.09), vec2(0.14, 1.14), vec2(0.34, 1.1), vec2(0.7, 0.9)]
+    let around = 28usize
+    let base = m.vertices.to_u32()
+    for r in 0usize..5usize {
+        for i in 0usize..around {
+            let a = i.to_f32() * 6.2831853 / around.to_f32()
+            let duct = 0.24 * pow(max(0.0, a.cos()), 14.0)
+            let wide = 1.0 / sqrt(pow(a.cos() / 0.86, 2.0) + pow(a.sin() / 0.64, 2.0)) + duct + ring[r].x
+            let n = look * wide.cos() + (fore * a.cos() + up * a.sin()) * wide.sin()
+            let p = eye + n * (0.0113 * ring[r].y)
+            let paint = if r < 2usize {
+                Paint { color: vec3(0.018, 0.012, 0.01), length: 0.0, lay: n, kind: SKIN }
+            } else {
+                Paint { length: 0.0016, ..face(p, n) }
+            }
+            put(mut m, p, n, vec4(HEAD.to_f32(), 0.0, 0.0, 0.0), vec4(1.0, 0.0, 0.0, 0.0), 0.9, paint)
+            if r > 0usize {
+                let at = base + (r * around).to_u32()
+                let old = at - around.to_u32()
+                let j = ((i + 1usize) % around).to_u32()
+                let i = i.to_u32()
+                if s > 0.0 {
+                    triangle(mut m, at + i, old + j, old + i)
+                    triangle(mut m, at + i, at + j, old + j)
+                } else {
+                    triangle(mut m, at + i, old + i, old + j)
+                    triangle(mut m, at + i, old + j, at + j)
+                }
+            }
+        }
+    }
+}
+
+pub fn finish(mut m: Model, p: Plan) {
+    close(mut m)
+    let bare = |color: vec3, kind: f32| Paint { color, length: 0.0, lay: vec3(1.0, 0.0, 0.0), kind }
+    for side in 0usize..2usize {
+        let s = side.to_f32() * 2.0 - 1.0
+        let eye = p.joint[EYE_L + side]
+        let gaze = p.gaze * vec3(1.0, 1.0, s)
+        eyeball(mut m, EYE_L + side, eye, 0.0113, gaze, vec3(0.14, 0.066, 0.017))
+        lid(mut m, LID_L + side, eye, 0.0113, gaze, p.slant, BUFF)
+        lids(mut m, eye, gaze, p.slant, s)
+        ear(mut m, EAR_L + side, p.joint[EAR_L + side], s)
+        // Chisel teeth, two above and two below.
+        sweep(mut m, HEAD, [vec4(0.244, 0.25, 0.0018 * s, 0.0018), vec4(0.2455, 0.2455, 0.0018 * s, 0.0018), vec4(0.245, 0.2385, 0.0018 * s, 0.0012)], 6usize, 2usize, 0.0, bare(vec3(0.42, 0.37, 0.26), IVORY))
+        sweep(mut m, JAW, [vec4(0.2375, 0.237, 0.0014 * s, 0.0014), vec4(0.24, 0.242, 0.0014 * s, 0.0014), vec4(0.241, 0.247, 0.0014 * s, 0.0009)], 6usize, 2usize, 0.0, bare(vec3(0.42, 0.37, 0.26), IVORY))
+        for i in 0usize..8usize {
+            let k = i.to_f32()
+            let row = (i % 3usize).to_f32()
+            let from = vec3(0.2445 - 0.0042 * (k * 0.5), 0.2465 + 0.0032 * row, 0.0118 * s)
+            let long = 0.036 + 0.0034 * k
+            let away = vec3(-0.35 - 0.05 * k, 0.3 * (row - 0.7), s).normalize()
+            let color = if i % 3usize == 1usize {
+                INK
+            } else {
+                CREAM
+            }
+            sweep(mut m, HEAD, [vec4(from, 0.00028), vec4(from + away * (long * 0.55), 0.0002), vec4(from + away * long + vec3(-0.012, -0.007, 0.0), 0.0)], 3usize, 3usize, 0.0, bare(color, HORN))
+        }
+        for i in 0usize..4usize {
+            let t = i.to_f32() - 1.5
+            let claw = bare(vec3(0.03, 0.022, 0.016), HORN)
+            let fore = vec3(0.1055 - 0.0022 * t * t, 0.006, (0.027 + t * 0.0057) * s)
+            sweep(mut m, LIMBS + side * 5usize + FOOT, [vec4(fore, 0.0014), vec4(fore + vec3(0.0035, -0.0008, 0.0), 0.0011), vec4(fore + vec3(0.006, -0.0045, 0.0), 0.0002)], 5usize, 2usize, 0.0, claw)
+            let hind = vec3(-0.038 - 0.0024 * t * t, 0.0065, (0.046 + t * 0.0069) * s)
+            sweep(mut m, LIMBS + 10usize + side * 5usize + FOOT, [vec4(hind, 0.0016), vec4(hind + vec3(0.005, -0.0005, 0.0), 0.0013), vec4(hind + vec3(0.0085, -0.005, 0.0), 0.0002)], 5usize, 2usize, 0.0, claw)
+        }
+    }
+    let tongue = bare(vec3(0.24, 0.075, 0.065), MOUTH)
+    sweep(mut m, JAW, [vec4(0.22, 0.239, 0.0, 0.0045), vec4(0.23, 0.2405, 0.0, 0.0048), vec4(0.2385, 0.2415, 0.0, 0.0026)], 8usize, 3usize, 0.0, tongue)
+}

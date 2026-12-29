@@ -1379,6 +1379,11 @@ fn trunk(mut v: [f32], mut ids: [u32], mut m: Mesh, p: vec3, height: f32, lean: 
     }
 }
 
+/// Highest twig of a conifer, relative to its foot.
+pub fn tip(height: f32, seed: u32) -> vec3 {
+    crown(height, seed).lean + vec3(0.0, height * 0.995, 0.0)
+}
+
 // Tapered wood connects the stem to the woody axis of a needle spray.
 fn spar(mut v: [f32], mut ids: [u32], mut m: Mesh, a: vec3, b: vec3, wide: f32, narrow: f32) {
     let axis = (b - a).normalize()
@@ -1512,52 +1517,7 @@ fn tree_card(mut v: [f32], mut ids: [u32], mut m: Mesh, p: vec3, height: f32, se
     silhouette(mut v, mut ids, mut m, p, height, seed, 1usize, 1.16)
 }
 
-// Cross-sections from the breast to the primary feathers, in metres.
-// The shader moves both wings around the shoulder in the flock's frame.
-fn geese(mut v: [f32], mut ids: [u32], mut m: Mesh) {
-    for bird in 0usize..5usize {
-        let rings = [vec3(-0.53, 0.084, 0.047), vec3(-0.27, 0.024, 0.098), vec3(0.0, 0.0, 0.143), vec3(0.183, 0.018, 0.117), vec3(0.267, 0.041, 0.046), vec3(0.524, 0.111, 0.041), vec3(0.591, 0.122, 0.066), vec3(0.648, 0.104, 0.034), vec3(0.747, 0.093, 0.003)]
-        let body = m.vertex
-        for j in 0usize..rings.len() {
-            let r = rings[j]
-            for i in 0usize..9usize {
-                let a = i.to_f32() * 0.785398
-                let n = vec3(0.0, a.sin(), a.cos())
-                let point = vec3(r.x, r.y, 0.0) + n * r.z
-                let pale = if j < 4usize {
-                    1.0
-                } else {
-                    0.0
-                }
-                vertex(mut v, mut m, point, n, vec4(18.0, bird.to_f32(), 0.0, pale))
-                if j > 0usize && i > 0usize {
-                    cell(mut ids, mut m, body + j * 9usize + i - 10usize, 9usize)
-                }
-            }
-        }
-        for j in 0usize..2usize {
-            let sign = if j == 0usize {
-                1.0
-            } else {
-                -1.0
-            }
-            let start = m.vertex
-            let wing = [vec4(0.0, 0.045, 0.157, -0.315), vec4(0.156, 0.054, 0.164, -0.280), vec4(0.47, 0.171, 0.18, -0.207), vec4(0.72, 0.165, 0.11, -0.2), vec4(0.91, 0.093, -0.061, -0.243), vec4(1.008, 0.067, -0.177, -0.288)]
-            for k in 0usize..wing.len() {
-                let s = wing[k]
-                let paint = vec4(18.0, bird.to_f32(), s.x, 0.0)
-                vertex(mut v, mut m, vec3(s.z, s.y, s.x * sign), vec3(0.0, 1.0, 0.0), paint)
-                vertex(mut v, mut m, vec3(s.w, s.y, s.x * sign), vec3(0.0, 1.0, 0.0), paint)
-                if k > 0usize {
-                    cell(mut ids, mut m, start + 2usize * k - 2usize, 2usize)
-                }
-            }
-        }
-    }
-}
-
 fn wilderness(mut v: [f32], mut ids: [u32], mut m: Mesh, region: Region) {
-    geese(mut v, mut ids, mut m)
     for i in 0usize..25600usize {
         let seed = i.to_u32() * 19u32
         let p = (vec2((i % 160usize).to_f32(), (i / 160usize).to_f32()) + vec2(hash(seed + 5u32), hash(seed + 6u32)) - vec2(80.0)) * 6.0
@@ -1588,7 +1548,7 @@ fn deposit_id(x: i32, z: i32) -> i32 {
     x + 192 + (z + 192) * 384
 }
 
-fn pavement(g: Game, h: [f32], mut paved: [u32]) {
+pub fn pavement(g: Game, h: [f32], mut paved: [u32]) {
     for j in 0usize..g.count.to_usize() {
         let b = g.blocks[j]
         let id = deposit_id(b.x, b.z)
@@ -1603,14 +1563,14 @@ fn pavement(g: Game, h: [f32], mut paved: [u32]) {
     }
 }
 
-struct Deposit {
+pub struct Deposit {
     id: i32,
     seed: u32,
-    center: vec3,
+    pub center: vec3,
     bank: f32,
-    size: f32,
+    pub size: f32,
     exposed: bool,
-    depleted: bool,
+    pub depleted: bool,
 }
 
 // A sharp cliff may pass well above the flat triangle between its samples.
@@ -1632,7 +1592,7 @@ fn excavated(g: Game, grid: vec2, q: vec2, y: f32) -> bool {
 
 // The draw lists and picking cache share every rule for exposing a rock.
 // Its original footprint also seeds loose gravel, which survives mining.
-fn deposit(g: Game, h: [f32], paved: [u32], grid: vec2, buried: bool) -> Deposit {
+pub fn deposit(g: Game, h: [f32], paved: [u32], grid: vec2, buried: bool) -> Deposit {
     let id = deposit_id(grid.x.trunc_i32(), grid.y.trunc_i32())
     if id < 0 {
         return Deposit {
@@ -1777,7 +1737,7 @@ fn shoals(mut v: [f32], mut ids: [u32], mut m: Mesh, h: [f32], g: Game) {
 
 // Aspen colonies follow pockets of moisture. Use the simulation's stem
 // locations for both species so their cut state survives an older save.
-fn deciduous(p: vec3, seed: u32, offset: vec2) -> bool {
+pub fn deciduous(p: vec3, seed: u32, offset: vec2) -> bool {
     let region = biome(p.xz + offset)
     let sample = hash(seed + 1028u32)
     if region == 1 {
@@ -2576,45 +2536,73 @@ pub fn dripstone(mut v: [f32], mut ids: [u32], mut m: Mesh, anchor: vec3, length
     }
 }
 
+/// What water has built at one site of a cavern: a stalactite of some length
+/// and radius, and on the floor below it sometimes a stalagmite.
+@copy
+pub struct Drip {
+    pub at: vec2,
+    pub seed: u32,
+    /// How far it hangs from the roof, or 0 for a dry site.
+    pub span: f32,
+    pub radius: f32,
+    /// Height of the stalagmite, or 0 for none.
+    pub height: f32,
+    /// Radius of the stalagmite.
+    pub girth: f32,
+}
+
+pub fn drip(h: [f32], grid: vec2) -> Drip {
+    let seed = site(grid)
+    let p = grid + vec2(hash(seed), hash(seed + 1u32))
+    let dry = Drip { at: p, seed, span: 0.0, radius: 0.0, height: 0.0, girth: 0.0 }
+    let cluster = field(grid * 0.112 + vec2(16.7, 44.9))
+    if max(abs(grid.x), abs(grid.y)) > 186.0 || hash(seed + 87u32) > 0.07 + 0.42 * cluster * cluster {
+        return dry
+    }
+    let y = ground(h, p.x, p.y)
+    let gap = vault(p) - max(0.0, y)
+    if gap < 4.1 || vent(p) > -1.43 {
+        return dry
+    }
+    let size = hash(seed + 9u32)
+    let span = min(gap * 0.52, 0.68 + size * size * (2.34 + 0.27 * gap))
+    let radius = 0.095 + span * (0.057 + 0.104 * hash(seed + 3u32))
+    let height = if y < 4.2 && span > 1.4 && hash(seed + 62u32) > 0.58 && p.len_sq() > 20.0 {
+        min(1.52, span * 0.31)
+    } else {
+        0.0
+    }
+    Drip { span, radius, height, girth: radius * 0.65, ..dry }
+}
+
 fn pendants(mut v: [f32], mut ids: [u32], mut m: Mesh, h: [f32], eye: vec3) {
     let anchor = vec2(eye.x.floor(), eye.z.floor())
     for i in 0usize..28224usize {
         let grid = anchor + vec2((i % 168usize).to_f32(), (i / 168usize).to_f32()) - vec2(84.0)
         let distance = (grid - anchor).len_sq()
-        if max(abs(grid.x), abs(grid.y)) > 186.0 || distance > 6889.0 {
+        if distance > 6889.0 {
             continue
         }
-        let seed = site(grid)
-        let cluster = field(grid * 0.112 + vec2(16.7, 44.9))
-        if hash(seed + 87u32) > 0.07 + 0.42 * cluster * cluster {
+        let d = drip(h, grid)
+        if d.span == 0.0 {
             continue
         }
-        let p = grid + vec2(hash(seed), hash(seed + 1u32))
-        let y = ground(h, p.x, p.y)
-        let top = vault(p)
-        let gap = top - max(0.0, y)
-        let light = vent(p)
-        if gap < 4.1 || light > -1.43 {
-            continue
-        }
-        let size = hash(seed + 9u32)
-        let span = min(gap * 0.52, 0.68 + size * size * (2.34 + 0.27 * gap))
-        let radius = 0.095 + span * (0.057 + 0.104 * hash(seed + 3u32))
-        let root = vec3(p.x, cavern_roof(p, light) + 0.17, p.y)
-        dripstone(mut v, mut ids, mut m, root, -span, radius, seed)
-        if distance < 1369.0 && radius > 0.21 {
+        let p = d.at
+        let root = vec3(p.x, cavern_roof(p, vent(p)) + 0.17, p.y)
+        dripstone(mut v, mut ids, mut m, root, -d.span, d.radius, d.seed)
+        if distance < 1369.0 && d.radius > 0.21 {
             for j in 0usize..3usize {
-                let a = seed + j.to_u32() * 41u32 + 59u32
-                let side = bearing(a) * radius * 0.91
-                let reach = span * (0.23 + 0.52 * hash(a + 4u32))
+                let a = d.seed + j.to_u32() * 41u32 + 59u32
+                let side = bearing(a) * d.radius * 0.91
+                let reach = d.span * (0.23 + 0.52 * hash(a + 4u32))
                 let q = p + side.xz
                 let origin = vec3(q.x, cavern_roof(q, vent(q)) + 0.22, q.y)
-                dripstone(mut v, mut ids, mut m, origin, -reach, radius * 0.48, a)
+                dripstone(mut v, mut ids, mut m, origin, -reach, d.radius * 0.48, a)
             }
         }
-        if y < 4.2 && span > 1.4 && hash(seed + 62u32) > 0.58 && p.len_sq() > 20.0 {
-            let foot = vec3(p.x, y - 0.021, p.y)
-            dripstone(mut v, mut ids, mut m, foot, min(1.52, span * 0.31), radius * 0.65, seed + 764u32)
+        if d.height > 0.0 {
+            let foot = vec3(p.x, ground(h, p.x, p.y) - 0.021, p.y)
+            dripstone(mut v, mut ids, mut m, foot, d.height, d.girth, d.seed + 764u32)
         }
     }
 }

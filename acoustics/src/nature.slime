@@ -1,0 +1,108 @@
+//! Wind, rain, thunder, water, insects and distant birds. Everything here
+//! follows the stage: hour, weather, shore, canopy and depth underground.
+//! 
+//! Nothing is recorded and nothing loops. Each layer is a small model of
+//! what makes the sound, placed in the world and turning with the listener.
+
+pub mod dsp
+
+mod air
+
+mod bubble
+
+mod tap
+
+mod wind
+
+mod rain
+
+mod sky
+
+mod water
+
+mod songs
+
+mod birds
+
+mod insects
+
+mod deep
+
+mod hall
+
+pub mod fire
+
+use cues.{HOUR, GUST, WIND}
+
+use crate.nature.dsp.{Bus, SPAN}
+
+/// Zeroed memory is a valid start.
+pub struct Nature {
+    air: air.Air,
+    bus: Bus,
+    wind: wind.Wind,
+    rain: rain.Rain,
+    sky: sky.Sky,
+    shore: water.Shore,
+    froth: bubble.Froth,
+    patter: tap.Patter,
+    chorus: birds.Chorus,
+    meadow: insects.Meadow,
+    deep: deep.Deep,
+    hall: hall.Hall,
+}
+
+/// Add one stereo block to `left` and `right`.
+@no_alloc
+pub fn ambience(mut n: Nature, stage: [f32], mut left: [f32], mut right: [f32], frames: usize, dt: f32) {
+    let mut start = 0usize
+    while start < frames {
+        let span = min(SPAN, frames - start)
+        if air.sense(mut n.air, stage, span, dt) {
+            sow(mut n, stage)
+        }
+        let a = n.air
+        for i in 0usize..span {
+            n.bus.dry[i] = vec2(0.0)
+            n.bus.wet[i] = vec2(0.0)
+        }
+        wind.blow(mut n.wind, a, mut n.bus, span)
+        rain.pour(mut n.rain, a, mut n.froth, mut n.patter, mut n.bus, span)
+        sky.roll(mut n.sky, a, mut n.bus, span)
+        water.lap(mut n.shore, a, mut n.froth, mut n.bus, span)
+        birds.sing(mut n.chorus, a, mut n.bus, span)
+        insects.stridulate(mut n.meadow, a, mut n.bus, span)
+        deep.settle(mut n.deep, a, mut n.froth, mut n.patter, mut n.bus, span)
+        bubble.ring(mut n.froth, mut n.bus, span)
+        tap.patter(mut n.patter, mut n.bus, span)
+        hall.resound(mut n.hall, a, mut n.bus, span)
+        for i in 0usize..span {
+            left[start + i] += n.bus.dry[i].x
+            right[start + i] += n.bus.dry[i].y
+        }
+        start += span
+    }
+}
+
+// The weather at the moment play begins is never quite the same twice, and
+// neither is the order in which anything sings.
+fn sow(mut n: Nature, stage: [f32]) {
+    let day = stage[HOUR].to_bits() ^ stage[GUST].to_bits().rotate_left(11u32) ^ stage[WIND].to_bits().rotate_left(21u32)
+    let seed = |k: u32| (day ^ k.wrapping_mul(0x9e3779b9u32)).wrapping_mul(0x85ebca6bu32) ^ day >> 13u32
+    n.wind.seed = seed(1u32)
+    n.rain.seed = seed(2u32)
+    n.sky.seed = seed(3u32)
+    n.shore.seed = seed(4u32)
+    n.patter.seed = seed(5u32)
+    n.chorus.seed = seed(6u32)
+    n.meadow.seed = seed(7u32)
+    n.deep.seed = seed(8u32)
+}
+
+/// Lightning strikes `away` metres from the listener. The crack arrives after
+/// the sound has crossed that distance, and the roll that follows stays where
+/// it is in the world while the listener turns.
+@no_alloc
+pub fn thunder(mut n: Nature, away: vec3, force: f32) {
+    sky.discharge(mut n.sky, away, force)
+}

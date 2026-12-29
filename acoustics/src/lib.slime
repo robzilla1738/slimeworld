@@ -1,0 +1,583 @@
+//! The audio engine. It runs as its own WebAssembly module on the audio
+//! thread and shares nothing with the simulation but cues and the stage.
+
+use cues.{
+    Cue,
+    CUE,
+    STAGE,
+    EMITTERS,
+    HERD,
+    SELF,
+    SKEIN,
+    SKEIN_X,
+    SKEIN_Y,
+    SKEIN_Z,
+    EAR_X,
+    EAR_Y,
+    EAR_Z,
+    YAW,
+    BURIAL,
+    REALM,
+    CANOPY,
+    FIRE,
+    FIRE_X,
+    FIRE_Y,
+    FIRE_Z,
+    SUBMERGED,
+    HEIGHT,
+    PAGE,
+    STORM,
+    CALM,
+    TAME,
+    SELECT,
+    SWING,
+    THUNDER,
+}
+
+mod signal
+
+mod matter
+
+mod foley
+
+mod space
+
+mod stature
+
+mod master
+
+mod creatures
+
+mod nature
+
+use signal.{BLOCK, ease, ramp, scramble}
+
+use space.{Bus, Ear, Source}
+
+use nature.dsp.{Filter, pass, tune}
+
+use nature.fire.{Hearth, fan, burn}
+
+const WORLD: usize = 36
+
+const SLOTS: usize = 52
+
+/// Share of the world's loudness that a page takes away.
+const BACKDROP: f32 = 0.73
+
+/// Where feet, twigs and throats have most to say, and rain and wind too.
+const SPEECH: f32 = 1200.0
+
+@copy
+enum State {
+    Free,
+    /// Still travelling through the air, or sounding.
+    Live,
+    /// Finished. One silent block lets the ears run dry.
+    Drain,
+    /// Its owner has something else to say.
+    Hushed,
+}
+
+@copy
+struct Slot {
+    state: State,
+    /// Seconds until the first sample arrives.
+    wait: f32,
+    emitter: i32,
+    offset: vec3,
+    drift: vec3,
+    /// Interface sounds have no place in the world.
+    flat: bool,
+    /// Made by an animal, and by its mouth.
+    animal: bool,
+    spoken: bool,
+    gain: f32,
+    source: Source,
+}
+
+pub struct Engine {
+    dt: f32,
+    stage: [f32; 130],
+    awake: bool,
+    ear: Ear,
+    slots: [Slot; 52],
+    voices: [matter.Voice; 36],
+    throats: [creatures.Throat; 16],
+    nature: nature.Nature,
+    hearth: Hearth,
+    flames: [Source; 2],
+    pulse: foley.Pulse,
+    /// How far the world has stepped back behind a page.
+    aside: f32,
+    /// Level of the bed: weather, water and small birds.
+    bed: f32,
+    /// How loud it is, and what stands in front of it.
+    murmur: f32,
+    front: f32,
+    /// How far the bed parts around `SPEECH` to let small sounds through.
+    dip: f32,
+    parting: [Filter; 2],
+    bus: Bus,
+    room: space.Room,
+    master: master.Master,
+    count: u32,
+    /// Voices cut short fade out from here.
+    release: vec2,
+}
+
+@export("open")
+pub fn open(mut e: Engine, rate: f32) {
+    e.dt = 1.0 / rate
+    for i in 0usize..SLOTS {
+        e.slots[i].state = State.Free
+    }
+    for i in 0usize..2usize {
+        e.flames[i] = space.source(vec3(0.0), 0.0, 0.9, 1.0)
+    }
+}
+
+/// Refresh the listener and the world. Called about once per video frame.
+@export("stage")
+pub fn stage(mut e: Engine, data: [f32]) {
+    for i in 0usize..STAGE {
+        if sane(data[i]) {
+            e.stage[i] = data[i]
+        }
+    }
+}
+
+// One broken number would echo in the room for ever.
+fn sane(x: f32) -> bool {
+    abs(x) < 10000000.0
+}
+
+/// Eight floats per cue. See `cues.Cue`.
+@export("cue")
+pub fn cue(mut e: Engine, data: [f32]) {
+    if !e.awake {
+        follow(mut e, 0.0)
+    }
+    for i in 0usize..data.len() / CUE {
+        let d = data[i * CUE..(i + 1usize) * CUE]
+        let mut whole = true
+        for x in d {
+            whole = whole && sane(x)
+        }
+        if !whole {
+            continue
+        }
+        begin(mut e, Cue {
+            id: d[0].trunc_i32(),
+            emitter: d[1].trunc_i32(),
+            at: vec3(d[2], d[3], d[4]),
+            gain: d[5],
+            size: d[6],
+            detail: d[7],
+        })
+    }
+}
+
+fn begin(mut e: Engine, c: Cue) {
+    if c.id == THUNDER {
+        nature.thunder(mut e.nature, c.at - e.ear.at, c.gain)
+        return
+    }
+    let vocal = creatures.speaks(c.id)
+    let nature = stature.stature(c.id)
+    let count = if vocal {
+        1usize
+    } else {
+        foley.parts(c)
+    }
+    let own = c.emitter == SELF
+    let animal = vocal || c.emitter >= 0 || c.emitter == SKEIN
+    let spoken = creatures.spoken(c.id)
+    if spoken {
+        silence(mut e, c.emitter)
+    }
+    for part in 0usize..count {
+        e.count = e.count.wrapping_add(1u32)
+        let mut key = scramble(e.count)
+        let away = if vocal {
+            vec4(0.0)
+        } else {
+            foley.scatter(c, part, mut key)
+        }
+        let at = c.at + away.xyz
+        let gain = c.gain * nature.x
+        let source = space.source(at, gain * share(e.stage, animal), nature.y, nature.z)
+        let worth = space.promise(source, e.ear)
+        // Too faint to ever matter. Most of a distant herd ends here.
+        if worth < 0.00002 {
+            continue
+        }
+        let from = if vocal {
+            WORLD
+        } else {
+            0usize
+        }
+        let to = if vocal {
+            SLOTS
+        } else {
+            WORLD
+        }
+        let i = from + vacate(e.slots[from..to], e.ear, worth)
+        if i == to {
+            continue
+        }
+        if e.slots[i].state != State.Free {
+            e.release = e.release + e.slots[i].source.last
+        }
+        let body = mover(e.stage, c.emitter)
+        let known = dot(body, body) > 0.0 && (at - body).len() < 8.0
+        let right = vec3(-e.ear.front.y, 0.0, e.ear.front.x)
+        e.slots[i] = Slot {
+            state: State.Live,
+            wait: away.w + if own {
+                0.0
+            } else {
+                space.travel(e.ear, at)
+            },
+            emitter: if known || own {
+                c.emitter
+            } else {
+                -1
+            },
+            offset: if own {
+                at - e.ear.at
+            } else {
+                at - body
+            },
+            drift: if c.id == SWING {
+                right * -4.2
+            } else {
+                vec3(0.0)
+            },
+            flat: c.id == SELECT,
+            animal,
+            spoken,
+            gain,
+            source,
+        }
+        if vocal {
+            e.throats[i - WORLD] = creatures.begin(c.id, c.size, c.detail, key)
+        } else {
+            e.voices[i] = foley.begin(c, part, key, e.dt)
+        }
+    }
+}
+
+/// What the player leaves of a sound in the world.
+fn share(stage: [f32], animal: bool) -> f32 {
+    if animal {
+        1.0 - stage[TAME]
+    } else {
+        1.0
+    }
+}
+
+// An animal that calls out stops what its mouth was doing.
+fn silence(mut e: Engine, emitter: i32) {
+    if emitter < 0 {
+        return
+    }
+    for i in WORLD..SLOTS {
+        let s = e.slots[i]
+        if s.state == State.Live && s.spoken && s.emitter == emitter {
+            e.slots[i].state = State.Hushed
+        }
+    }
+}
+
+/// Where a source that moves by itself is now. Zero for any other.
+fn mover(stage: [f32], emitter: i32) -> vec3 {
+    if emitter == SKEIN {
+        return vec3(stage[SKEIN_X], stage[SKEIN_Y], stage[SKEIN_Z])
+    }
+    if emitter < 0 || emitter >= HERD.to_i32() {
+        return vec3(0.0)
+    }
+    let i = EMITTERS + 4usize * emitter.to_usize()
+    vec3(stage[i], stage[i + 1usize], stage[i + 2usize])
+}
+
+/// A free slot, or the one that will be missed least, or their number where
+/// every other sound is worth more than this one.
+fn vacate(slots: [Slot], ear: Ear, worth: f32) -> usize {
+    let mut slot = slots.len()
+    let mut quietest = worth
+    for i in 0usize..slots.len() {
+        let s = slots[i]
+        let level = match s.state {
+            State.Free => {
+                return i
+            },
+            State.Drain | State.Hushed => 0.0,
+            State.Live => if s.source.primed {
+                s.source.heard
+            } else {
+                space.promise(s.source, ear)
+            },
+        }
+        if level < quietest {
+            quietest = level
+            slot = i
+        }
+    }
+    slot
+}
+
+// The stage arrives in steps at the frame rate. Glide between them.
+fn follow(mut e: Engine, span: f32) {
+    let s = e.stage
+    let at = vec3(s[EAR_X], s[EAR_Y], s[EAR_Z])
+    let front = vec2(sin(s[YAW]), -cos(s[YAW]))
+    let vault = if s[REALM] == 1.0 {
+        1.0
+    } else {
+        0.0
+    }
+    if !e.awake || (at - e.ear.at).len() > 24.0 {
+        e.awake = true
+        e.ear = Ear {
+            at,
+            front,
+            floor: at.y - s[HEIGHT],
+            burial: s[BURIAL],
+            canopy: s[CANOPY],
+            submerged: s[SUBMERGED],
+            vault,
+        }
+        return
+    }
+    let near = ease(span, 0.02)
+    let slow = ease(span, 0.4)
+    let old = e.ear
+    e.ear = Ear {
+        at: old.at + (at - old.at) * near,
+        front: (old.front + (front - old.front) * near + vec2(0.00001, 0.0)).normalize(),
+        floor: mix(old.floor, at.y - s[HEIGHT], near),
+        burial: mix(old.burial, s[BURIAL], slow),
+        canopy: mix(old.canopy, s[CANOPY], slow),
+        submerged: mix(old.submerged, s[SUBMERGED], ease(span, 0.06)),
+        vault: mix(old.vault, vault, slow),
+    }
+}
+
+// Where the source is by now.
+fn track(mut s: Slot, ear: Ear, stage: [f32], span: f32) {
+    if s.emitter == SELF {
+        s.source.at = ear.at + s.offset
+    } else {
+        let body = mover(stage, s.emitter)
+        if dot(body, body) > 0.0 {
+            s.source.at = body + s.offset
+        }
+    }
+    s.offset = s.offset + s.drift * span
+    s.source.at = s.source.at + s.drift * span
+}
+
+// Interface sounds go to the `desk`, everything else into the world.
+fn voices(mut e: Engine, mut desk: [f32], n: usize) {
+    let span = n.to_f32() * e.dt
+    let mut front = 0.0
+    for i in 0usize..SLOTS {
+        let state = e.slots[i].state
+        if state == State.Free {
+            continue
+        }
+        track(mut e.slots[i], e.ear, e.stage, span)
+        if e.slots[i].wait >= span {
+            e.slots[i].wait -= span
+            continue
+        }
+        e.slots[i].source.gain = if state == State.Hushed {
+            0.0
+        } else {
+            e.slots[i].gain * share(e.stage, e.slots[i].animal)
+        }
+        let mut dry = [0.0; BLOCK]
+        let start = min((e.slots[i].wait / e.dt).trunc_i32().to_usize(), n - 1usize)
+        e.slots[i].wait = 0.0
+        let more = state != State.Drain && if i < WORLD {
+            matter.sound(mut e.voices[i], mut dry[start..n])
+        } else {
+            creatures.utter(mut e.throats[i - WORLD], mut dry[start..n], n - start, e.dt)
+        }
+        if e.slots[i].flat {
+            for j in 0usize..n {
+                desk[j] += dry[j]
+            }
+        } else {
+            space.place(mut e.slots[i].source, e.ear, mut dry[0usize..n], mut e.bus, e.dt)
+            front = max(front, e.slots[i].source.heard)
+        }
+        if state == State.Drain || state == State.Hushed && space.faded(e.slots[i].source) {
+            e.slots[i].state = State.Free
+        } else if !more {
+            e.slots[i].state = State.Drain
+        }
+    }
+    e.front += (front - e.front) * ease(span, if front > e.front {
+        0.02
+    } else {
+        0.8
+    })
+}
+
+fn fire(mut e: Engine, n: usize) {
+    let strength = e.stage[FIRE]
+    if strength <= 0.0 && e.flames[0].heard < 0.00001 {
+        return
+    }
+    fan(mut e.hearth, n.to_f32() * e.dt, e.dt)
+    let middle = vec3(e.stage[FIRE_X], e.stage[FIRE_Y], e.stage[FIRE_Z])
+    let across = (middle.xz - e.ear.at.xz + vec2(0.0001, 0.0)).normalize() * 0.34
+    let sides = [vec3(-across.y, 0.0, across.x), vec3(across.y, 0.0, -across.x)]
+    for i in 0usize..2usize {
+        e.flames[i].gain = strength * (1.0 - e.stage[CALM])
+        if strength > 0.0 {
+            e.flames[i].at = middle + sides[i]
+        }
+        let mut dry = [0.0; BLOCK]
+        burn(mut e.hearth, i, mut dry[0usize..n], e.dt)
+        space.place(mut e.flames[i], e.ear, mut dry[0usize..n], mut e.bus, e.dt)
+    }
+}
+
+// Calm weather comes a little closer than it is, as it does to an ear that
+// has nothing else to do, and a storm stays further off. A loud bed gives way
+// to whatever stands in front, first of all in the octaves that tell what it
+// is, and stays open from one footstep to the next.
+fn bed(mut e: Engine, n: usize) {
+    let span = n.to_f32() * e.dt
+    let mut left = [0.0; BLOCK]
+    let mut right = [0.0; BLOCK]
+    nature.ambience(mut e.nature, e.stage, mut left[0usize..n], mut right[0usize..n], n, e.dt)
+    let mut power = 0.0
+    for i in 0usize..n {
+        power += left[i] * left[i] + right[i] * right[i]
+    }
+    e.murmur += (sqrt(0.5 * power / n.to_f32()) - e.murmur) * ease(span, 0.4)
+    let way = 0.34 * ramp(0.008, 0.03, e.murmur) * ramp(0.006, 0.03, e.front)
+    let weather = mix(1.2, 0.9, ramp(0.2, 0.8, e.stage[STORM]))
+    let goal = weather * (1.0 - way) * (1.0 - e.stage[CALM])
+    let old = e.bed
+    e.bed += (goal - old) * ease(span, 0.06)
+    let step = (e.bed - old) / n.to_f32()
+    let open = 0.7 * ramp(0.004, 0.013, e.murmur) * ramp(0.003, 0.011, e.front)
+    let shut = e.dip
+    e.dip += (open - shut) * ease(span, if open > shut {
+        0.03
+    } else {
+        1.5
+    })
+    let part = (e.dip - shut) / n.to_f32()
+    let speech = tune(SPEECH, 0.5, e.dt)
+    // Dripping water wakes the cave too.
+    let share = 0.45 * e.ear.burial
+    for i in 0usize..n {
+        let y = vec2(left[i], right[i])
+        let middle = vec2(pass(mut e.parting[0], speech, y.x).y, pass(mut e.parting[1], speech, y.y).y)
+        let x = (y - middle * (shut + part * i.to_f32())) * (old + step * i.to_f32())
+        e.bus.left[i] = x.x
+        e.bus.right[i] = x.y
+        e.bus.hall_left[i] = x.x * share
+        e.bus.hall_right[i] = x.y * share
+    }
+}
+
+fn block(mut e: Engine, n: usize) {
+    let span = n.to_f32() * e.dt
+    follow(mut e, span)
+    space.clear(mut e.bus)
+    bed(mut e, n)
+    fire(mut e, n)
+    let mut desk = [0.0; BLOCK]
+    voices(mut e, mut desk, n)
+    let mut near = [0.0; BLOCK]
+    foley.live(mut e.pulse, e.stage, e.ear.submerged, mut near[0usize..n], e.dt)
+    for i in 0usize..n {
+        e.bus.left[i] += near[i]
+        e.bus.right[i] += near[i]
+    }
+    space.resound(mut e.room, e.ear, mut e.bus, n, e.dt)
+    let old = 1.0 - BACKDROP * e.aside
+    e.aside += (e.stage[PAGE] - e.aside) * ease(span, 0.03)
+    let step = (1.0 - BACKDROP * e.aside - old) / n.to_f32()
+    for i in 0usize..n {
+        let world = old + step * i.to_f32()
+        e.bus.left[i] = (e.bus.left[i] + e.release.x) * world + desk[i]
+        e.bus.right[i] = (e.bus.right[i] + e.release.y) * world + desk[i]
+        e.release = e.release * (1.0 - 400.0 * e.dt)
+    }
+    master.finish(mut e.master, mut e.bus.left[0usize..n], mut e.bus.right[0usize..n], e.dt)
+}
+
+/// Left channel, then right channel, `frames` each.
+@export("render")
+pub fn render(mut e: Engine, mut out: [f32], frames: i32) {
+    let total = frames.to_usize()
+    let mut done = 0usize
+    while done < total {
+        let n = min(BLOCK, total - done)
+        block(mut e, n)
+        for i in 0usize..n {
+            out[done + i] = e.bus.left[i]
+            out[total + done + i] = e.bus.right[i]
+        }
+        done += n
+    }
+}
+
+fn seated(state: State, gain: f32) -> Slot {
+    Slot {
+        state,
+        wait: 0.0,
+        emitter: -1,
+        offset: vec3(0.0),
+        drift: vec3(0.0),
+        flat: false,
+        animal: false,
+        spoken: false,
+        gain,
+        source: space.source(vec3(4.0, 0.0, 0.0), gain, 1.0, 1.0),
+    }
+}
+
+test "a full house gives up its faintest sound and never a louder one" {
+    let ear = Ear {
+        at: vec3(0.0),
+        front: vec2(0.0, -1.0),
+        floor: -1.7,
+        burial: 0.0,
+        canopy: 0.0,
+        submerged: 0.0,
+        vault: 0.0,
+    }
+    let mut slots = [seated(State.Live, 1.0), seated(State.Live, 0.2), seated(State.Live, 0.6)]
+    let worth = space.promise(slots[2usize].source, ear)
+    assert vacate(slots, ear, worth) == 1usize
+    assert vacate(slots, ear, worth * 0.1) == 3usize
+    slots[0usize].state = State.Hushed
+    assert vacate(slots, ear, worth * 0.1) == 0usize
+    slots[2usize].state = State.Free
+    assert vacate(slots, ear, worth * 0.1) == 2usize
+}
+
+test "a broken number never reaches the engine" {
+    let nothing = 0.0
+    assert sane(-300.0)
+    assert !sane(nothing / nothing)
+    assert !sane(1.0 / nothing)
+}
+
+test "animals fall silent alone" {
+    let mut stage = [0.0; STAGE]
+    assert share(stage, true) == 1.0
+    stage[TAME] = 1.0
+    assert share(stage, true) == 0.0
+    assert share(stage, false) == 1.0
+}

@@ -1,0 +1,189 @@
+//! A wood fire. Three things make its sound. Flames lap: hot gas gathers,
+//! breaks away and gathers again, so the roar is never level. Water and
+//! resin trapped in the wood burst the fibres around them, in flurries with
+//! quiet between. Damp ends sigh steam. After Farnell, "Designing Sound".
+
+use crate.nature.dsp.{Filter, Tone, tune, pass, noise, chance, between, wave, drift, strikes, ramp}
+
+/// One fibre giving way.
+@copy
+struct Snap {
+    wait: i32,
+    left: i32,
+    force: f32,
+    fall: f32,
+    tone: Tone,
+    ring: Filter,
+}
+
+@copy
+struct Side {
+    roar: Filter,
+    rush: Filter,
+    steam: Filter,
+    snaps: [Snap; 5],
+    next: usize,
+}
+
+/// Heard as two sides of one hearth. Zeroed memory is a valid start.
+pub struct Hearth {
+    seed: u32,
+    draught: vec3,
+    puff: f32,
+    damp: f32,
+    /// Loudness of the flames, gliding between blocks.
+    lap: f32,
+    before: f32,
+    /// Seconds left of a flurry or, below zero, of the quiet after it.
+    flurry: f32,
+    vigour: f32,
+    resin: f32,
+    sides: [Side; 2],
+}
+
+fn snap(mut h: Hearth, dt: f32, hz: f32, q: f32, soft: f32, force: f32) {
+    let side = if chance(mut h.seed) < 0.5 {
+        0usize
+    } else {
+        1usize
+    }
+    let slot = h.sides[side].next
+    h.sides[side].snaps[slot] = Snap {
+        wait: (chance(mut h.seed) * 0.0025 / dt).trunc_i32(),
+        left: ((7.0 * soft + 2.2 * q / hz) / dt).trunc_i32(),
+        force,
+        fall: 1.0 - min(0.5, dt / soft),
+        tone: tune(hz, q, dt),
+        ring: Filter { band: 0.0, low: 0.0 },
+    }
+    h.sides[side].next = (slot + 1usize) % 5usize
+}
+
+// Most fibres are thin and a few are not.
+fn crack(mut h: Hearth, dt: f32) {
+    let u = chance(mut h.seed)
+    let force = 0.09 / (0.05 + u)
+    let hz = between(1500.0, 5200.0, mut h.seed) / (1.0 + 0.25 * force)
+    let q = between(1.1, 3.0, mut h.seed)
+    let soft = between(0.0005, 0.0018, mut h.seed)
+    snap(mut h, dt, hz, q, soft, 1.3 * force)
+}
+
+/// Advance what both sides share.
+pub fn fan(mut h: Hearth, span: f32, dt: f32) {
+    if h.seed == 0u32 {
+        h.seed = 5540311u32
+        h.resin = 4.0
+    }
+    drift(mut h.draught.x, 0.45, span, mut h.seed)
+    drift(mut h.draught.y, 1.9, span, mut h.seed)
+    drift(mut h.draught.z, 14.0, span, mut h.seed)
+    drift(mut h.damp, 0.35, span, mut h.seed)
+    // A small fire sheds a puff of flame about twice a second.
+    h.puff += span * (1.9 + 0.5 * h.draught.y)
+    h.puff -= h.puff.floor()
+    h.before = h.lap
+    h.lap = exp2(clamp(0.21 * h.draught.x + 0.18 * h.draught.y, -0.9, 0.8)) * (1.0 + 0.14 * wave(h.puff) + 0.09 * clamp(h.draught.z, -2.5, 2.5))
+    h.flurry -= span
+    if h.flurry < 0.0 && h.vigour > 0.0 {
+        h.vigour = 0.0
+        h.flurry = between(1.0, 4.2, mut h.seed)
+    } else if h.flurry < 0.0 {
+        h.vigour = between(5.0, 30.0, mut h.seed)
+        h.flurry = between(0.25, 1.6, mut h.seed)
+    }
+    if strikes(0.35 + h.vigour, span, mut h.seed) {
+        crack(mut h, dt)
+    }
+    h.resin -= span
+    if h.resin <= 0.0 {
+        // A pocket of resin bursts deep in a log and throws sparks.
+        let deep = between(330.0, 760.0, mut h.seed)
+        let force = between(0.55, 1.0, mut h.seed)
+        snap(mut h, dt, deep, 1.5, 0.006, 0.8 * force)
+        snap(mut h, dt, 5.3 * deep, 1.2, 0.0016, 1.1 * force)
+        h.vigour = between(18.0, 45.0, mut h.seed)
+        h.flurry = between(0.2, 0.7, mut h.seed)
+        h.resin = between(5.0, 15.0, mut h.seed)
+    }
+}
+
+pub fn burn(mut h: Hearth, side: usize, mut data: [f32], dt: f32) {
+    let mut s = h.sides[side]
+    let mut seed = h.seed
+    let mut lap = h.before
+    let step = (h.lap - h.before) / data.len().to_f32()
+    let deep = tune(130.0 + 70.0 * h.lap, 0.6, dt)
+    let quick = tune(480.0 + 260.0 * h.lap, 0.5, dt)
+    let thin = tune(4200.0, 0.55, dt)
+    let sigh = 0.0022 * ramp(0.4, 2.2, h.damp)
+    for i in 0usize..data.len() {
+        let x = noise(mut seed)
+        data[i] += 0.17 * lap * pass(mut s.roar, deep, x).y + lap * lap * 0.03 * pass(mut s.rush, quick, x).x + sigh * pass(mut s.steam, thin, noise(mut seed)).y
+        lap += step
+    }
+    for k in 0usize..s.snaps.len() {
+        let mut c = s.snaps[k]
+        if c.left <= 0 {
+            continue
+        }
+        for i in 0usize..data.len() {
+            if c.wait > 0 {
+                c.wait -= 1
+                continue
+            }
+            data[i] += pass(mut c.ring, c.tone, noise(mut seed) * c.force).y
+            c.force *= c.fall
+            c.left -= 1
+        }
+        s.snaps[k] = c
+    }
+    h.seed = seed
+    h.sides[side] = s
+}
+
+test "a fire laps, snaps and stays within scale" {
+    let rest = Filter { band: 0.0, low: 0.0 }
+    let snap = Snap {
+        wait: 0,
+        left: 0,
+        force: 0.0,
+        fall: 0.0,
+        tone: tune(1000.0, 1.0, 1.0 / 48000.0),
+        ring: rest,
+    }
+    let side = Side { roar: rest, rush: rest, steam: rest, snaps: [snap; 5], next: 0usize }
+    let mut h = Hearth {
+        seed: 0u32,
+        draught: vec3(0.0),
+        puff: 0.0,
+        damp: 0.0,
+        lap: 0.0,
+        before: 0.0,
+        flurry: 0.0,
+        vigour: 0.0,
+        resin: 0.0,
+        sides: [side; 2],
+    }
+    let mut quiet = 9.0
+    let mut loud = 0.0
+    let mut peak = 0.0
+    for part in 0usize..40usize {
+        let mut power = 0.0
+        for _ in 0usize..94usize {
+            let mut data = [0.0; 128]
+            fan(mut h, 128.0 / 48000.0, 1.0 / 48000.0)
+            burn(mut h, 0usize, mut data, 1.0 / 48000.0)
+            for x in data {
+                power += x * x
+                peak = max(peak, abs(x))
+            }
+        }
+        if part > 0usize {
+            quiet = min(quiet, power)
+            loud = max(loud, power)
+        }
+    }
+    assert loud > 4.0 * quiet
+    assert peak > 0.05 && peak < 1.5
+}

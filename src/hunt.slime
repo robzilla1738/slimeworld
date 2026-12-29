@@ -1,13 +1,17 @@
 //! Balanced throwing spears. Use a swept tip, not an instantaneous ray.
 //! Dropped shafts anchor to the struck surface until picked up or weathered.
 
-use sandbox.{Game, Tree, Input, trajectory}
+use sandbox.{Game, Tree, Input, ground, trajectory, view}
 
-use crate.wildlife.{pierce, Wild, oval}
+use cues.{DRAW, HANDLE, LODGE, SELF, SHALLOWS, SPLASH}
 
-use crate.sound.{Sound, strike_sound}
+use crate.wildlife.{pierce, Wild}
 
-use crate.mesh.{Mesh}
+use crate.sound.{Sound, emit, play, swing}
+
+use crate.mesh.{Mesh, vertex, face}
+
+use crate.valley.{ramp}
 
 use crate.paint.{rect, arc, text, GOLD, WHITE, INK}
 
@@ -61,6 +65,10 @@ pub fn update(mut s: Hunt, mut g: Game, mut input: Input, mut sound: Sound, down
     if down && s.windup == 0.0 {
         input.mine = false
         input.place = false
+        if !s.held {
+            let hand = g.eye + vec3(0.3 * g.yaw.cos(), -0.2, 0.3 * g.yaw.sin())
+            emit(mut sound, DRAW, SELF, hand, 0.8, 1.0, 1.0)
+        }
         s.held = true
         s.draw = min(1.0, s.draw + dt * 1.39)
         return 0
@@ -78,7 +86,7 @@ pub fn update(mut s: Hunt, mut g: Game, mut input: Input, mut sound: Sound, down
     let dir = vec3(sin(g.yaw) * cos(g.pitch), sin(g.pitch), -cos(g.yaw) * cos(g.pitch))
     let speed = dir * (10.0 + 22.0 * s.draw) + vec3(0.0, 0.82, 0.0)
     s.ammo[s.next] = Spear {
-        p: g.eye,
+        p: view(g),
         speed,
         power: s.draw,
         life: 42.0,
@@ -93,7 +101,7 @@ pub fn update(mut s: Hunt, mut g: Game, mut input: Input, mut sound: Sound, down
     s.pause = 0.47
     s.held = false
     s.draw = 0.0
-    strike_sound(mut sound, 0, 4)
+    swing(mut sound, 0.14, 0.4)
     90
 }
 
@@ -110,24 +118,89 @@ pub fn advance(mut s: Hunt, mut w: Wild, mut g: Game, h: [f32], trees: [Tree], m
                 g.stock[3] += 1
                 arrow.life = 0.0
                 event = 91
+                play(mut sound, HANDLE, 3)
             }
         } else {
             let start = arrow.p
             arrow.speed.y -= dt * 9.81
             let delta = arrow.speed * dt
-            let t = trajectory(g, h, trees, start, start + delta)
-            arrow.p = start + delta * t
-            if pierce(mut w, mut sound, start, arrow.p, arrow.power) {
+            let flight = trajectory(g, h, trees, start, start + delta)
+            arrow.p = start + delta * flight.reach
+            let sunk = arrow.p.y < 0.0 && ground(h, arrow.p.x, arrow.p.z) < 0.0
+            if sunk && start.y >= 0.0 {
+                let surface = mix(start, arrow.p, start.y / (start.y - arrow.p.y))
+                emit(mut sound, SPLASH, -1, surface, 0.9, 0.3, 0.0)
+            }
+            if pierce(mut w, start, arrow.p, arrow.power) {
                 arrow.life = 0.0
                 event = 92
-            } else if t < 1.0 {
+            } else if flight.reach < 1.0 {
                 arrow.stuck = true
-                strike_sound(mut sound, 2, 0)
+                // What lies under water swallows the blow.
+                if !sunk {
+                    emit(mut sound, LODGE, -1, arrow.p, 1.0, 1.0, flight.surface.to_f32())
+                }
             }
         }
         s.ammo[i] = arrow
     }
     event
+}
+
+const SHAFT: f32 = 45.0
+
+const SIDES: usize = 8
+
+// Stations along a turned piece and their share of its full width.
+const TURNING: [vec2; 4] = [vec2(0.105, 0.697), vec2(0.34, 1.0), vec2(0.632, 0.96), vec2(0.884, 0.639)]
+
+// A slender piece turned on a lathe, pointed at both ends and darker below.
+fn oval(mut v: [f32], mut ids: [u32], mut m: Mesh, a: vec3, b: vec3, width: f32, depth: f32, color: vec3) {
+    let length = (b - a).len()
+    let x = (b - a) / length
+    let z = cross(x, if abs(x.y) > 0.985 {
+        vec3(0.0, 0.0, 1.0)
+    } else {
+        vec3(0.0, 1.0, 0.0)
+    }).normalize()
+    let y = cross(z, x)
+    let base = m.vertex
+    vertex(mut v, mut m, a, -x, vec4(SHAFT, color))
+    vertex(mut v, mut m, b, x, vec4(SHAFT, color))
+    for j in 0usize..TURNING.len() {
+        let before = if j == 0usize {
+            vec2(0.0)
+        } else {
+            TURNING[j - 1usize]
+        }
+        let after = if j + 1usize == TURNING.len() {
+            vec2(1.0, 0.0)
+        } else {
+            TURNING[j + 1usize]
+        }
+        let slope = (after.y - before.y) / ((after.x - before.x) * length)
+        let start = m.vertex
+        for i in 0usize..SIDES {
+            let angle = 0.78539816 * i.to_f32()
+            let up = angle.cos()
+            let side = angle.sin()
+            let ring = y * (up * depth) + z * (side * width)
+            let n = (y * (up * width) + z * (side * depth) - x * (slope * width * depth)).normalize()
+            let shade = mix(0.79, 1.0, ramp(-0.76, -0.12, up)) * (1.0 - 0.16 * abs(up))
+            vertex(mut v, mut m, a + x * (TURNING[j].x * length) + ring * TURNING[j].y, n, vec4(SHAFT, color * shade))
+            let k = start + i
+            let next = start + (i + 1usize) % SIDES
+            if j == 0usize {
+                face(mut ids, mut m, base, next, k)
+            } else {
+                face(mut ids, mut m, k - SIDES, next - SIDES, k)
+                face(mut ids, mut m, k, next - SIDES, next)
+            }
+            if j + 1usize == TURNING.len() {
+                face(mut ids, mut m, base + 1usize, k, next)
+            }
+        }
+    }
 }
 
 pub fn shafts(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Hunt) {

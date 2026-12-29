@@ -1,0 +1,349 @@
+//! What dogs of every size share: pricked ears, a wet nose, a mouth that
+//! opens on teeth and tongue, and feet of four toes on leathery pads.
+
+use anatomy.{HEAD, JAW, EAR_L, EYE_L, LID_L, slit}
+
+use crate.{Model, Paint, STRIDE, put, triangle, SKIN, HORN, MOUTH, IVORY}
+
+use crate.flesh.{Flesh, Lobe, lobe, add, pair}
+
+use crate.growth.{sweep, eyeball, lid}
+
+/// Tag of the bare leather of the nose.
+pub const NOSE: i32 = 1
+
+fn lattice(x: i32, y: i32, z: i32) -> f32 {
+    let mut h = x.wrapping_mul(374761393).wrapping_add(y.wrapping_mul(668265263)).wrapping_add(z.wrapping_mul(1274126177))
+    h = (h ^ h >> 13u32).wrapping_mul(1103515245)
+    ((h ^ h >> 16u32) & 65535).to_f32() / 65535.0
+}
+
+/// Smooth noise from 0 to 1 with one feature per unit of length.
+pub fn noise(p: vec3) -> f32 {
+    let c = vec3(floor(p.x), floor(p.y), floor(p.z))
+    let q = p - c
+    let u = q * q * (vec3(3.0) - q * 2.0)
+    let x = c.x.trunc_i32()
+    let y = c.y.trunc_i32()
+    let z = c.z.trunc_i32()
+    let mut sum = 0.0
+    for i in 0..8 {
+        let a = i & 1
+        let b = i >> 1u32 & 1
+        let d = i >> 2u32
+        let wx = if a == 1 {
+            u.x
+        } else {
+            1.0 - u.x
+        }
+        let wy = if b == 1 {
+            u.y
+        } else {
+            1.0 - u.y
+        }
+        let wz = if d == 1 {
+            u.z
+        } else {
+            1.0 - u.z
+        }
+        sum += lattice(x + a, y + b, z + d) * wx * wy * wz
+    }
+    sum
+}
+
+// Tip of each toe ahead of the middle of the foot, its sideways splay and its
+// radius, for a forepaw nine centimetres long.
+const TOES: [vec3; 4] = [vec3(0.013, -0.0285, 0.0118), vec3(0.03, -0.0118, 0.013), vec3(0.03, 0.0118, 0.013), vec3(0.013, 0.0285, 0.0118)]
+
+/// Feet and shins stand so close together that they must not hold each other.
+pub const APART: f32 = 0.35
+
+/// Four arched toes over their pads. `sole` is the middle of the right foot.
+pub fn paw(mut f: Flesh, sole: vec3, k: f32, bone: usize) {
+    let at = |x: f32, y: f32, z: f32| sole + vec3(x, y, z) * k
+    for i in 0usize..4usize {
+        let toe = TOES[i]
+        // Up to the knuckle, then down to the pad.
+        pair(mut f, Lobe { hold: APART, blend: 0.007 * k, ..lobe(at(toe.x - 0.043, 0.038, toe.y * 0.55), at(toe.x - 0.017, 0.031, toe.y * 0.94), 0.0125 * k, toe.z * k, bone, bone) })
+        pair(mut f, Lobe { hold: APART, blend: 0.0055 * k, ..lobe(at(toe.x - 0.017, 0.031, toe.y * 0.94), at(toe.x + 0.001, 0.0155, toe.y), toe.z * k, toe.z * 0.94 * k, bone, bone) })
+        pair(mut f, Lobe { hold: APART, blend: 0.003 * k, ..lobe(at(toe.x - 0.007, 0.0088, toe.y), at(toe.x + 0.002, 0.0088, toe.y * 1.02), 0.0088 * k, 0.0085 * k, bone, bone) })
+    }
+    pair(mut f, Lobe { hold: APART, blend: 0.012 * k, ..lobe(at(-0.036, 0.042, 0.004), at(-0.032, 0.02, 0.006), 0.015 * k, 0.0125 * k, bone, bone) })
+    pair(mut f, Lobe { hold: APART, blend: 0.004 * k, ..lobe(at(-0.031, 0.0125, -0.0125), at(-0.031, 0.0125, 0.0125), 0.0125 * k, 0.0125 * k, bone, bone) })
+    pair(mut f, Lobe { hold: APART, blend: 0.006 * k, ..lobe(at(-0.03, 0.0125, 0.0), at(-0.016, 0.0115, 0.0), 0.0125 * k, 0.0115 * k, bone, bone) })
+}
+
+pub fn claws(mut m: Model, sole: vec3, k: f32, bone: usize) {
+    let horn = Paint { color: vec3(0.024, 0.019, 0.016), length: 0.0, lay: vec3(1.0, 0.0, 0.0), kind: HORN }
+    for i in 0usize..4usize {
+        let toe = TOES[i]
+        let at = |x: f32, y: f32, r: f32| vec4(sole + vec3(toe.x + x, y, toe.y * (1.0 + x * 3.0)) * k, r * k)
+        sweep(mut m, bone, [at(0.005, 0.0185, 0.0042), at(0.0135, 0.0165, 0.004), at(0.0195, 0.0115, 0.003), at(0.0225, 0.0062, 0.0011)], 7usize, 3usize, 0.0, horn)
+    }
+}
+
+/// Leathery nose with comma-shaped nostrils. `tip` is its foremost point.
+pub fn nose(mut f: Flesh, tip: vec3, k: f32) {
+    let at = |x: f32, y: f32, z: f32| tip + vec3(x, y, z) * k
+    add(mut f, Lobe { blend: 0.005 * k, hold: 0.05, tag: NOSE, ..lobe(at(-0.0115, 0.003, -0.0068), at(-0.0115, 0.003, 0.0068), 0.0112 * k, 0.0112 * k, HEAD, HEAD) })
+    pair(mut f, Lobe { blend: 0.005 * k, hold: 0.05, tag: NOSE, ..lobe(at(-0.0125, -0.001, 0.0125), at(-0.019, -0.002, 0.0145), 0.0062 * k, 0.0045 * k, HEAD, HEAD) })
+    pair(mut f, Lobe { blend: 0.0015 * k, carve: true, ..lobe(at(0.003, 0.0025, 0.008), at(-0.014, 0.004, 0.0095), 0.0043 * k, 0.0034 * k, HEAD, HEAD) })
+    pair(mut f, Lobe { blend: 0.0015 * k, carve: true, ..lobe(at(-0.003, -0.0005, 0.0115), at(-0.014, -0.0035, 0.022), 0.0021 * k, 0.0014 * k, HEAD, HEAD) })
+}
+
+/// The parting of the lips in the plane of symmetry, from its corner to the
+/// gums of the front teeth. Keep it level, or coarse triangles bridge it.
+@copy
+pub struct Mouth {
+    pub corner: vec3,
+    pub front: vec3,
+}
+
+/// Part the jaws. The gap is closed again by the margins of the lips.
+pub fn gape(mut f: Flesh, w: Mouth, k: f32) {
+    let along = w.front - w.corner
+    add(mut f, Lobe { axis: vec3(0.0, 1.0, 0.0), squash: 0.06, blend: 0.002 * k, carve: true, ..lobe(w.corner + along * 0.3, w.corner + along * 1.4, 0.042 * k, 0.042 * k, HEAD, HEAD) })
+}
+
+/// Tongue and teeth. With the mouth shut they are buried in the other jaw.
+pub fn bite(mut m: Model, w: Mouth, k: f32) {
+    let ivory = Paint {
+        color: vec3(0.55, 0.5, 0.38),
+        length: 0.0,
+        lay: vec3(0.0, 1.0, 0.0),
+        kind: IVORY,
+    }
+    let flesh = Paint {
+        color: vec3(0.24, 0.07, 0.065),
+        length: 0.0,
+        lay: vec3(1.0, 0.0, 0.0),
+        kind: MOUTH,
+    }
+    for jaw in 0usize..2usize {
+        let (bone, up, ahead) = if jaw == 0usize {
+            (HEAD, 1.0, 0.0)
+        } else {
+            (JAW, -1.0, 0.0065)
+        }
+        for side in 0usize..2usize {
+            let s = side.to_f32() * 2.0 - 1.0
+            let tooth = |x: f32, z: f32, tall: f32, wide: f32| {
+                let gum = w.front + vec3(x, 0.0022 * up, z * s) * k
+                let tip = gum + vec3(-0.12 * tall, -up * tall, 0.0) * k
+                [vec4(gum + vec3(0.0, 0.003 * up * k, 0.0), wide * k), vec4(mix(gum, tip, 0.5) + vec3(0.12 * tall * k, 0.0, 0.0), wide * 0.72 * k), vec4(tip, 0.0006 * k)]
+            }
+            sweep(mut m, bone, tooth(ahead - 0.013, 0.0125, 0.017, 0.0036), 7usize, 3usize, 0.0, ivory)
+            for i in 0usize..3usize {
+                let t = i.to_f32()
+                sweep(mut m, bone, tooth(ahead - 0.0008 * t * t, 0.0022 + t * 0.0038, 0.0062, 0.0021), 5usize, 2usize, 0.0, ivory)
+            }
+            for i in 0usize..5usize {
+                let t = i.to_f32() / 4.0
+                sweep(mut m, bone, tooth(ahead * 0.5 - 0.024 - t * 0.04, 0.0135 + t * 0.009, 0.006 + 0.006 * t, 0.0034 + 0.0022 * t), 5usize, 2usize, 0.0, ivory)
+            }
+        }
+    }
+    let base = m.vertices.to_u32()
+    for r in 0usize..9usize {
+        let t = r.to_f32() / 8.0
+        let mid = mix(w.corner, w.front, t * 1.12 - 0.26) - vec3(0.0, 0.0015 * k, 0.0)
+        let wide = 0.0125 * k * sqrt(1.0 - pow(t, 5.0))
+        for i in 0usize..10usize {
+            let a = i.to_f32() * 0.62831853
+            // A furrow runs down the middle.
+            let y = a.sin() * 0.0042 * k - 0.001 * k * exp(-a.cos() * a.cos() * 9.0)
+            let n = vec3(0.15, a.sin(), a.cos() * 0.5).normalize()
+            put(mut m, mid + vec3(0.0, y, a.cos() * wide), n, vec4(JAW.to_f32(), 0.0, 0.0, 0.0), vec4(1.0, 0.0, 0.0, 0.0), 0.55 + 0.4 * t, flesh)
+            if r > 0usize {
+                let j = (i + 1usize) % 10usize
+                let at = base + (r * 10usize).to_u32()
+                triangle(mut m, at + i.to_u32(), at - 10u32 + j.to_u32(), at - 10u32 + i.to_u32())
+                triangle(mut m, at + i.to_u32(), at + j.to_u32(), at - 10u32 + j.to_u32())
+            }
+        }
+    }
+}
+
+/// Seat the right eye in a bulge of lid with an almond opening that slants
+/// down to the tear duct.
+pub fn socket(mut f: Flesh, eye: vec3, radius: f32, gaze: vec3, slant: f32) {
+    let look = gaze.normalize()
+    let (along, up) = slit(gaze, slant)
+    pair(mut f, Lobe { blend: radius * 0.9, hold: 0.2, ..lobe(eye, eye + look * (radius * 0.1), radius * 1.14, radius * 1.1, HEAD, HEAD) })
+    pair(mut f, Lobe { axis: up, squash: 0.6, blend: radius * 0.12, carve: true, ..lobe(eye + look * (radius * 0.3), eye + look * (radius * 2.0), radius * 0.92, radius * 1.0, HEAD, HEAD) })
+    pair(mut f, Lobe { blend: radius * 0.12, carve: true, ..lobe(eye + look * (radius * 0.9) + along * (radius * 0.7), eye + look * (radius * 0.8) + along * (radius * 1.1), radius * 0.2, radius * 0.12, HEAD, HEAD) })
+}
+
+pub fn eyes(mut m: Model, eye: vec3, radius: f32, gaze: vec3, slant: f32, iris: vec3, fur: vec3, rim: Paint) {
+    let look = gaze.normalize()
+    let (along, up) = slit(gaze, slant)
+    let mut edge = [vec4(0.0); 13]
+    for i in 0usize..13usize {
+        let a = i.to_f32() * 0.5235988
+        // Both corners pinch, the inner one into the tear duct.
+        let x = a.cos()
+        let y = a.sin() * (1.0 - 0.32 * pow(abs(x), 3.0))
+        let reach = if x > 0.0 {
+            1.04
+        } else {
+            0.92
+        }
+        // The brow weighs on the upper lid.
+        let off = along * (x * reach) + up * (y * if y > 0.0 {
+            0.47
+        } else {
+            0.57
+        })
+        let depth = sqrt(max(0.05, 1.2 - off.len_sq()))
+        edge[i] = vec4(eye + (off + look * depth) * radius, radius * 0.13)
+    }
+    for side in 0usize..2usize {
+        let flip = vec3(1.0, 1.0, side.to_f32() * 2.0 - 1.0)
+        eyeball(mut m, EYE_L + side, eye * flip, radius, gaze * flip, iris)
+        lid(mut m, LID_L + side, eye * flip, radius, gaze * flip, slant, fur)
+        let mut path = edge
+        for i in 0usize..13usize {
+            path[i] = vec4(edge[i].xyz * flip, edge[i].w)
+        }
+        sweep(mut m, HEAD, path, 6usize, 2usize, 0.0, rim)
+    }
+}
+
+/// Black margins that close the lips. `outline` gives the distance along the
+/// muzzle, its half width and the thickness of the margin at five points from
+/// the corner of the mouth to its middle.
+pub fn lips(mut m: Model, w: Mouth, outline: [vec3; 5]) {
+    let black = Paint { color: vec3(0.012, 0.01, 0.01), length: 0.0, lay: vec3(1.0, 0.0, 0.0), kind: SKIN }
+    let hide = m.vertices
+    for up in [1.0, -1.0] {
+        // The lower lip shuts just inside the upper one.
+        let inset = 0.965 + 0.035 * up
+        let mut path = [vec4(0.0); 9]
+        for i in 0usize..5usize {
+            let o = outline[i]
+            path[i] = vec4(mix(w.corner.x, o.x, inset), w.corner.y + 0.85 * up * o.z, o.y * inset, o.z)
+            path[8usize - i] = path[i] * vec4(1.0, 1.0, -1.0, 1.0)
+        }
+        let first = m.vertices
+        sweep(mut m, HEAD, path, 7usize, 4usize, 0.0, black)
+        for ring in 0usize..33usize {
+            follow(mut m, first + ring * 7usize, w.corner.y + 2.6 * up * outline[2].z, hide)
+        }
+    }
+}
+
+// Let a ring of seven vertices move with the hide above or below it.
+fn follow(mut m: Model, ring: usize, y: f32, hide: usize) {
+    let x = m.vertex[ring * STRIDE]
+    let z = m.vertex[ring * STRIDE + 2usize]
+    let mut best = 0usize
+    let mut near = 1.0
+    for i in 0usize..hide {
+        let at = i * STRIDE
+        let d = (vec3(m.vertex[at], m.vertex[at + 1usize], m.vertex[at + 2usize]) - vec3(x, y, z)).len_sq()
+        if d < near {
+            near = d
+            best = at
+        }
+    }
+    for i in ring..ring + 7usize {
+        for k in 6usize..13usize {
+            m.vertex[i * STRIDE + k] = m.vertex[best + k]
+        }
+    }
+}
+
+/// A pricked ear: a leaf of gristle bent into a cup.
+@copy
+pub struct Ear {
+    /// Middle of the base and the tip of the right ear.
+    pub root: vec3,
+    pub tip: vec3,
+    /// Where the hollow of the cup looks.
+    pub face: vec3,
+    /// Half the width at its widest, how deep the cup is, and how much of the
+    /// width is gone at the tip: 0 leaves it round, 1 makes it a spike.
+    pub width: f32,
+    pub depth: f32,
+    pub taper: f32,
+}
+
+fn leaf(e: Ear, u: f32, v: f32) -> vec3 {
+    let rise = e.tip - e.root
+    let up = rise.normalize()
+    let across = cross(up, e.face).normalize()
+    let face = cross(across, up)
+    let round = sqrt(max(0.0, 1.0 - pow(v, 3.0))) * (1.0 - e.taper * v)
+    let x = u.cos()
+    let thick = e.width * (0.05 + 0.06 * (1.0 - v))
+    e.root + rise * v + across * (x * e.width * round * (0.86 + 0.5 * v * (1.0 - v))) - face * (e.depth * (1.0 - 0.75 * v) * (1.0 - x * x) * round + thick * u.sin() * round)
+}
+
+/// `back` covers the outside, `lining` the cup and `fringe` its rim.
+pub fn ears(mut m: Model, e: Ear, back: Paint, lining: Paint, fringe: Paint) {
+    for side in 0usize..2usize {
+        let flip = vec3(1.0, 1.0, side.to_f32() * 2.0 - 1.0)
+        let base = m.vertices.to_u32()
+        for r in 0usize..15usize {
+            let v = r.to_f32() / 14.0
+            for i in 0usize..24usize {
+                let u = i.to_f32() * 0.26179939
+                let p = leaf(e, u, v)
+                let n = cross(leaf(e, u + 0.05, min(v, 0.97)) - leaf(e, u - 0.05, min(v, 0.97)), leaf(e, u, min(v, 0.97) + 0.02) - leaf(e, u, min(v, 0.97) - 0.02)).normalize()
+                let outer = smoothstep(-0.1, 0.1, u.sin())
+                let edge = pow(abs(u.cos()), 6.0)
+                let face = blend(lining, back, outer)
+                let coat = blend(face, fringe, max(edge, smoothstep(0.86, 1.0, v)) * (1.0 - 0.6 * outer))
+                let hold = smoothstep(-0.15, 0.3, v)
+                let open = mix(0.25 + 0.75 * smoothstep(0.0, 0.75, v), 1.0, max(outer, edge))
+                put(mut m, p * flip, n * flip, vec4((EAR_L + side).to_f32(), HEAD.to_f32(), 0.0, 0.0), vec4(hold, 1.0 - hold, 0.0, 0.0), open, Paint {
+                    lay: coat.lay * flip,
+                    ..coat,
+                })
+                if r > 0usize {
+                    let j = (i + 1usize) % 24usize
+                    let at = base + (r * 24usize).to_u32()
+                    let old = at - 24u32
+                    let (b, c) = if side == 1usize {
+                        (i.to_u32(), j.to_u32())
+                    } else {
+                        (j.to_u32(), i.to_u32())
+                    }
+                    triangle(mut m, at + b, old + b, old + c)
+                    triangle(mut m, at + b, old + c, at + c)
+                }
+            }
+        }
+    }
+}
+
+/// The paint a fraction `t` of the way from one to another.
+pub fn blend(a: Paint, b: Paint, t: f32) -> Paint {
+    Paint {
+        color: mix(a.color, b.color, t),
+        length: mix(a.length, b.length, t),
+        lay: mix(a.lay.normalize(), b.lay.normalize(), t),
+        kind: a.kind,
+    }
+}
+
+/// Stiff hairs that spread from the upper lip. `pad` is the front of the
+/// right whisker bed.
+pub fn whiskers(mut m: Model, pad: vec3, k: f32) {
+    let hair = Paint {
+        color: vec3(0.02, 0.018, 0.016),
+        length: 0.0,
+        lay: vec3(1.0, 0.0, 0.0),
+        kind: HORN,
+    }
+    for i in 0usize..18usize {
+        let flip = vec3(1.0, 1.0, (i % 2usize).to_f32() * 2.0 - 1.0)
+        let row = (i / 2usize % 3usize).to_f32()
+        let along = (i / 6usize).to_f32()
+        let root = pad + vec3(-0.011 * along - 0.004 * row, 0.0052 * row, 0.0028 * along - 0.0012 * row) * k
+        let reach = (0.034 + 0.013 * along + 0.004 * row) * k
+        let tip = root + vec3(-0.35 - 0.16 * along, 0.22 * row - 0.42, 0.95) * reach
+        let mid = mix(root, tip, 0.5) + vec3(0.02, 0.06, 0.03) * reach
+        sweep(mut m, HEAD, [vec4(root * flip, 0.0006 * k), vec4(mid * flip, 0.0004 * k), vec4(tip * flip, 0.0002 * k)], 3usize, 3usize, 0.0, hair)
+    }
+}

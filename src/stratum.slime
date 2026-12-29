@@ -5,7 +5,7 @@ use sandbox.{Game, ground, arrive}
 
 use sandbox.volume.{GRID, extent, natural, sample, density, opening}
 
-use crate.mesh.{Mesh, face, vertex, dripstone, cell}
+use crate.mesh.{Mesh, face, vertex, dripstone}
 
 use crate.frontier.{seed}
 
@@ -363,18 +363,6 @@ pub fn mesh(mut v: [f32], mut ids: [u32], g: Game, h: [f32]) -> i32 {
                     dripstone(mut v, mut ids, mut m, pin, -length, 0.14 + length * 0.083, key)
                 }
             }
-        }
-    }
-    if g.region_x == 0 && g.region_z == 0 && g.realm == 0 && (g.eye.xz - vec2(-137.0, -151.0)).len() < 56.0 {
-        for i in 0usize..441usize {
-            let point = vec2(-147.0, -161.0) + vec2((i % 21usize).to_f32(), (i / 21usize).to_f32())
-            let k = (point.y + 192.0).trunc_i32().to_usize() * 385usize + (point.x + 192.0).trunc_i32().to_usize()
-            let depth = clamp(23.94 - natural(h, k).x, 0.0, 6.0)
-            if i % 21usize < 20usize && i < 420usize {
-                let base = m.vertex
-                cell(mut ids, mut m, base, 21usize)
-            }
-            vertex(mut v, mut m, vec3(point.x, 23.94, point.y), vec3(0.0, 1.0, 0.0), vec4(54.0, depth, 0.0, 0.0))
         }
     }
     v[v.len() - 1usize] = m.vertex.to_f32()

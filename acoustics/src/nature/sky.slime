@@ -1,0 +1,323 @@
+//! Thunder. A discharge heats kilometres of crooked channel at once and
+//! every stretch of it sends out an N shaped shock. The nearest arrives
+//! first as a crack. The rest, from higher and farther along the cloud,
+//! keep arriving for many seconds, which is the roll. After Few (1969)
+//! and Ribner and Roy (1982).
+
+use crate.nature.dsp.{Bus, Filter, tune, pass, noise, chance, between, ramp}
+
+use crate.nature.air.{Air, pan}
+
+const SPEED: f32 = 343.0
+
+const CHANNEL: usize = 272
+
+const TEAR: usize = 368
+
+const SHOCKS: usize = 496
+
+@copy
+struct Shock {
+    /// Seconds after the first sound arrives.
+    at: f32,
+    level: f32,
+    width: f32,
+    rise: f32,
+    /// Horizontal direction in the frame of the strike. Short overhead.
+    from: vec2,
+}
+
+@copy
+struct Roll {
+    /// Seconds since the first sound arrived. Negative while it travels.
+    age: f32,
+    until: f32,
+    toward: vec2,
+    strokes: vec3,
+    shocks: [Shock; 496],
+}
+
+pub struct Sky {
+    pub seed: u32,
+    rolls: [Roll; 6],
+    /// A coarse sketch of the pressure to come, to learn where it peaks.
+    trace: [f32; 8192],
+    dull: vec2,
+    /// Recent loudness at each ear, and the haze of echoes it leaves.
+    heard: vec2,
+    murmur: [Filter; 2],
+}
+
+/// Points a second in the sketch of a roll.
+const TRACE: f32 = 1500.0
+
+const STROKE: [f32; 3] = [1.0, 0.62, 0.44]
+
+fn scatter(mut seed: u32) -> vec3 {
+    vec3(noise(mut seed), noise(mut seed), noise(mut seed))
+}
+
+/// Lightning strikes `away` metres from the listener and its sound sets out.
+/// Whatever the channel looks like, the loudest moment keeps a level that
+/// tells how far away it was. `force` scales it.
+pub fn discharge(mut sky: Sky, away: vec3, force: f32) {
+    let mut slot = 0usize
+    for i in 0usize..sky.rolls.len() {
+        if sky.rolls[i].until - sky.rolls[i].age < sky.rolls[slot].until - sky.rolls[slot].age {
+            slot = i
+        }
+    }
+    let distance = away.len()
+    let mut seed = sky.seed.wrapping_add((distance * 64.0).trunc_i32().to_u32()).wrapping_mul(0x9e3779b1u32) | 1u32
+    let near = max(distance, 90.0)
+    let close = ramp(1300.0, 260.0, near)
+    sky.rolls[slot].age = -distance / SPEED
+    sky.rolls[slot].toward = (away.xz + vec2(0.0, 0.001)).normalize()
+    let second = between(0.045, 0.12, mut seed)
+    let third = second + between(0.06, 0.24, mut seed)
+    sky.rolls[slot].strokes = vec3(0.0, if chance(mut seed) < 0.8 {
+        second
+    } else {
+        99.0
+    }, if chance(mut seed) < 0.5 {
+        third
+    } else {
+        99.0
+    })
+    // Climb from the ground to the charge, then wander through the cloud.
+    let base = between(1900.0, 4300.0, mut seed)
+    let reach = noise(mut seed)
+    let mut p = vec3(near, 0.0, 4.0)
+    let mut heading = vec3(noise(mut seed) * 0.4, noise(mut seed) * 0.4, 1.0).normalize()
+    let mut last = 0.0
+    for i in 0usize..CHANNEL {
+        let climbing = p.z < base
+        let stride = if climbing {
+            5.0 + 19.0 * min(1.0, p.z / 900.0)
+        } else {
+            46.0
+        }
+        let pull = if climbing {
+            vec3(0.0, 0.0, 0.34)
+        } else {
+            vec3(0.2 * reach, 0.24 * (1.0 - abs(reach)), (base - p.z) * 0.0008)
+        }
+        heading = (heading + scatter(mut seed) * 0.52 + pull).normalize()
+        p = p + heading * stride
+        let r = max(p.len(), 60.0)
+        let sight = p * (1.0 / r)
+        // Branches inside the cloud carry less current than the main stroke.
+        let current = if climbing {
+            1.0
+        } else {
+            0.45
+        }
+        // A stretch seen side on is heard at once and loudest. From afar
+        // whole bends of the channel arrive as one, so length counts in full.
+        let facing = 1.0 - dot(heading, sight) * dot(heading, sight)
+        let far = r * 0.001
+        // Miles of uneven air break one front into many, a little apart.
+        let astray = min(0.35, 0.02 * far * far) * chance(mut seed)
+        let at = 0.055 * close + max(0.0, r - near) / SPEED + astray
+        last = max(last, at)
+        sky.rolls[slot].shocks[i] = Shock {
+            at,
+            level: current * facing * between(0.35, 1.0, mut seed) * exp((1.0 - 0.5 * close) * log(stride * 0.05)) * exp(0.85 * log(near / r)),
+            width: (0.0032 + 0.0017 * far / (1.0 + 0.12 * far)) * between(0.6, 1.8, mut seed),
+            rise: 0.00012 + 0.0005 * far,
+            from: vec2(sight.x, sight.y),
+        }
+    }
+    // Ridges and valley walls hand the sound around for seconds more.
+    for i in TEAR..SHOCKS {
+        let source = sky.rolls[slot].shocks[(chance(mut seed) * (CHANNEL.to_f32() - 1.0)).trunc_i32().to_usize()]
+        let wander = 0.7 + 8.5 * chance(mut seed) * chance(mut seed)
+        let turn = scatter(mut seed)
+        last = max(last, source.at + wander)
+        sky.rolls[slot].shocks[i] = Shock {
+            at: source.at + wander,
+            level: source.level * 0.5 * exp(-0.31 * wander),
+            width: source.width * 1.6,
+            rise: source.rise + 0.0012 + 0.0008 * near * 0.001,
+            from: vec2(turn.x, turn.y) * 0.75,
+        }
+    }
+    for i in CHANNEL..TEAR {
+        sky.rolls[slot].shocks[i].level = 0.0
+    }
+    let level = force * 0.9 * exp(-0.42 * log(near * (1.0 / 240.0)))
+    let balance = level / loudest(mut sky, slot)
+    for i in 0usize..SHOCKS {
+        sky.rolls[slot].shocks[i].level *= balance
+    }
+    // Nearby, the crooked detail of the channel rips like canvas.
+    for i in CHANNEL..TEAR {
+        let u = (i - CHANNEL).to_f32() / (TEAR - CHANNEL).to_f32()
+        sky.rolls[slot].shocks[i] = Shock {
+            at: 0.31 * u * u + 0.012 * chance(mut seed),
+            level: level * close * (0.25 + 0.75 * chance(mut seed)) * (1.0 - 0.8 * u) * 2.2,
+            width: between(0.0004, 0.0021, mut seed),
+            rise: 0.00006,
+            from: vec2(1.0, noise(mut seed) * 0.3),
+        }
+    }
+    sky.rolls[slot].until = last + 0.5
+    sky.seed = seed
+}
+
+// Loudness of the strongest tenth of a second in a roll. Shocks that land
+// together may add up or cancel, so the only honest way is to draw them.
+fn loudest(mut sky: Sky, slot: usize) -> f32 {
+    for i in 0usize..sky.trace.len() {
+        sky.trace[i] = 0.0
+    }
+    for i in 0usize..SHOCKS {
+        let shock = sky.rolls[slot].shocks[i]
+        for k in 0usize..3usize {
+            let from = (shock.at + sky.rolls[slot].strokes[k]) * TRACE
+            let steps = (shock.width * TRACE).trunc_i32().to_usize() + 1usize
+            let start = from.trunc_i32().to_usize()
+            if start + steps < sky.trace.len() {
+                for j in 0usize..steps {
+                    let t = (j.to_f32() + 0.5) / steps.to_f32()
+                    sky.trace[start + j] += shock.level * STROKE[k] * (1.0 - 2.0 * t)
+                }
+            }
+        }
+    }
+    let window = (0.1 * TRACE).trunc_i32().to_usize()
+    let mut most = 0.000001
+    let mut held = 0.0
+    for i in 0usize..sky.trace.len() {
+        held += sky.trace[i] * sky.trace[i]
+        if i >= window {
+            held -= sky.trace[i - window] * sky.trace[i - window]
+        }
+        most = max(most, held)
+    }
+    sqrt(most / window.to_f32())
+}
+
+pub fn roll(mut sky: Sky, a: Air, mut bus: Bus, frames: usize) {
+    let mut sum = [vec2(0.0); 128]
+    let mut any = false
+    for j in 0usize..sky.rolls.len() {
+        if sky.rolls[j].age >= sky.rolls[j].until {
+            continue
+        }
+        let now = sky.rolls[j].age
+        sky.rolls[j].age += a.span
+        if now + a.span < 0.0 {
+            continue
+        }
+        any = true
+        let toward = sky.rolls[j].toward
+        let beside = vec2(-toward.y, toward.x)
+        let strokes = sky.rolls[j].strokes
+        for i in 0usize..SHOCKS {
+            let shock = sky.rolls[j].shocks[i]
+            if shock.level == 0.0 || shock.at > now + a.span || shock.at + 0.5 < now {
+                continue
+            }
+            // Waves metres long bend around the head. Both ears hear them
+            // almost equally, one a little later.
+            let from = toward * shock.from.x + beside * shock.from.y
+            let gain = pan(a, from, 0.36) * shock.level
+            let late = 0.00063 * dot(from, a.right)
+            for k in 0usize..3usize {
+                let start = shock.at + strokes[k]
+                if start < now + a.span && start + shock.width + 0.001 > now {
+                    boom(shock, now - start, late, gain * STROKE[k], a.dt, mut sum, frames)
+                }
+            }
+        }
+    }
+    if !any && sky.heard.x + sky.heard.y < 0.00005 {
+        return
+    }
+    let level = 0.46 * (a.open + 0.4 * a.veil + 0.16 * a.cave) * (1.0 - 0.75 * a.under)
+    let cut = min(0.95, 6.28 * a.dt * (11000.0 - 10400.0 * max(a.cave, a.under)))
+    // Reflections too many to count blur into a low, dying murmur.
+    let tone = tune(105.0, 0.7, a.dt)
+    let hold = 0.75 * a.dt
+    for i in 0usize..frames {
+        sky.dull = sky.dull + (sum[i] * level - sky.dull) * cut
+        let x = sky.dull
+        let blow = abs(x)
+        sky.heard = sky.heard + (blow - sky.heard) * (max(blow - sky.heard, vec2(0.0)) * (900.0 * a.dt) + vec2(hold))
+        let l = pass(mut sky.murmur[0], tone, noise(mut sky.seed)).x
+        let r = pass(mut sky.murmur[1], tone, noise(mut sky.seed)).x
+        let all = x + vec2(l, 0.5 * l + 0.8 * r) * sky.heard * 8.0
+        let loud = all * (1.0 / sqrt(1.0 + dot(all, all)))
+        bus.dry[i] = bus.dry[i] + loud
+        bus.wet[i] = bus.wet[i] + loud * 0.22
+    }
+}
+
+// One shock: a steep rise, a straight fall through zero, a steep recovery.
+// `late` is how many seconds the left ear lags behind, or the right if negative.
+fn boom(shock: Shock, since: f32, late: f32, gain: vec2, dt: f32, mut sum: [vec2], frames: usize) {
+    let slope = 1.0 / shock.width
+    let rise = 1.0 / min(shock.rise, 0.45 * shock.width)
+    let pulse = |t: f32| if t > 0.0 && t < shock.width {
+        let edge = min(1.0, min(t, shock.width - t) * rise)
+        (1.0 - 2.0 * t * slope) * edge * edge * (3.0 - 2.0 * edge)
+    } else {
+        0.0
+    }
+    let left = since - max(0.0, late)
+    let right = since + min(0.0, late)
+    for i in 0usize..frames {
+        let t = i.to_f32() * dt
+        sum[i] = sum[i] + gain * vec2(pulse(left + t), pulse(right + t))
+    }
+}
+
+test "a shock pushes, then pulls as hard" {
+    let shock = Shock { at: 0.0, level: 1.0, width: 0.005, rise: 0.0005, from: vec2(1.0, 0.0) }
+    let mut sum = [vec2(0.0); 480]
+    boom(shock, 0.0, 0.0, vec2(1.0), 1.0 / 48000.0, mut sum, 480usize)
+    let mut net = 0.0
+    let mut peak = 0.0
+    for i in 0usize..480usize {
+        net += sum[i].x
+        peak = max(peak, sum[i].x)
+    }
+    assert peak > 0.75 && peak <= 1.0
+    assert abs(net) < 1.5
+    assert sum[30].x > 0.5 && sum[210].x < -0.5 && sum[300].x == 0.0
+}
+
+fn still() -> Roll {
+    let shock = Shock { at: 0.0, level: 0.0, width: 0.001, rise: 0.0001, from: vec2(0.0) }
+    Roll { age: 0.0, until: 0.0, toward: vec2(1.0, 0.0), strokes: vec3(0.0), shocks: [shock; 496] }
+}
+
+test "thunder takes its time to arrive, and every strike at one distance is as loud" {
+    let rest = Filter { band: 0.0, low: 0.0 }
+    let mut sky = Sky {
+        seed: 9u32,
+        rolls: [still(); 6],
+        trace: [0.0; 8192],
+        dull: vec2(0.0),
+        heard: vec2(0.0),
+        murmur: [rest; 2],
+    }
+    let mut near = 0.0
+    for i in 0usize..sky.rolls.len() {
+        discharge(mut sky, vec3(0.0, 0.0, -2058.0), 1.0)
+        assert abs(sky.rolls[i].age + 6.0) < 0.001
+        let mut first = 9.0
+        for k in 0usize..CHANNEL {
+            first = min(first, sky.rolls[i].shocks[k].at)
+        }
+        assert first >= 0.0 && first < 0.05
+        let heard = loudest(mut sky, i)
+        assert near == 0.0 || abs(heard / near - 1.0) < 0.02
+        near = heard
+        sky.rolls[i].until = 60.0
+    }
+    sky.rolls[0].until = 0.0
+    discharge(mut sky, vec3(3300.0, 0.0, 0.0), 1.0)
+    assert loudest(mut sky, 0usize) < 0.9 * near
+}

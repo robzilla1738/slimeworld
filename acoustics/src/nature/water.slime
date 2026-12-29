@@ -1,0 +1,157 @@
+//! The edge of open water. Small waves arrive in uneven sets at different
+//! places along the shore. Each one lifts, slaps, fizzes and drains back
+//! through the stones, and most of what is heard is trapped air.
+
+use crate.nature.dsp.{
+    Bus,
+    Filter,
+    tune,
+    pass,
+    noise,
+    chance,
+    between,
+    wave,
+    approach,
+    ramp,
+    drift,
+    strikes,
+}
+
+use crate.nature.air.{Air, pan}
+
+use crate.nature.bubble.{Froth, release}
+
+/// Where each stretch of shore lies, in turns away from the nearest water.
+const REACH: [f32; 4] = [-0.17, 0.045, 0.19, -0.05]
+
+const RANGE: [f32; 4] = [0.72, 1.0, 0.58, 0.4]
+
+@copy
+struct Edge {
+    seed: u32,
+    age: f32,
+    until: f32,
+    size: f32,
+    pitch: f32,
+    swash: Filter,
+    slap: Filter,
+    foam: Filter,
+    depth: f32,
+    gurgle: f32,
+    gain: vec2,
+}
+
+pub struct Shore {
+    edges: [Edge; 4],
+    swell: f32,
+    /// Wind as the water has felt it over the last while.
+    fetch: f32,
+    pub seed: u32,
+    deep: Filter,
+    press: f32,
+}
+
+pub fn bearing(a: Air, turns: f32) -> vec2 {
+    let c = wave(turns + 0.25)
+    let s = wave(turns)
+    vec2(a.water.x * c - a.water.y * s, a.water.y * c + a.water.x * s)
+}
+
+pub fn lap(mut w: Shore, a: Air, mut froth: Froth, mut bus: Bus, frames: usize) {
+    beneath(mut w, a, mut froth, mut bus, frames)
+    let near = a.shore * a.shore * (3.0 - 2.0 * a.shore)
+    let level = near * a.ground * (1.0 - a.under) * (a.open + 0.72 * a.veil + 0.5 * a.cave)
+    if level < 0.0005 {
+        return
+    }
+    drift(mut w.swell, 0.11, a.span, mut w.seed)
+    approach(mut w.fetch, a.gust, if a.arrived {
+        1.0
+    } else {
+        min(1.0, 0.16 * a.span)
+    })
+    // Fens lie still behind their reeds. A cave spring hardly stirs.
+    let calm = (1.0 - 0.65 * a.land[5]) * (1.0 - 0.8 * a.cave) * (1.0 - 0.35 * a.veil)
+    // Below a breath of wind the lake is glass. Waves grow fast above it and
+    // then no longer.
+    let wind = w.fetch * w.fetch * w.fetch
+    // A spring wells up whatever the wind does.
+    let well = max(0.35 * a.cave, 0.2 * a.veil)
+    let sea = calm * (1.06 * wind / (wind + 0.027) + 0.28 * a.storm + well) * clamp(1.0 + 0.3 * w.swell, 0.4, 1.8)
+    let rough = max(sea, 0.1)
+    let spring = max(a.cave, a.veil)
+    let pause = mix(clamp(0.6 / (rough * sqrt(rough)), 0.7, 3.6), 1.0, spring)
+    // Between waves a stirred lake still seeps among the stones. Glass does not.
+    let seep = mix(4.0 * min(1.0, sea * sea), 4.0, spring)
+    for i in 0usize..w.edges.len() {
+        if w.edges[i].seed == 0u32 {
+            w.edges[i].seed = 3301u32 + i.to_u32() * 60493u32
+            w.edges[i].until = 0.7 * i.to_f32()
+        }
+        wash(mut w.edges[i], a, bearing(a, REACH[i]), level * RANGE[i], sea, pause, seep, mut froth, mut bus, frames)
+    }
+}
+
+fn wash(mut edge: Edge, a: Air, toward: vec2, level: f32, sea: f32, pause: f32, seep: f32, mut froth: Froth, mut bus: Bus, frames: usize) {
+    let mut e = edge
+    e.age += a.span
+    if e.age > e.until {
+        e.age = 0.0
+        let big = chance(mut e.seed)
+        e.size = (0.3 + 0.7 * big * big) * min(1.25, sea + 0.2)
+        e.until = between(1.1, 3.9, mut e.seed) * (1.0 + 0.5 * e.size) * pause
+        e.pitch = between(0.8, 1.25, mut e.seed)
+    }
+    let t = e.age
+    // Lift, then a slap as the lip turns over, then the long drain.
+    let lift = ramp(0.0, 0.34, t) * ramp(1.05, 0.3, t)
+    let turn = ramp(0.26, 0.36, t) * ramp(1.25, 0.36, t)
+    let drain = ramp(0.4, 0.85, t) * ramp(2.9, 0.8, t)
+    let step = (pan(a, toward, 0.9) * level - e.gain) * (1.0 / frames.to_f32())
+    let low = tune((290.0 + 240.0 * lift - 70.0 * drain) * e.pitch, 0.9, a.dt)
+    let mid = tune((760.0 + 520.0 * turn) * e.pitch, 1.1, a.dt)
+    let high = tune(2500.0 + 900.0 * turn - 500.0 * drain, 0.8, a.dt)
+    let body = 0.13 * e.size * lift
+    let lip = 0.065 * e.size * turn
+    let fizz = 0.017 * e.size * (turn + 0.36 * drain) * e.size
+    for i in 0usize..frames {
+        let x = noise(mut e.seed)
+        approach(mut e.depth, x, 55.0 * a.dt)
+        approach(mut e.gurgle, noise(mut e.seed), 160.0 * a.dt)
+        // Air and water pass one another in lumps, so nothing is steady.
+        let lump = min(3.0, 0.2 + 900.0 * e.gurgle * e.gurgle)
+        let y = body * pass(mut e.swash, low, x).y + (lip * pass(mut e.slap, mid, x).y + fizz * pass(mut e.foam, high, x).y) * lump
+        e.gain = e.gain + step
+        bus.dry[i] = bus.dry[i] + e.gain * y
+        bus.wet[i] = bus.wet[i] + e.gain * (y * 0.12)
+    }
+    let trickle = seep + 74.0 * e.size * (turn + 0.5 * drain)
+    if strikes(trickle, a.span, mut e.seed) {
+        let small = chance(mut e.seed)
+        let radius = 0.85 + (1.6 + 3.4 * e.size) * small * small
+        let aside = pan(a, toward + a.right * (0.4 * noise(mut e.seed)), 0.9)
+        let loud = level * between(0.004, 0.02, mut e.seed) * (0.55 + 0.6 * e.size) * sqrt(radius)
+        release(mut froth, a.dt, chance(mut e.seed) * a.span, radius, between(0.03, 0.22, mut e.seed), aside * loud, 0.16)
+    }
+    edge = e
+}
+
+// With the ears under, the world above is gone. What remains is the slow
+// pressure of the lake and one's own bubbles going up past them.
+fn beneath(mut w: Shore, a: Air, mut froth: Froth, mut bus: Bus, frames: usize) {
+    if a.under < 0.001 {
+        return
+    }
+    drift(mut w.press, 0.6, a.span, mut w.seed)
+    let tone = tune(120.0 + 14.0 * w.press + 9.0 * a.speed, 0.8, a.dt)
+    let level = a.under * (0.05 + 0.018 * a.speed) * clamp(1.0 + 0.3 * w.press, 0.3, 1.7)
+    for i in 0usize..frames {
+        let y = pass(mut w.deep, tone, noise(mut w.seed)).x * level
+        bus.dry[i] = bus.dry[i] + vec2(y)
+    }
+    if strikes(a.under * (2.5 + 7.0 * a.speed), a.span, mut w.seed) {
+        let small = chance(mut w.seed)
+        let side = noise(mut w.seed)
+        release(mut froth, a.dt, 0.0, 2.4 + 11.0 * small * small, 0.2, pan(a, a.right * side, 0.8) * between(0.006, 0.03, mut w.seed), 0.05)
+    }
+}
