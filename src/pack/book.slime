@@ -1,0 +1,568 @@
+//! What the recipe book knows: which recipes belong on a page, what they still
+//! lack and where in the world that is found.
+
+use sandbox.{fresh, Game}
+
+use sandbox.catalogue.{
+    group,
+    name as item_name,
+    shaped,
+    slot,
+    ASPEN_BOARDS,
+    BASALT,
+    BENCH,
+    CEDAR_BOARDS,
+    CHEST,
+    CHISEL,
+    COBBLES,
+    CRATE,
+    FIELDSTONE,
+    FURNACE,
+    GLACIER_ICE,
+    GLASS,
+    FLUORITE,
+    HANGING,
+    PACKED_SNOW,
+    PANTILES,
+    PLASTER,
+    RUBBLE,
+    RUG,
+    SAND,
+    SANDSTONE,
+    SAW,
+    SHAKES,
+    SLATES,
+    SPADE,
+    THATCH,
+    TORCH,
+    TRAPDOOR,
+    TURF,
+    CASEMENT,
+    LANTERN,
+    CRYSTAL_LAMP,
+    PINE_BOARDS,
+    CLEAR,
+    CLOTH,
+    FURNITURE,
+    GOODS,
+    GROUND,
+    LIGHTS,
+    MASONRY,
+    OPENINGS,
+    ROOFING,
+    STATIONS,
+    STONE,
+    TIMBER,
+    TOOLS,
+}
+
+use sandbox.recipes.{
+    available,
+    making,
+    member,
+    missing,
+    row,
+    BOARDS,
+    COUNT,
+    LOGS,
+    PLANT,
+    RATION,
+    Recipe,
+}
+
+/// The pages in the order of the list at the left. Those between READY and
+/// STORE show recipes of one kind.
+pub const READY: i32 = 0
+
+pub const PACK: i32 = 1
+
+pub const FOOD: i32 = 11
+
+pub const SUPPLIES: i32 = 12
+
+/// The crate or chest within reach.
+pub const STORE: i32 = 13
+
+/// What the station within reach makes by hand, and what by itself.
+pub const HERE: i32 = 14
+
+pub const MILL: i32 = 15
+
+pub const PAGES: i32 = 16
+
+pub const LETTERS: usize = 16
+
+pub struct Book {
+    pub page: i32,
+    /// The world has been seen since the book was last open.
+    pub fresh: bool,
+    /// The recipe row in the detail, and the good on the page of the pack.
+    pub picked: i32,
+    pub good: i32,
+    /// The station whose recipes are shown under HERE.
+    pub station: i32,
+    /// The recipe row kept in sight, counted from one. Zero is none.
+    pub pinned: i32,
+    /// Entries the list is scrolled down, and what is left of the last turn of
+    /// the wheel, in pixels.
+    pub at: i32,
+    pub wheel: f32,
+    /// Pixels the strip of pages is moved.
+    pub slide: f32,
+    /// A finger that was down before the book opened does not press.
+    pub armed: bool,
+    pub typing: bool,
+    pub letters: usize,
+    pub query: [u32; 16],
+    /// A bit for each place in the pack that ever held something.
+    pub seen: [u32; 10],
+}
+
+/// Remember what the pack holds now.
+pub fn learn(mut b: Book, g: Game) {
+    for i in 0usize..g.stock.len() {
+        if g.stock[i] > 0 {
+            b.seen[i / 32usize] |= 1u32 << (i % 32usize).to_u32()
+        }
+    }
+}
+
+pub fn met(b: Book, id: i32) -> bool {
+    let i = slot(id)
+    b.seen[i / 32usize] >> (i % 32usize).to_u32() & 1u32 != 0u32
+}
+
+// Whether any member of a part was ever held.
+fn familiar(b: Book, part: i32) -> bool {
+    for k in 0..6 {
+        let id = member(part, k)
+        if id != 0 && met(b, id) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether every part of a recipe is known to the player.
+pub fn known(b: Book, r: Recipe) -> bool {
+    for k in 0usize..4usize {
+        if r.parts[k * 2usize + 1usize] > 0 && !familiar(b, r.parts[k * 2usize]) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn title(page: i32) -> str {
+    match page {
+        READY => "Can make",
+        PACK => "Pack",
+        2 => "Timber",
+        3 => "Stone and brick",
+        4 => "Roofs",
+        5 => "Glass and cloth",
+        6 => "Doors and windows",
+        7 => "Furniture",
+        8 => "Light",
+        9 => "Stations",
+        10 => "Tools and gear",
+        FOOD => "Food and fishing",
+        SUPPLIES => "Supplies and dyes",
+        _ => "",
+    }
+}
+
+/// The page a recipe stands on.
+pub fn shelf(n: i32) -> i32 {
+    let id = row(n).item
+    if id == RATION || id >= 32 && id <= 39 {
+        return FOOD
+    }
+    match group(id) {
+        TIMBER => 2,
+        STONE | MASONRY | GROUND => 3,
+        ROOFING => 4,
+        CLEAR | CLOTH => 5,
+        OPENINGS => 6,
+        FURNITURE => 7,
+        LIGHTS => 8,
+        STATIONS => 9,
+        TOOLS => 10,
+        _ => SUPPLIES,
+    }
+}
+
+/// Lines between the recipes of a list.
+pub const NEARLY: i32 = -1
+
+pub const UNKNOWN: i32 = -2
+
+pub const FROM_IT: i32 = -3
+
+pub const NOTHING: i32 = -4
+
+pub fn heading(entry: i32) -> str {
+    match entry {
+        NEARLY => "One thing short",
+        UNKNOWN => "Not found yet",
+        FROM_IT => "Made with it",
+        _ => "Nothing by that name",
+    }
+}
+
+/// Recipe rows and headings from the top down.
+pub struct List {
+    pub rows: [i32; 96],
+    pub count: usize,
+}
+
+fn put(mut l: List, entry: i32) {
+    l.rows[l.count] = entry
+    l.count += 1usize
+}
+
+fn small(letter: u32) -> u32 {
+    if letter >= 65u32 && letter <= 90u32 {
+        letter + 32u32
+    } else {
+        letter
+    }
+}
+
+// Whether a word of the text starts with what was typed.
+fn says(b: Book, text: str) -> bool {
+    let bytes = text.as_bytes()
+    let n = b.letters
+    for i in 0usize..bytes.len() {
+        if i + n > bytes.len() || i > 0usize && bytes[i - 1usize] != 32 {
+            continue
+        }
+        let mut same = 0usize
+        while same < n && small(bytes[i + same].to_u32()) == b.query[same] {
+            same += 1usize
+        }
+        if same == n {
+            return true
+        }
+    }
+    false
+}
+
+// Other names people look for.
+fn alias(id: i32) -> str {
+    match id {
+        3 => "plank wood",
+        8 => "fire cook light",
+        9 => "railing",
+        CRATE | CHEST => "storage box",
+        11 => "farm planter",
+        BENCH => "crafting table",
+        17 => "rope string",
+        16 => "metal bar",
+        18 => "pickaxe axe",
+        32 | 33 => "fishing rod",
+        36 | 38 => "bait lure",
+        LANTERN | CRYSTAL_LAMP => "lamp light",
+        TORCH => "light",
+        TRAPDOOR => "hatch",
+        CASEMENT => "window",
+        RUG => "carpet",
+        HANGING => "tapestry banner painting",
+        FURNACE => "oven smelter kiln forge",
+        SPADE => "shovel",
+        RATION => "food fish meal cook",
+        105 => "bench seat sofa",
+        104 => "seat stool",
+        103 => "desk",
+        139 => "felt",
+        131 => "coal",
+        _ => if id == shaped(FIELDSTONE, 0) {
+            "cobblestone"
+        } else if id == shaped(ASPEN_BOARDS, 0) || id == shaped(CEDAR_BOARDS, 0) {
+            "plank wood"
+        } else if id == shaped(SHAKES, 0) || id == shaped(SLATES, 0) || id == shaped(PANTILES, 0) || id == shaped(THATCH, 0) {
+            "roof tile shingle"
+        } else if id == shaped(PLASTER, 0) {
+            "wall render"
+        } else if id == shaped(GLASS, 0) {
+            "window pane"
+        } else {
+            ""
+        },
+    }
+}
+
+/// The name of a part, also of those that can be one of several goods.
+pub fn part_name(part: i32) -> str {
+    match part {
+        BOARDS => "Boards of any wood",
+        LOGS => "Logs of any wood",
+        PLANT => "A flower or plant",
+        _ => item_name(part),
+    }
+}
+
+fn takes(b: Book, r: Recipe) -> bool {
+    for k in 0usize..4usize {
+        if r.parts[k * 2usize + 1usize] > 0 && says(b, part_name(r.parts[k * 2usize])) {
+            return true
+        }
+    }
+    false
+}
+
+/// What the open page lists. A search goes through all recipes: first those of
+/// that name, then those that need a thing of that name.
+pub fn list(b: Book, g: Game) -> List {
+    let mut l = List { rows: [0; 96], count: 0usize }
+    if b.letters > 0usize {
+        for n in 0..COUNT {
+            let id = row(n).item
+            if says(b, item_name(id)) || says(b, alias(id)) {
+                put(mut l, n)
+            }
+        }
+        let named = l.count
+        for n in 0..COUNT {
+            let r = row(n)
+            if !says(b, item_name(r.item)) && !says(b, alias(r.item)) && takes(b, r) {
+                if l.count == named {
+                    put(mut l, FROM_IT)
+                }
+                put(mut l, n)
+            }
+        }
+        if l.count == 0usize {
+            put(mut l, NOTHING)
+        }
+        return l
+    }
+    // What can be made comes first, then what is known, then the rest.
+    let mut rank = [0; 90]
+    for n in 0..COUNT {
+        let r = row(n)
+        let here = match b.page {
+            READY => true,
+            HERE => r.station == b.station,
+            _ => shelf(n) == b.page,
+        }
+        rank[n.to_usize()] = if !here {
+            0
+        } else if available(g, n) > 0 {
+            1
+        } else if !known(b, r) {
+            3
+        } else if b.page != READY || missing(g, r) == 1 {
+            2
+        } else {
+            0
+        }
+    }
+    for pass in 1..4 {
+        if b.page == READY && pass == 3 {
+            break
+        }
+        let mut first = true
+        for n in 0..COUNT {
+            if rank[n.to_usize()] != pass {
+                continue
+            }
+            if first && (pass == 3 || pass == 2 && b.page == READY) {
+                put(mut l, if pass == 3 {
+                    UNKNOWN
+                } else {
+                    NEARLY
+                })
+            }
+            first = false
+            put(mut l, n)
+        }
+    }
+    l
+}
+
+/// Where a part is found or how it is come by, in one line.
+pub fn source(part: i32) -> str {
+    match part {
+        LOGS => "Fell any tree",
+        2 => "Fell a pine",
+        4 => "Break a grey boulder",
+        5 => "Dig where the grass is cut",
+        13 => "Cut the grass. Bloomfell and Cedarfen give the most",
+        14 => "Runs from every tree that is felled",
+        15 => "Break boulders, best in Frostpine or Sunsteppe",
+        34 => "Dig soil, best while it rains",
+        35 => "Under the bark of felled trees",
+        37 => "Catch a small fish at the shore",
+        39 => "Cut up a fish that was caught",
+        133 => "Break the red boulders of Sunsteppe",
+        135 => "Dig the low banks of Cedarfen",
+        136 => "Cut the reeds at the water in Cedarfen",
+        137 => "On boulders in Cedarfen, elsewhere on their shaded side",
+        138 => "From deer, boar, wolves and bears",
+        139 => "Tufts on the bushes, or a hide on the drying rack",
+        140 => "Fell an aspen. Amberwood is full of them",
+        141 => "Fell a pine or a cedar",
+        142 => "Cut the poppies of Bloomfell",
+        143 => "Cut the blue lupines in the grass",
+        144 => "Cut the daisies in the grass",
+        PLANT => "Cut flowers or reeds, or fell a pine",
+        _ => {
+            for k in 0usize..PLACES.len() {
+                if part == shaped(PLACES[k], 0) {
+                    return FOUND[k]
+                }
+            }
+            if making(part) >= 0 || part == BOARDS {
+                "Made by hand. Click to see how"
+            } else {
+                ""
+            }
+        },
+    }
+}
+
+const PLACES: [i32; 11] = [1, 2, SAND, RUBBLE, SANDSTONE, BASALT, COBBLES, TURF, PACKED_SNOW, GLACIER_ICE, FLUORITE]
+
+const FOUND: [str; 11] = ["Fell an aspen. Amberwood is full of them", "Fell a conifer in Cedarfen", "Dig a shore, or the dunes of Sunsteppe", "Dig six metres down, or into the walls of Deepvault", "Break rock in Sunsteppe", "Break rock in the Veil", "Dig in shallow water", "Lift the grass with a spade", "Dig the snow of Frostpine", "Break the steep ice of Frostpine", "Break the crystals of Deepvault"]
+
+/// The recipe that makes a part, or minus one.
+pub fn origin(part: i32) -> i32 {
+    making(match part {
+        BOARDS => 3,
+        LOGS => 2,
+        _ => part,
+    })
+}
+
+/// What a thing is good for, where its name does not say it.
+pub fn about(id: i32) -> str {
+    match id {
+        3 => "Walls, floors, stairs and most of the furniture.",
+        LANTERN => "Stands, hangs or sits on a wall and lights eight metres.",
+        8 => "Warms, lights, cooks and smelts the first iron.",
+        9 => "Keeps wanderers out and joins to its neighbours.",
+        CRATE => "Holds one kind of good without end. Stations within three metres take from it.",
+        11 => "Grows fibre or resin by itself into a crate beside it.",
+        BENCH => "Tools, doors and furniture are made within five metres of it.",
+        18 => "Breaks everything a third faster.",
+        19 => "A quarter faster on foot.",
+        20 => "Reach up to ten metres.",
+        21 => "Hold jump in the air to glide.",
+        32 => "Casts six metres. Good for the shore.",
+        33 => "Casts far and holds the great fish.",
+        TORCH => "Lights your way in the hand, a wall or the ground.",
+        SAW => "Opens stairs, thin walls, posts and shutters in all woods.",
+        CHISEL => "Opens arches, pillars and steps in all stones.",
+        SPADE => "Digs soil, sand and clay twice over and lifts turf.",
+        CHEST => "Holds eight kinds of goods, ninety-six of each.",
+        FURNACE => "Fires brick, tile, glass, lime and copper. Does the work of a campfire too.",
+        106 => "Two metres long. Rest here until morning.",
+        113 => "A fire indoors. Set chimney pots above it up through the roof.",
+        114 => "One for each metre from the hearth to above the roof.",
+        116 => "Turns on a ridge.",
+        119 => "Weaves rugs and hangings.",
+        120 => "Dries hides to wool and fish to rations.",
+        121 => "Mixes ten colours for wood, cloth and plaster.",
+        RATION => "Eat it with J. It keeps for ever.",
+        161..=170 => "Colours thirty-two pieces. Choose it with the piece in the hand.",
+        16 => "For tools, hinges and lamps.",
+        17 => "For doors, ladders and everything that is tied.",
+        _ => match group(id) {
+            TIMBER | STONE | MASONRY | ROOFING | GROUND | CLEAR | CLOTH => "One block is four quarters. Slabs, steps and thin walls use fewer.",
+            _ => "",
+        },
+    }
+}
+
+/// Text comes from the host as letters. Eight takes the last one away.
+pub fn write(mut b: Book, keys: [f32]) {
+    for i in 0usize..min(keys[22].trunc_i32(), 9).to_usize() {
+        let letter = small(keys[23usize + i].trunc_i32().to_u32())
+        if letter == 8u32 {
+            b.letters = b.letters.saturating_sub(1usize)
+        } else if letter >= 32u32 && letter < 127u32 && b.letters < LETTERS && (letter != 32u32 || b.letters > 0usize) {
+            b.query[b.letters] = letter
+            b.letters += 1usize
+        }
+        b.at = 0
+    }
+}
+
+fn blank() -> Book {
+    Book {
+        page: READY,
+        fresh: true,
+        picked: 0,
+        good: 0,
+        station: 0,
+        pinned: 0,
+        at: 0,
+        wheel: 0.0,
+        slide: 0.0,
+        armed: false,
+        typing: false,
+        letters: 0usize,
+        query: [0u32; 16],
+        seen: [0u32; 10],
+    }
+}
+
+fn ask(mut b: Book, word: str) {
+    let bytes = word.as_bytes()
+    let mut keys = [0.0; 32]
+    b.letters = 0usize
+    for i in 0usize..bytes.len() {
+        keys[22] = 1.0
+        keys[23] = bytes[i].to_f32()
+        write(mut b, keys)
+    }
+}
+
+test "every recipe has a page, a use or a name, and each part a way to get it" {
+    for n in 0..COUNT {
+        let r = row(n)
+        assert title(shelf(n)).as_bytes().len() > 0usize && item_name(r.item).as_bytes().len() > 0usize
+        for k in 0usize..4usize {
+            let part = r.parts[k * 2usize]
+            if part != 0 {
+                assert source(part).as_bytes().len() > 0usize && part_name(part).as_bytes().len() > 0usize
+            }
+        }
+    }
+}
+
+test "the book shows what can be made, what is nearly there and what is unknown" {
+    let mut g = fresh()
+    let mut b = blank()
+    for i in 0usize..g.stock.len() {
+        g.stock[i] = 0
+    }
+    g.stock[2] = 1
+    learn(mut b, g)
+    let l = list(b, g)
+    // Boards by hand, then charcoal, which lacks no more than a fire.
+    assert l.rows[0] == 0 && l.rows[1] == NEARLY && l.count == 3usize
+    b.page = 4
+    let roofs = list(b, g)
+    assert roofs.rows[0] == UNKNOWN && roofs.count == 7usize
+}
+
+test "a search finds other names and what is made with a thing" {
+    let mut g = fresh()
+    let mut b = blank()
+    ask(mut b, "Plan")
+    assert b.letters == 4usize && list(b, g).rows[0] == 0
+    ask(mut b, "reed")
+    let l = list(b, g)
+    assert l.rows[0] == FROM_IT && row(l.rows[1]).item == shaped(THATCH, 0)
+    ask(mut b, "zebra")
+    assert list(b, g).rows[0] == NOTHING
+    let mut keys = [0.0; 32]
+    keys[22] = 5.0
+    for i in 0usize..5usize {
+        keys[23usize + i] = 8.0
+    }
+    write(mut b, keys)
+    assert b.letters == 0usize
+}

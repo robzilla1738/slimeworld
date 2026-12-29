@@ -1,0 +1,125 @@
+//! Building blocks shared by every layer: noise, sines, filters, wandering
+//! controls and the two stereo buses they all add to.
+
+/// Layers render at most this many frames at a time. Slow controls refresh
+/// between spans and ramp within them.
+pub const SPAN: usize = 128
+
+/// `dry` reaches the ears directly. `wet` excites the surrounding space.
+pub struct Bus {
+    pub dry: [vec2; 128],
+    pub wet: [vec2; 128],
+}
+
+pub fn noise(mut seed: u32) -> f32 {
+    seed = seed.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+    (seed >> 8u32).to_f32() * (1.0 / 8388608.0) - 1.0
+}
+
+/// Uniform from 0 to 1.
+pub fn chance(mut seed: u32) -> f32 {
+    0.5 + 0.5 * noise(mut seed)
+}
+
+pub fn between(a: f32, b: f32, mut seed: u32) -> f32 {
+    a + (b - a) * chance(mut seed)
+}
+
+/// A repeatable value from 0 to 1, for patterns an animal has learned.
+pub fn recall(key: u32) -> f32 {
+    let a = (key ^ key >> 15u32).wrapping_mul(0x2c1b3c6du32)
+    let b = (a ^ a >> 12u32).wrapping_mul(0x297a2d39u32)
+    ((b ^ b >> 15u32) >> 8u32).to_f32() * (1.0 / 16777216.0)
+}
+
+/// Sine of a phase in cycles. Folding onto a quarter turn leaves a short
+/// polynomial, far cheaper than the exact library function.
+pub fn wave(cycles: f32) -> f32 {
+    let phase = cycles + 0.25
+    let x = 1.57079633 * (1.0 - 4.0 * abs(phase - phase.floor() - 0.5))
+    let q = x * x
+    x * (1.0 - q * (0.16666667 - q * (0.00833333 - q * (0.00019841 - 0.000002756 * q))))
+}
+
+pub fn approach(mut value: f32, target: f32, k: f32) {
+    value += (target - value) * k
+}
+
+pub fn ramp(a: f32, b: f32, x: f32) -> f32 {
+    let t = clamp((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A bump of the given half width around a centre on the 24 hour clock.
+pub fn around(hour: f32, centre: f32, width: f32) -> f32 {
+    let gap = abs(hour - centre)
+    let x = min(gap, 24.0 - gap) / width
+    1.0 / (1.0 + x * x * x * x)
+}
+
+/// A random walk with unit deviation that forgets itself `rate` times per
+/// second. Several at different rates add up to believable turbulence.
+pub fn drift(mut value: f32, rate: f32, seconds: f32, mut seed: u32) {
+    let k = min(1.0, rate * seconds)
+    value += (noise(mut seed) * sqrt(6.0 / k) - value) * k
+}
+
+/// Whether an event with this mean rate per second falls in this interval.
+pub fn strikes(rate: f32, seconds: f32, mut seed: u32) -> bool {
+    chance(mut seed) < rate * seconds
+}
+
+/// Coefficients of a state variable filter. Safe to change at any time.
+@copy
+pub struct Tone {
+    g: f32,
+    k: f32,
+    h: f32,
+}
+
+@copy
+pub struct Filter {
+    band: f32,
+    low: f32,
+}
+
+pub fn tune(hz: f32, q: f32, dt: f32) -> Tone {
+    let x = min(hz * dt, 0.4) * 3.14159265
+    let s = x * x
+    let g = x * (1.0 + s * (0.33333333 + s * (0.13333333 + 0.05396825 * s)))
+    let k = 1.0 / q
+    Tone { g, k, h: 1.0 / (1.0 + g * (g + k)) }
+}
+
+/// Low, band and high outputs. The band peaks at unity.
+pub fn pass(mut f: Filter, t: Tone, x: f32) -> vec3 {
+    let v = (f.band + t.g * (x - f.low)) * t.h
+    let low = f.low + t.g * v
+    f.band = 2.0 * v - f.band
+    f.low = 2.0 * low - f.low
+    vec3(low, v * t.k, x - v * t.k - low)
+}
+
+test "wave follows a sine" {
+    for i in 0usize..64usize {
+        let x = i.to_f32() * 0.0731 - 2.0
+        assert abs(wave(x) - sin(x * 6.2831853)) < 0.0002
+    }
+}
+
+test "a filter passes its own band and rejects others" {
+    let dt = 1.0 / 48000.0
+    let mut levels = [0.0; 3]
+    for j in 0usize..3usize {
+        let hz = [100.0, 1000.0, 9000.0][j]
+        let mut f = Filter { band: 0.0, low: 0.0 }
+        for i in 0usize..9600usize {
+            let y = pass(mut f, tune(1000.0, 2.0, dt), wave(hz * i.to_f32() * dt)).y
+            if i > 4800usize {
+                levels[j] = max(levels[j], abs(y))
+            }
+        }
+    }
+    assert abs(levels[1] - 1.0) < 0.03
+    assert levels[0] < 0.1 && levels[2] < 0.1
+}

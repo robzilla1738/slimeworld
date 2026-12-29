@@ -1,0 +1,1261 @@
+//! What a room is furnished with.
+
+use sandbox.catalogue.{COPPER}
+
+use sandbox.piece.{choice, far, quarter, tone}
+
+use sandbox.shapes.{leave}
+
+use crate.masonry.{Paint}
+
+use crate.mesh.{Mesh, blade, cell, fastener, vertex}
+
+use crate.turning.{Stand}
+
+use crate.valley.{hash}
+
+use super.joinery.{
+    beam,
+    coat,
+    cut_out,
+    dial,
+    even,
+    felt,
+    granite,
+    hoop,
+    lathe,
+    lump,
+    made,
+    metal,
+    patch,
+    pierced,
+    rod,
+    rope,
+    shaded,
+    sheet,
+    sticks,
+    swing,
+    wood,
+    X,
+    Y,
+    Z,
+}
+
+const TAU: f32 = 6.2831853
+
+/// Which neighbours of a turned thing go on to its left and its right.
+pub fn beside(s: Stand) -> [bool; 2] {
+    let left = leave(quarter(s.look), -X, 0.0)
+    let bit = if left.x < -0.5 {
+        [0u32, 1u32]
+    } else if left.x > 0.5 {
+        [1u32, 0u32]
+    } else if left.z < -0.5 {
+        [2u32, 3u32]
+    } else {
+        [3u32, 2u32]
+    }
+    [s.joins >> bit[0] & 1u32 != 0u32, s.joins >> bit[1] & 1u32 != 0u32]
+}
+
+fn edge(joined: bool, border: f32, inset: f32) -> f32 {
+    if joined {
+        border
+    } else {
+        inset
+    }
+}
+
+/// Table tops join to one. The boards run along X, legs stand at its corners.
+pub fn table(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    let west = s.joins & 1u32 != 0u32
+    let east = s.joins & 2u32 != 0u32
+    let north = s.joins & 4u32 != 0u32
+    let south = s.joins & 8u32 != 0u32
+    let x = vec2(edge(west, 0.0, 0.075), edge(east, 1.0, 0.925))
+    let z = vec2(edge(north, 0.0, 0.012), edge(south, 1.0, 0.988))
+    let top = wood(1.06 * s.shade, s.foot.x)
+    let row = (z.y - z.x) / 5.0
+    for i in 0usize..5usize {
+        let at = z.x + row * i.to_f32()
+        let shade = 0.9 + 0.2 * hash((s.foot.z + 300.0).trunc_i32().to_u32() * 5u32 + i.to_u32())
+        sticks(mut v, mut ids, mut m, [vec3(x.x, 0.706, at + 0.001), vec3(x.y, 0.76, at + row - 0.001)], shaded(top, shade), fine)
+    }
+    let rail = wood(0.88 * s.shade, 0.0)
+    for i in 0usize..2usize {
+        let joined = [west, east][i]
+        if joined {
+            continue
+        }
+        // A board across the ends keeps the top flat.
+        let at = [0.012, 0.927][i]
+        sticks(mut v, mut ids, mut m, [vec3(at, 0.704, z.x), vec3(at + 0.061, 0.762, z.y)], shaded(top, 0.86), fine)
+        let under = [0.1, 0.872][i]
+        sticks(mut v, mut ids, mut m, [vec3(under, 0.6, edge(north, 0.0, 0.16)), vec3(under + 0.028, 0.704, edge(south, 1.0, 0.84))], rail, fine)
+    }
+    for i in 0usize..2usize {
+        if [north, south][i] {
+            continue
+        }
+        let under = [0.1, 0.872][i]
+        sticks(mut v, mut ids, mut m, [vec3(edge(west, 0.0, 0.16), 0.6, under), vec3(edge(east, 1.0, 0.84), 0.704, under + 0.028)], rail, fine)
+    }
+    let turned = [vec3(0.026, 0.0, 0.9), vec3(0.034, 0.03, 1.0), vec3(0.027, 0.07, 0.9), vec3(0.03, 0.22, 1.0), vec3(0.039, 0.4, 1.05), vec3(0.034, 0.46, 1.0), vec3(0.024, 0.485, 0.8), vec3(0.038, 0.505, 1.05), vec3(0.038, 0.525, 1.0), vec3(0.028, 0.54, 0.8)]
+    for i in 0usize..4usize {
+        if [west, east][i % 2usize] || [north, south][i / 2usize] {
+            continue
+        }
+        let c = vec3([0.12, 0.88][i % 2usize], 0.0, [0.12, 0.88][i / 2usize])
+        sticks(mut v, mut ids, mut m, [c + vec3(-0.04, 0.54, -0.04), c + vec3(0.04, 0.704, 0.04)], shaded(rail, 0.95), fine)
+        if fine {
+            lathe(mut v, mut ids, mut m, c, Y, turned, rail, 12usize)
+        } else {
+            sticks(mut v, mut ids, mut m, [c + vec3(-0.032, 0.0, -0.032), c + vec3(0.032, 0.54, 0.032)], rail, false)
+        }
+    }
+}
+
+// A seat of twisted rush, laid in squares around its middle.
+fn rush(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, half: f32, fine: bool) {
+    if !fine {
+        sticks(mut v, mut ids, mut m, [c - vec3(half, 0.03, half), c + vec3(half, 0.008, half)], even(0xa98a50, 0.9), false)
+        return
+    }
+    let rows = 8usize
+    for k in 0usize..rows {
+        let r = half * (k.to_f32() + 0.4) / rows.to_f32()
+        let sag = 0.012 * (1.0 - k.to_f32() / rows.to_f32())
+        for i in 0usize..4usize {
+            let a = [X + Z, Z - X, -X - Z, X - Z][i] * r
+            let b = [Z - X, -X - Z, X - Z, X + Z][i] * r
+            let low = Y * -sag
+            let p = shaded(even(0xb7985a, 1.0), 0.82 + 0.3 * hash((k * 4usize + i).to_u32()))
+            rod(mut v, mut ids, mut m, [c + a + low, c + (a + b) * 0.5 + low - Y * 0.003, c + b + low], vec2(half / rows.to_f32() * 0.56), p, 6usize)
+        }
+    }
+}
+
+pub fn chair(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    let first = m.vertex
+    let own = wood(0.98 * s.shade, 0.0)
+    let sides = if fine {
+        10usize
+    } else {
+        6usize
+    }
+    for i in 0usize..2usize {
+        let x = 0.295 + 0.41 * i.to_f32()
+        // The rear legs lean back above the seat.
+        rod(mut v, mut ids, mut m, [vec3(x, 0.0, 0.3), vec3(x, 0.44, 0.305), vec3(x, 0.72, 0.292), vec3(x, 0.935, 0.27)], vec2(0.021, 0.017), own, sides)
+        lathe(mut v, mut ids, mut m, vec3(x, 0.93, 0.27), Y, [vec3(0.013, 0.0, 0.8), vec3(0.021, 0.012, 1.0), vec3(0.018, 0.028, 1.0), vec3(0.0, 0.036, 1.0)], own, sides)
+        lathe(mut v, mut ids, mut m, vec3(x, 0.0, 0.7), Y, [vec3(0.017, 0.0, 0.9), vec3(0.022, 0.04, 1.0), vec3(0.018, 0.1, 0.9), vec3(0.023, 0.3, 1.0), vec3(0.023, 0.45, 1.0), vec3(0.015, 0.468, 1.0), vec3(0.0, 0.47, 1.0)], own, sides)
+        for j in 0usize..2usize {
+            let y = 0.14 + 0.13 * j.to_f32()
+            lathe(mut v, mut ids, mut m, vec3(x, y, 0.3), Z, [vec3(0.008, 0.0, 0.9), vec3(0.013, 0.2, 1.0), vec3(0.008, 0.4, 0.9)], own, sides)
+        }
+    }
+    for i in 0usize..3usize {
+        let z = [0.3, 0.7, 0.7][i]
+        lathe(mut v, mut ids, mut m, vec3(0.295, [0.2, 0.17, 0.3][i], z), X, [vec3(0.008, 0.0, 0.9), vec3(0.013, 0.2, 1.0), vec3(0.008, 0.41, 0.9)], own, sides)
+    }
+    // Three slats, each bent a little to the back that leans on it.
+    for i in 0usize..3usize {
+        let y = 0.58 + 0.125 * i.to_f32()
+        let z = 0.298 - 0.012 * i.to_f32()
+        let high = 0.062 + 0.012 * i.to_f32()
+        let mut points = [vec3(0.0); 14]
+        for j in 0usize..14usize {
+            let t = (j % 7usize).to_f32() / 6.0
+            let bow = 4.0 * t * (1.0 - t)
+            points[j] = vec3(0.295 + 0.41 * t, y + high * (j / 7usize).to_f32() * (0.8 + 0.24 * bow), z - 0.022 * bow)
+        }
+        sheet(mut v, mut ids, mut m, points, 7usize, own)
+        // The front runs the other way, so that it faces forward.
+        for k in 0usize..14usize {
+            points[k] = vec3(1.0 - points[k].x, points[k].y, points[k].z + 0.011)
+        }
+        sheet(mut v, mut ids, mut m, points, 7usize, own)
+    }
+    rush(mut v, mut ids, mut m, vec3(0.5, 0.455, 0.5), 0.2, fine)
+    // Nobody sets a chair down quite straight.
+    swing(mut v, first, m.vertex, vec3(0.5, 0.0, 0.5), Y, (hash(s.seed + 3u32) - 0.5) * 0.2)
+}
+
+pub fn settle(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    let near = beside(s)
+    let x = vec2(edge(near[0], 0.0, 0.05), edge(near[1], 1.0, 0.95))
+    let own = wood(0.96 * s.shade, 0.0)
+    let dark = shaded(own, 0.84)
+    for i in 0usize..3usize {
+        let z = 0.275 + 0.152 * i.to_f32()
+        sticks(mut v, mut ids, mut m, [vec3(x.x, 0.418, z), vec3(x.y, 0.46, z + 0.149)], shaded(own, [0.94, 1.06, 1.0][i]), fine)
+    }
+    let board = (x.y - x.x) / 5.0
+    for i in 0usize..5usize {
+        let a = x.x + board * i.to_f32()
+        sticks(mut v, mut ids, mut m, [vec3(a + 0.001, 0.46, 0.232), vec3(a + board - 0.001, 0.93, 0.256)], shaded(own, 0.9 + 0.17 * hash(i.to_u32() + s.seed)), fine)
+    }
+    sticks(mut v, mut ids, mut m, [vec3(x.x, 0.92, 0.215), vec3(x.y, 0.995, 0.282), vec3(x.x, 0.48, 0.25), vec3(x.y, 0.54, 0.27), vec3(x.x, 0.3, 0.68), vec3(x.y, 0.416, 0.704), vec3(x.x, 0.3, 0.24), vec3(x.y, 0.416, 0.264)], dark, fine)
+    for i in 0usize..2usize {
+        if near[i] {
+            continue
+        }
+        let a = [0.004, 0.952][i]
+        let side = a + 0.022
+        // A cheek with a heart, an arm rest on it and feet below.
+        sticks(mut v, mut ids, mut m, [vec3(a, 0.0, 0.22), vec3(a + 0.044, 1.0, 0.29), vec3(a, 0.0, 0.67), vec3(a + 0.044, 0.7, 0.735), vec3(a, 0.05, 0.29), vec3(a + 0.044, 0.12, 0.67), vec3(a - 0.003, 0.69, 0.27), vec3(a + 0.047, 0.73, 0.755)], dark, fine)
+        if fine {
+            pierced(mut v, mut ids, mut m, vec3(side, 0.405, 0.48), Z * 0.2, Y * 0.295, 0.026, 0.2, own)
+        } else {
+            sticks(mut v, mut ids, mut m, [vec3(a + 0.008, 0.11, 0.28), vec3(a + 0.036, 0.7, 0.68)], own, false)
+        }
+    }
+}
+
+// Beside its own colour every cloth has a second one that goes with it.
+fn partner(t: i32) -> i32 {
+    [5, 8, 4, 6, 7, 1, 1, 4, 4, 1, 4][t.to_usize()]
+}
+
+// Patches of a quilt, each a little cushion. `rows` counts from the foot of
+// the bed to its head and `from` is the first row of this half.
+fn quilt(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, z: vec2, from: usize, rows: usize, fine: bool) {
+    let t = tone(s.look)
+    let step = (z.y - z.x) / rows.to_f32()
+    let grid = if fine {
+        4usize
+    } else {
+        2usize
+    }
+    for j in 0usize..rows {
+        for i in 0usize..8usize {
+            let mut points = [vec3(0.0); 16]
+            for k in 0usize..grid * grid {
+                let a = (k % grid).to_f32() / (grid - 1usize).to_f32()
+                let b = (k / grid).to_f32() / (grid - 1usize).to_f32()
+                let puff = 0.014 * swelling(2.0 * a - 1.0) * swelling(2.0 * b - 1.0)
+                // Across the bed the quilt lies flat, then falls over its side.
+                let u = (i.to_f32() + a) / 8.0 * 1.34 - 0.67
+                let over = max(0.0, abs(u) - 0.42)
+                let bend = min(over / 0.07, 1.0)
+                let along = z.x + step * (j.to_f32() + b)
+                let sway = 0.007 * (along * 23.0 + sign(u) * 2.0).sin() * bend
+                let x = min(abs(u), 0.42) + 0.045 * (bend * 1.5708).sin() + sway + puff * bend
+                let y = 0.482 + puff * (1.0 - bend) - max(0.0, over - 0.03) - 0.03 * (1.0 - (bend * 1.5708).cos())
+                points[k] = vec3(0.5 + sign(u) * x, y, along)
+            }
+            let key = i + j + from
+            let own = if key % 2usize == 0usize {
+                felt(t, 0.98)
+            } else if (i / 2usize + (j + from) / 2usize) % 2usize == 0usize {
+                felt(if t == 0 {
+                    4
+                } else {
+                    0
+                }, 0.92)
+            } else {
+                felt(partner(t), 0.92)
+            }
+            sheet(mut v, mut ids, mut m, points[0usize..grid * grid], grid, own)
+        }
+    }
+}
+
+// How full a stuffed thing is between its seams at -1 and 1.
+fn swelling(a: f32) -> f32 {
+    1.0 - a * a * a * a
+}
+
+/// A pillow or a sack: full in the middle, with a dent where a head lay.
+pub fn pillow(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, half: vec3, dent: f32, p: Paint, fine: bool) {
+    let grid = if fine {
+        9usize
+    } else {
+        4usize
+    }
+    let mut points = [vec3(0.0); 81]
+    for side in 0usize..2usize {
+        for k in 0usize..grid * grid {
+            let a = (k % grid).to_f32() / (grid - 1usize).to_f32() * 2.0 - 1.0
+            let b = (k / grid).to_f32() / (grid - 1usize).to_f32() * 2.0 - 1.0
+            let full = (swelling(a) * swelling(b)).sqrt()
+            // The corners draw in where the cloth is sewn.
+            let pull = 1.0 - 0.07 * (1.0 - a * a) * abs(b)
+            let top = full * half.y - dent * (-(a * a + b * b) * 5.0).exp()
+            let y = if side == 0usize {
+                top
+            } else {
+                -full * half.y * 0.7
+            }
+            points[k] = c + vec3(a * half.x, y, b * half.z * pull)
+        }
+        sheet(mut v, mut ids, mut m, points[0usize..grid * grid], grid, p)
+    }
+}
+
+pub fn bed(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    let head = far(s.look)
+    let own = wood(0.92 * s.shade, 0.0)
+    let dark = shaded(own, 0.82)
+    let linen = even(0xe4dcc8, 0.96)
+    let z = if head {
+        0.035
+    } else {
+        0.965
+    }
+    let high = if head {
+        0.9
+    } else {
+        0.62
+    }
+    for i in 0usize..2usize {
+        let x = 0.035 + 0.93 * i.to_f32()
+        sticks(mut v, mut ids, mut m, [vec3(x - 0.034, 0.0, z - 0.034), vec3(x + 0.034, high, z + 0.034)], dark, fine)
+        if fine {
+            lathe(mut v, mut ids, mut m, vec3(x, high, z), Y, [vec3(0.03, 0.0, 0.9), vec3(0.018, 0.008, 0.8), vec3(0.017, 0.016, 0.8), vec3(0.033, 0.036, 1.05), vec3(0.03, 0.058, 1.1), vec3(0.012, 0.074, 1.0), vec3(0.0, 0.078, 1.0)], own, 12usize)
+        }
+    }
+    // Boards between the posts, the upper edge a little arched.
+    let count = if head {
+        5usize
+    } else {
+        6usize
+    }
+    for i in 0usize..count {
+        let w = 0.862 / count.to_f32()
+        let x = 0.069 + w * i.to_f32()
+        let off = (x + w * 0.5 - 0.5) / 0.43
+        let arch = 1.0 - off * off
+        sticks(mut v, mut ids, mut m, [vec3(x + 0.001, 0.22, z - 0.013), vec3(x + w - 0.001, high - 0.1 + 0.05 * arch, z + 0.013)], shaded(own, 0.9 + 0.16 * hash(i.to_u32() + 4u32)), fine)
+    }
+    let mut rail = [vec3(0.0); 9]
+    for i in 0usize..9usize {
+        let t = i.to_f32() / 4.0 - 1.0
+        rail[i] = vec3(0.5 + 0.434 * t, high - 0.09 + 0.05 * (1.0 - t * t), z)
+    }
+    rod(mut v, mut ids, mut m, rail, vec2(0.024), dark, 8usize)
+    let reach = if head {
+        vec2(0.069, 1.0)
+    } else {
+        vec2(0.0, 0.931)
+    }
+    sticks(mut v, mut ids, mut m, [vec3(0.03, 0.2, reach.x), vec3(0.068, 0.33, reach.y), vec3(0.932, 0.2, reach.x), vec3(0.97, 0.33, reach.y)], dark, fine)
+    sticks(mut v, mut ids, mut m, [vec3(0.07, 0.29, reach.x), vec3(0.93, 0.462, reach.y)], shaded(linen, 0.9), fine)
+    if !head {
+        quilt(mut v, mut ids, mut m, s, vec2(0.0, 0.925), 3usize, 6usize, fine)
+        return
+    }
+    quilt(mut v, mut ids, mut m, s, vec2(0.54, 1.0), 0usize, 3usize, fine)
+    // The sheet folded back over the quilt.
+    let mut fold = [vec3(0.0); 45]
+    for k in 0usize..45usize {
+        let u = (k % 9usize).to_f32() / 4.0 - 1.0
+        let over = max(0.0, abs(u) - 0.84) / 0.16
+        let t = (k / 9usize).to_f32() / 4.0
+        let lift = [0.468, 0.496, 0.508, 0.512, 0.496][k / 9usize]
+        fold[k] = vec3(0.5 + u * 0.475, lift + 0.003 * (u * 9.0 + t * 4.0).sin() - 0.1 * over * over, 0.47 + 0.21 * t + 0.006 * (u * 5.0).sin())
+    }
+    sheet(mut v, mut ids, mut m, fold, 9usize, linen)
+    pillow(mut v, mut ids, mut m, vec3(0.5, 0.525, 0.27), vec3(0.33, 0.085, 0.185), 0.034, shaded(linen, 1.03), fine)
+}
+
+// ---- Things that stand on shelves ----
+const JUG: [vec3; 10] = [vec3(0.0, 0.0, 0.7), vec3(0.042, 0.0, 0.8), vec3(0.062, 0.04, 1.0), vec3(0.066, 0.085, 1.0), vec3(0.05, 0.135, 1.0), vec3(0.031, 0.165, 0.95), vec3(0.034, 0.195, 1.05), vec3(0.04, 0.2, 1.1), vec3(0.032, 0.196, 0.7), vec3(0.026, 0.16, 0.3)]
+
+const CROCK: [vec3; 11] = [vec3(0.0, 0.0, 0.7), vec3(0.06, 0.0, 0.8), vec3(0.071, 0.03, 0.95), vec3(0.073, 0.12, 1.0), vec3(0.062, 0.145, 1.0), vec3(0.066, 0.15, 1.05), vec3(0.066, 0.158, 1.1), vec3(0.03, 0.17, 1.0), vec3(0.01, 0.176, 0.9), vec3(0.015, 0.19, 1.05), vec3(0.0, 0.196, 1.1)]
+
+const BOWL: [vec3; 7] = [vec3(0.0, 0.0, 0.7), vec3(0.03, 0.0, 0.8), vec3(0.055, 0.02, 0.9), vec3(0.075, 0.05, 1.0), vec3(0.078, 0.053, 1.1), vec3(0.07, 0.049, 0.8), vec3(0.0, 0.012, 0.5)]
+
+const BOTTLE: [vec3; 9] = [vec3(0.0, 0.0, 0.8), vec3(0.033, 0.0, 0.8), vec3(0.036, 0.01, 1.0), vec3(0.036, 0.11, 1.0), vec3(0.014, 0.15, 1.0), vec3(0.012, 0.19, 1.0), vec3(0.017, 0.194, 1.1), vec3(0.017, 0.204, 1.1), vec3(0.0, 0.206, 0.5)]
+
+fn thing(mut v: [f32], mut ids: [u32], mut m: Mesh, kind: i32, c: vec3, seed: u32, fine: bool) {
+    let sides = if fine {
+        14usize
+    } else {
+        7usize
+    }
+    let glaze = [0xb06a3c, 0x7f8f86, 0xc9b48c, 0x5c7189, 0x8c4a33][(hash(seed + 9u32) * 5.0).trunc_i32().to_usize()]
+    match kind {
+        0 => {
+            lathe(mut v, mut ids, mut m, c, Y, JUG, even(glaze, 0.95), sides)
+            if fine {
+                rod(mut v, mut ids, mut m, [c + vec3(0.034, 0.178, 0.0), c + vec3(0.075, 0.176, 0.0), c + vec3(0.092, 0.135, 0.0), c + vec3(0.086, 0.09, 0.0), c + vec3(0.06, 0.062, 0.0)], vec2(0.009, 0.007), even(glaze, 0.95), 6usize)
+            }
+        },
+        1 => for i in 0usize..4usize {
+            let at = c + Y * (0.019 * i.to_f32()) + X * (0.006 * (hash(seed + i.to_u32()) - 0.5))
+            lathe(mut v, mut ids, mut m, at, Y, BOWL, wood(1.0 + 0.1 * hash(seed + i.to_u32() + 20u32), 0.0), sides)
+        },
+        2 => {
+            // Books of several heights, the last one leaning.
+            let mut x = -0.085
+            for i in 0usize..5usize {
+                let k = seed + i.to_u32() * 11u32
+                let wide = 0.024 + 0.014 * hash(k)
+                let high = 0.15 + 0.06 * hash(k + 1u32)
+                let deep = 0.1 + 0.03 * hash(k + 2u32)
+                let hide = [0x6e2f22, 0x2f4a3a, 0x3a4667, 0x8a6431, 0x4a3426, 0x9b8a63][(hash(k + 3u32) * 6.0).trunc_i32().to_usize()]
+                let first = m.vertex
+                let lo = c + vec3(x, 0.0, -0.06)
+                sticks(mut v, mut ids, mut m, [lo + vec3(0.003, 0.004, 0.002), lo + vec3(wide - 0.003, high - 0.004, deep - 0.004)], even(0xd9cba6, 0.9), false)
+                sticks(mut v, mut ids, mut m, [lo, lo + vec3(0.004, high, deep), lo + vec3(wide - 0.004, 0.0, 0.0), lo + vec3(wide, high, deep), lo + vec3(0.0, 0.0, deep - 0.005), lo + vec3(wide, high, deep)], even(hide, 1.0), false)
+                if fine {
+                    for j in 0usize..3usize {
+                        let y = high * (0.2 + 0.3 * j.to_f32())
+                        sticks(mut v, mut ids, mut m, [lo + vec3(0.0, y, deep), lo + vec3(wide, y + 0.007, deep + 0.0025)], metal(2.9), false)
+                    }
+                }
+                if i == 4usize {
+                    swing(mut v, first, m.vertex, lo + vec3(wide, 0.0, 0.0), Z, 0.16)
+                }
+                x += wide + if i == 3usize {
+                    0.028
+                } else {
+                    0.001
+                }
+            }
+        },
+        3 => lathe(mut v, mut ids, mut m, c, Y, CROCK, even(glaze, 0.95), sides),
+        4 => {
+            basket(mut v, mut ids, mut m, c, vec2(0.075, 0.085), fine)
+            for i in 0usize..5usize {
+                let a = i.to_f32() * 1.2566 + hash(seed)
+                let r = if i == 4usize {
+                    0.0
+                } else {
+                    0.036
+                }
+                lump(mut v, mut ids, mut m, c + vec3(a.cos() * r, 0.102 - 0.39 * r, a.sin() * r), vec3(0.031), 0.95, 0.03, seed + i.to_u32(), even([0xa8392b, 0xb9862f, 0x9a4a2a][i % 3usize], 1.0), fine)
+            }
+        },
+        5 => for i in 0usize..2usize {
+            let tint = [0x3f5b46, 0x6a4326][i]
+            lathe(mut v, mut ids, mut m, c + vec3(-0.042 + 0.085 * i.to_f32(), 0.0, 0.03 * i.to_f32() - 0.015), Y, BOTTLE, even(tint, 0.9), sides)
+        },
+        6 => for i in 0usize..4usize {
+            let y = 0.034 * i.to_f32()
+            let half = 0.09 - 0.004 * hash(seed + i.to_u32())
+            let dyed = [0, 5, 7, 4, 8, 1, 9][(hash(seed + i.to_u32() * 3u32 + 1u32) * 7.0).trunc_i32().to_usize()]
+            lump(mut v, mut ids, mut m, c + vec3(0.0, y + 0.017, 0.0), vec3(half, 0.018, 0.075), 0.32, 0.012, seed + i.to_u32(), felt(dyed, 0.95), fine)
+        },
+        7 => {
+            lathe(mut v, mut ids, mut m, c, Y, [vec3(0.0, 0.0, 0.8), vec3(0.04, 0.0, 0.8), vec3(0.055, 0.075, 1.0), vec3(0.062, 0.078, 1.05), vec3(0.062, 0.095, 1.1), vec3(0.052, 0.095, 0.8), vec3(0.048, 0.08, 0.4), vec3(0.0, 0.082, 0.3)], even(0xb7613e, 1.0), sides)
+            tuft(mut v, mut ids, mut m, c + Y * 0.08, 14usize, vec3(0.012, 0.13, 0.09), 4.3, seed)
+        },
+        8 => {
+            sticks(mut v, mut ids, mut m, [c + vec3(-0.1, 0.0, -0.07), c + vec3(0.1, 0.016, 0.07)], wood(0.9, 0.0), fine)
+            loaf(mut v, mut ids, mut m, c + Y * 0.05, seed, fine)
+        },
+        9 => {
+            // A shed antler from the hunt.
+            let bone = even(0xb59b76, 1.0)
+            rod(mut v, mut ids, mut m, [c + vec3(-0.09, 0.02, 0.02), c + vec3(-0.03, 0.035, -0.01), c + vec3(0.03, 0.07, -0.02), c + vec3(0.07, 0.125, 0.0), c + vec3(0.085, 0.19, 0.015)], vec2(0.014, 0.003), bone, 6usize)
+            for i in 0usize..3usize {
+                let at = c + [vec3(-0.04, 0.032, -0.006), vec3(0.02, 0.063, -0.018), vec3(0.06, 0.105, -0.004)][i]
+                let tip = at + [vec3(-0.02, 0.07, 0.05), vec3(-0.01, 0.085, 0.05), vec3(-0.015, 0.08, 0.04)][i]
+                rod(mut v, mut ids, mut m, [at, mix(at, tip, 0.5) + Z * 0.012, tip], vec2(0.009, 0.002), bone, 5usize)
+            }
+        },
+        10 => {
+            sticks(mut v, mut ids, mut m, [c + vec3(-0.09, 0.0, -0.06), c + vec3(0.09, 0.075, 0.06), c + vec3(-0.094, 0.078, -0.064), c + vec3(0.094, 0.1, 0.064)], wood(0.72, 0.0), fine)
+            sticks(mut v, mut ids, mut m, [c + vec3(-0.012, 0.055, 0.06), c + vec3(0.012, 0.095, 0.066)], metal(3.0), false)
+        },
+        _ => {
+            // A plate leaning on the wall.
+            let first = m.vertex
+            lathe(mut v, mut ids, mut m, c + vec3(0.0, 0.1, -0.075), Z, [vec3(0.0, 0.0, 0.8), vec3(0.05, 0.002, 0.95), vec3(0.092, 0.018, 1.0), vec3(0.095, 0.022, 1.1), vec3(0.088, 0.021, 1.05), vec3(0.056, 0.008, 1.0), vec3(0.0, 0.007, 1.0)], even(0xd8cdb2, 1.0), sides + 4usize)
+            hoop(mut v, mut ids, mut m, c + vec3(0.0, 0.1, -0.0565), Z, 0.078, 0.003, even(glaze, 0.9), fine)
+            swing(mut v, first, m.vertex, c + vec3(0.0, 0.0, -0.05), X, -0.16)
+        },
+    }
+}
+
+/// Bread with three cuts in its crust.
+pub fn loaf(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, seed: u32, fine: bool) {
+    lump(mut v, mut ids, mut m, c, vec3(0.085, 0.042, 0.052), 0.8, 0.03, seed, even(0xa5682f, 1.0), fine)
+    if fine {
+        for i in 0usize..3usize {
+            let x = -0.04 + 0.04 * i.to_f32()
+            rod(mut v, mut ids, mut m, [c + vec3(x - 0.008, 0.032, -0.024), c + vec3(x, 0.0425, 0.0), c + vec3(x + 0.008, 0.032, 0.024)], vec2(0.005), even(0xe0bd83, 1.0), 5usize)
+        }
+    }
+}
+
+/// A basket woven of willow, open at the top.
+pub fn basket(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, size: vec2, fine: bool) {
+    let own = even(0x9a7442, 1.0)
+    let rows = if fine {
+        (size.y / 0.011).trunc_i32().to_usize()
+    } else {
+        3usize
+    }
+    lathe(mut v, mut ids, mut m, c, Y, [vec3(0.0, 0.002, 0.4), vec3(size.x * 0.8, 0.0, 0.4), vec3(size.x * 0.97, size.y, 0.4)], own, 12usize)
+    for i in 0usize..rows {
+        let t = (i.to_f32() + 0.5) / rows.to_f32()
+        let r = size.x * (0.8 + 0.18 * t)
+        // The withies pass in front of one stake and behind the next.
+        let mut path = [vec3(0.0); 33]
+        for k in 0usize..33usize {
+            let d = dial(k, 32usize)
+            let weave = 0.0035 * if (k / 2usize + i) % 2usize == 0usize {
+                1.0
+            } else {
+                -1.0
+            }
+            path[k] = c + vec3(d.x * (r + weave), size.y * t, d.y * (r + weave))
+        }
+        rod(mut v, mut ids, mut m, path, vec2(size.y / rows.to_f32() * 0.55), shaded(own, 0.85 + 0.3 * hash(i.to_u32() + 3u32)), if fine {
+            5usize
+        } else {
+            4usize
+        })
+    }
+    hoop(mut v, mut ids, mut m, c + Y * size.y, Y, size.x * 0.99, 0.008, shaded(own, 1.1), fine)
+}
+
+pub fn shelf(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    let near = beside(s)
+    let x = vec2(edge(near[0], 0.0, 0.015), edge(near[1], 1.0, 0.985))
+    let own = wood(1.0 * s.shade, 0.0)
+    for i in 0usize..2usize {
+        let y = 0.36 + 0.4 * i.to_f32()
+        sticks(mut v, mut ids, mut m, [vec3(x.x, y + 0.006, 0.003), vec3(x.y, y + 0.04, 0.298)], own, fine)
+    }
+    for i in 0usize..2usize {
+        if near[i] {
+            continue
+        }
+        let a = [0.085, 0.885][i]
+        // A bracket cut in a curve below each board.
+        sticks(mut v, mut ids, mut m, [vec3(a, 0.18, 0.0), vec3(a + 0.03, 0.766, 0.034)], shaded(own, 0.8), fine)
+        for j in 0usize..2usize {
+            let y = 0.366 + 0.4 * j.to_f32()
+            cut_bracket(mut v, mut ids, mut m, vec3(a + 0.015, y, 0.03), shaded(own, 0.82))
+        }
+    }
+    let kind = choice(s.look)
+    if kind == 0 {
+        return
+    }
+    for i in 0usize..6usize {
+        let k = (kind * 97 + 11).to_u32() + i.to_u32() * 17u32
+        if hash(k + 5u32) < 0.12 {
+            continue
+        }
+        let c = vec3(0.2 + 0.3 * (i % 3usize).to_f32() + 0.04 * (hash(k + 1u32) - 0.5), 0.4 + 0.4 * (i / 3usize).to_f32(), 0.15)
+        thing(mut v, mut ids, mut m, (hash(k) * 12.0).trunc_i32(), c, k, fine)
+    }
+}
+
+fn cut_bracket(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, p: Paint) {
+    for i in 0usize..2usize {
+        let spans = [vec3(-0.16, 0.0, 0.012), vec3(-0.11, 0.0, 0.03), vec3(-0.07, 0.0, 0.066), vec3(-0.035, 0.0, 0.126), vec3(-0.018, 0.0, 0.2), vec3(0.0, 0.0, 0.21)]
+        cut_out(mut v, mut ids, mut m, c + X * (0.026 * i.to_f32() - 0.013), Z, Y, spans, p)
+    }
+    rod(mut v, mut ids, mut m, [c + vec3(0.0, -0.16, 0.012), c + vec3(0.0, -0.11, 0.03), c + vec3(0.0, -0.07, 0.066), c + vec3(0.0, -0.035, 0.126), c + vec3(0.0, -0.018, 0.2)], vec2(0.013), shaded(p, 1.1), 6usize)
+}
+
+/// A chest with a curved lid. `turned` lifts it, below zero it is left out.
+pub fn chest(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, turned: f32, body: bool, fine: bool) {
+    let own = wood(0.86 * s.shade, 0.0)
+    let iron = metal(0.84)
+    if body {
+        sticks(mut v, mut ids, mut m, [vec3(0.06, 0.03, 0.77), vec3(0.94, 0.225, 0.8), vec3(0.06, 0.227, 0.77), vec3(0.94, 0.42, 0.8), vec3(0.06, 0.03, 0.2), vec3(0.94, 0.225, 0.23), vec3(0.06, 0.227, 0.2), vec3(0.94, 0.42, 0.23), vec3(0.062, 0.03, 0.23), vec3(0.092, 0.225, 0.77), vec3(0.062, 0.227, 0.23), vec3(0.092, 0.42, 0.77), vec3(0.908, 0.03, 0.23), vec3(0.938, 0.225, 0.77), vec3(0.908, 0.227, 0.23), vec3(0.938, 0.42, 0.77), vec3(0.08, 0.05, 0.22), vec3(0.92, 0.07, 0.78)], own, fine)
+        sticks(mut v, mut ids, mut m, [vec3(0.045, 0.0, 0.185), vec3(0.955, 0.055, 0.215), vec3(0.045, 0.0, 0.785), vec3(0.955, 0.055, 0.815), vec3(0.045, 0.0, 0.215), vec3(0.075, 0.055, 0.785), vec3(0.925, 0.0, 0.215), vec3(0.955, 0.055, 0.785)], shaded(own, 0.8), fine)
+        if fine {
+            // Tails of the side boards show at the corners of the front.
+            for i in 0usize..10usize {
+                let left = i % 2usize == 0usize
+                let y = 0.075 + 0.075 * (i / 2usize).to_f32()
+                let c = vec3(if left {
+                    0.0605
+                } else {
+                    0.9395
+                }, y, 0.8008)
+                let u = X * if left {
+                    1.0
+                } else {
+                    -1.0
+                }
+                cut_out(mut v, mut ids, mut m, c, Y, u, [vec3(0.0, -0.014, 0.014), vec3(0.03, -0.021, 0.021)], shaded(own, 0.62))
+            }
+        }
+        for i in 0usize..2usize {
+            let x = 0.2 + 0.6 * i.to_f32()
+            sticks(mut v, mut ids, mut m, [vec3(x - 0.025, 0.055, 0.8), vec3(x + 0.025, 0.42, 0.806)], iron, fine)
+            let side = [0.06, 0.94][i]
+            hoop(mut v, mut ids, mut m, vec3(side + 0.012 * (2.0 * i.to_f32() - 1.0), 0.25, 0.5), (X + Y * 0.2).normalize(), 0.05, 0.008, metal(1.0), fine)
+            if fine {
+                for j in 0usize..3usize {
+                    fastener(mut v, mut ids, mut m, vec3(x, 0.1 + 0.13 * j.to_f32(), 0.806), Z, 0.012, 1.2)
+                }
+            }
+        }
+        sticks(mut v, mut ids, mut m, [vec3(0.45, 0.28, 0.8), vec3(0.55, 0.41, 0.807)], iron, fine)
+        lathe(mut v, mut ids, mut m, vec3(0.5, 0.335, 0.807), Z, [vec3(0.018, 0.0, 1.0), vec3(0.018, 0.003, 1.1), vec3(0.008, 0.004, 0.3), vec3(0.0, 0.002, 0.1)], metal(2.9), 10usize)
+    }
+    if turned < 0.0 {
+        return
+    }
+    let first = m.vertex
+    let slats = if fine {
+        9usize
+    } else {
+        5usize
+    }
+    let at = |d: vec2| {
+        vec3(0.0, 0.425 + 0.19 * d.y, 0.5 + 0.305 * d.x)
+    }
+    for i in 0usize..slats {
+        let a = at(dial(i, 2usize * slats))
+        let b = at(dial(i + 1usize, 2usize * slats))
+        let mid = (a + b) * 0.5
+        let shade = 0.9 + 0.2 * hash(i.to_u32() + s.seed)
+        beam(mut v, mut ids, mut m, mid + X * 0.055, mid + X * 0.945, (b - a) * 0.99, 0.022, shaded(own, shade), fine)
+        for j in 0usize..2usize {
+            let x = X * (0.2 + 0.6 * j.to_f32())
+            let out = cross(X, b - a).normalize() * -0.0135
+            beam(mut v, mut ids, mut m, a + x + out, b + x + out, X * 0.05, 0.005, iron, false)
+        }
+    }
+    for j in 0usize..2usize {
+        let mut spans = [vec3(0.0); 7]
+        for i in 0usize..7usize {
+            let q = at(dial(i, 24usize))
+            spans[i] = vec3(q.y - 0.425, 0.5 - q.z, q.z - 0.5)
+        }
+        cut_out(mut v, mut ids, mut m, vec3(0.062 + 0.876 * j.to_f32(), 0.425, 0.5), Z, Y, spans, shaded(own, 0.82))
+    }
+    sticks(mut v, mut ids, mut m, [vec3(0.47, 0.36, 0.807), vec3(0.53, 0.47, 0.817)], iron, fine)
+    swing(mut v, first, m.vertex, vec3(0.0, 0.43, 0.2), X, -1.78 * turned)
+}
+
+/// Staves around `c`. Each entry of `wall` is a height and a radius.
+pub fn coopered(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, wall: [vec2], count: usize, p: Paint) {
+    let mut core = [vec3(0.0); 8]
+    for j in 0usize..wall.len() {
+        core[j] = vec3(wall[j].y - 0.006, wall[j].x, 0.35)
+    }
+    lathe(mut v, mut ids, mut m, c, Y, core[0usize..wall.len()], p, count)
+    for i in 0usize..count {
+        let first = m.vertex
+        let own = shaded(p, 0.84 + 0.3 * hash(i.to_u32() * 3u32 + 1u32))
+        let mid = TAU * (i.to_f32() + 0.5) / count.to_f32()
+        let half = 3.14159265 / count.to_f32()
+        for j in 0usize..wall.len() {
+            for k in 0usize..2usize {
+                let way = k.to_f32() * 2.0 - 1.0
+                let a = mid + way * (half - 0.002 / wall[j].y)
+                let n = vec3((mid + way * half * 0.6).cos(), 0.0, (mid + way * half * 0.6).sin())
+                let q = c + vec3(a.cos() * wall[j].y, wall[j].x, a.sin() * wall[j].y)
+                let grain = vec2(3.0 + 0.7 * i.to_f32() + way * half * wall[j].y, wall[j].x + i.to_f32() * 0.37)
+                vertex(mut v, mut m, q, n, coat(own, 1.0, grain))
+            }
+            if j > 0usize {
+                cell(mut ids, mut m, first + j * 2usize - 2usize, 2usize)
+            }
+        }
+    }
+}
+
+// Boards that close a round vessel at height `y`.
+fn lid(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, r: f32, p: Paint) {
+    for i in 0usize..4usize {
+        let mut spans = [vec3(0.0); 5]
+        for k in 0usize..5usize {
+            let x = r * ((i.to_f32() + k.to_f32() * 0.247) * 0.5 - 1.0)
+            let deep = max(0.0, r * r - x * x).sqrt()
+            spans[k] = vec3(x, -deep, deep)
+        }
+        cut_out(mut v, mut ids, mut m, c, Z, X, spans, shaded(p, [0.9, 1.04, 0.96, 1.1][i]))
+    }
+}
+
+pub fn barrel(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    let c = vec3(0.5, 0.0, 0.5)
+    let own = wood(0.94 * s.shade, 0.0)
+    let staves = if fine {
+        18usize
+    } else {
+        10usize
+    }
+    coopered(mut v, mut ids, mut m, c, [vec2(0.0, 0.285), vec2(0.12, 0.316), vec2(0.3, 0.345), vec2(0.46, 0.354), vec2(0.62, 0.345), vec2(0.8, 0.316), vec2(0.92, 0.285)], staves, own)
+    lathe(mut v, mut ids, mut m, c, Y, [vec3(0.285, 0.92, 1.0), vec3(0.262, 0.92, 1.0), vec3(0.258, 0.885, 0.6)], own, staves)
+    lid(mut v, mut ids, mut m, c + Y * 0.888, 0.262, own)
+    // Split willow, two and two, over iron at the ends.
+    for i in 0usize..4usize {
+        let y = [0.05, 0.25, 0.67, 0.87][i]
+        let r = [0.303, 0.342, 0.342, 0.303][i]
+        for k in 0usize..2usize {
+            let at = c + Y * (y + 0.021 * k.to_f32() - 0.01)
+            hoop(mut v, mut ids, mut m, at, Y, r, 0.0115, even([0x6a4a2c, 0x7d5a35][k], 1.0), fine)
+        }
+    }
+    if fine {
+        lathe(mut v, mut ids, mut m, vec3(0.5, 0.17, 0.825), Z, [vec3(0.022, 0.0, 0.8), vec3(0.02, 0.03, 1.0), vec3(0.014, 0.05, 0.9), vec3(0.016, 0.085, 1.0), vec3(0.0, 0.088, 0.4)], wood(1.1, 0.0), 10usize)
+        lathe(mut v, mut ids, mut m, vec3(0.5, 0.17, 0.885), Y, [vec3(0.008, 0.0, 0.9), vec3(0.008, 0.03, 0.9), vec3(0.018, 0.038, 1.0), vec3(0.018, 0.05, 1.1), vec3(0.0, 0.053, 1.1)], wood(1.1, 0.0), 8usize)
+    }
+}
+
+// ---- Cloth ----
+// The colour of one thread of a rug: 0 its ground, 1 light, 2 dark, 3 the
+// second colour. Counted from the corner, twenty-four to a side. `rim` is how
+// far the nearest open side is.
+fn thread(x: i32, y: i32, rim: i32) -> i32 {
+    if rim < 5 {
+        return match rim {
+            0 => 2,
+            1 => 1,
+            2 => if (x + y) % 4 < 2 {
+                3
+            } else {
+                1
+            },
+            3 => 1,
+            _ => 2,
+        }
+    }
+    let dx = max(x - 12, 11 - x)
+    let dy = max(y - 12, 11 - y)
+    let d = dx + dy
+    if d < 2 {
+        3
+    } else if d < 5 {
+        1
+    } else if d < 7 {
+        2
+    } else if d < 9 {
+        3
+    } else if d == 9 {
+        1
+    } else if d > 18 {
+        if d > 20 {
+            1
+        } else {
+            3
+        }
+    } else if d == 14 && dx % 2 == 0 {
+        1
+    } else {
+        0
+    }
+}
+
+pub fn rug(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    let t = tone(s.look)
+    let ground = if t == 0 {
+        5
+    } else {
+        t
+    }
+    let coats = [felt(ground, 0.94), felt(0, 0.96), felt(ground, 0.5), felt(partner(ground), 0.94)]
+    let joined = [s.joins & 1u32 != 0u32, s.joins & 2u32 != 0u32, s.joins & 4u32 != 0u32, s.joins & 8u32 != 0u32]
+    let ends = quarter(s.look) % 2 == 0
+    // The fringe hangs at two ends of the rug, the other sides are bound.
+    let trim = |i: usize| {
+        if joined[i] {
+            0.0
+        } else if ends == (i > 1usize) {
+            0.06
+        } else {
+            0.015
+        }
+    }
+    let lo = vec2(trim(0usize), trim(2usize))
+    let size = vec2(1.0 - trim(1usize), 1.0 - trim(3usize)) - lo
+    let step = if fine {
+        1
+    } else {
+        4
+    }
+    let count = 24 / step
+    for j in 0..count {
+        let mut from = 0
+        let mut held = -1
+        for i in 0..count + 1 {
+            let x = i * step + step / 2
+            let y = j * step + step / 2
+            let sides = [x, 23 - x, y, 23 - y]
+            let mut rim = 99
+            for k in 0usize..4usize {
+                if !joined[k] {
+                    rim = min(rim, sides[k])
+                }
+            }
+            let now = if i == count {
+                -1
+            } else {
+                thread(x, y, rim)
+            }
+            if now != held && held >= 0 {
+                let corner = vec3(lo.x + size.x * from.to_f32() / count.to_f32(), 0.012, lo.y + size.y * j.to_f32() / count.to_f32())
+                patch(mut v, mut ids, mut m, corner, X * (size.x * (i - from).to_f32() / count.to_f32()), Z * (size.y / count.to_f32()), Y, coats[held.to_usize()])
+            }
+            if now != held {
+                from = i
+                held = now
+            }
+        }
+    }
+    if !fine {
+        return
+    }
+    for side in 0usize..4usize {
+        if joined[side] || ends != (side > 1usize) {
+            continue
+        }
+        for i in 0usize..32usize {
+            let t = (i.to_f32() + 0.5) / 32.0
+            let bend = (hash(i.to_u32() * 5u32 + side.to_u32() + s.seed) - 0.5) * 0.016
+            let long = 0.046 + 0.01 * hash(i.to_u32() + 77u32)
+            let a = [vec3(lo.x, 0.01, t), vec3(lo.x + size.x, 0.01, t), vec3(t, 0.01, lo.y), vec3(t, 0.01, lo.y + size.y)][side]
+            let way = [-X, X, -Z, Z][side]
+            let across = [Z, Z, X, X][side]
+            rod(mut v, mut ids, mut m, [a, a + way * (long * 0.5) + across * bend - Y * 0.004, a + way * long + across * (bend * 2.0) - Y * 0.007], vec2(0.0055, 0.003), felt(0, 0.9), 4usize)
+        }
+    }
+}
+
+// A ribbon of cloth along points of the wall.
+fn ribbon(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, path: [vec2], wide: f32, p: Paint) {
+    for i in 1usize..path.len() {
+        let a = path[i - 1usize]
+        let b = path[i]
+        let way = (b - a).normalize()
+        let across = vec3(-way.y, way.x, 0.0) * wide
+        let from = c + vec3(a - way * (wide * 0.25), 0.0)
+        patch(mut v, mut ids, mut m, from - across * 0.5, vec3(b - a + way * (wide * 0.5), 0.0), across, Z, p)
+    }
+}
+
+fn disc(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, r: f32, p: Paint) {
+    let mut spans = [vec3(0.0); 13]
+    for i in 0usize..13usize {
+        let d = dial(i, 24usize) * r
+        spans[i] = vec3(-d.x, -d.y, d.y)
+    }
+    cut_out(mut v, mut ids, mut m, c, X, Y, spans, p)
+}
+
+// The six signs, sewn on in felt. `c` is the middle of the lower edge.
+fn sign_of(mut v: [f32], mut ids: [u32], mut m: Mesh, kind: i32, c: vec3, main: Paint, second: Paint, dark: Paint) {
+    let first = m.vertex
+    let over = c + Z * 0.003
+    match kind {
+        0 => {
+            disc(mut v, mut ids, mut m, c + vec3(0.17, 0.6, 0.0), 0.075, second)
+            cut_out(mut v, mut ids, mut m, c, X, Y, [vec3(0.1, 0.0, 0.33), vec3(0.42, 0.18, 0.18)], dark)
+            cut_out(mut v, mut ids, mut m, over, X, Y, [vec3(0.1, -0.33, 0.2), vec3(0.62, -0.07, -0.07)], main)
+            let snow = over + Z * 0.003
+            cut_out(mut v, mut ids, mut m, snow, X, Y, [vec3(0.45, -0.155, 0.017), vec3(0.62, -0.07, -0.07)], second)
+            for i in 0usize..3usize {
+                let x = -0.127 + 0.058 * i.to_f32()
+                cut_out(mut v, mut ids, mut m, snow, X, Y, [vec3([0.39, 0.36, 0.4][i], x, x), vec3(0.451, x - 0.029, x + 0.029)], second)
+            }
+        },
+        1 => {
+            cut_out(mut v, mut ids, mut m, c, X, Y, [vec3(0.08, -0.03, 0.03), vec3(0.12, -0.045, 0.045), vec3(0.24, -0.06, 0.06), vec3(0.33, -0.092, 0.092), vec3(0.4, -0.085, 0.085), vec3(0.45, -0.045, 0.045)], main)
+            for i in 0usize..2usize {
+                let way = i.to_f32() * 2.0 - 1.0
+                let u = X * way
+                ribbon(mut v, mut ids, mut m, c, [vec2(0.035 * way, 0.43), vec2(0.075 * way, 0.52), vec2(0.17 * way, 0.58), vec2(0.215 * way, 0.68), vec2(0.18 * way, 0.8)], 0.024, main)
+                ribbon(mut v, mut ids, mut m, c, [vec2(0.075 * way, 0.51), vec2(0.05 * way, 0.6), vec2(0.065 * way, 0.68)], 0.018, main)
+                ribbon(mut v, mut ids, mut m, c, [vec2(0.16 * way, 0.575), vec2(0.13 * way, 0.66), vec2(0.14 * way, 0.74)], 0.018, main)
+                ribbon(mut v, mut ids, mut m, c, [vec2(0.21 * way, 0.66), vec2(0.265 * way, 0.73), vec2(0.27 * way, 0.79)], 0.016, main)
+                cut_out(mut v, mut ids, mut m, c + vec3(0.075 * way, 0.385, -0.001), (Y - u * 0.35).normalize(), (u + Y * 0.35).normalize(), [vec3(0.0, -0.016, 0.016), vec3(0.06, -0.033, 0.033), vec3(0.14, 0.0, 0.0)], main)
+                disc(mut v, mut ids, mut m, over + vec3(0.052 * way, 0.33, 0.0), 0.011, dark)
+            }
+            disc(mut v, mut ids, mut m, over + Y * 0.11, 0.021, dark)
+        },
+        2 => {
+            cut_out(mut v, mut ids, mut m, c, X, Y, [vec3(0.08, -0.03, 0.03), vec3(0.2, -0.1, 0.1), vec3(0.26, -0.2, 0.2), vec3(0.33, -0.17, 0.17), vec3(0.38, -0.23, 0.23), vec3(0.48, -0.19, 0.19), vec3(0.58, -0.12, 0.12), vec3(0.6, -0.05, 0.05)], main)
+            cut_out(mut v, mut ids, mut m, over, X, Y, [vec3(0.1, -0.026, 0.026), vec3(0.2, -0.062, 0.062), vec3(0.3, -0.1, 0.1), vec3(0.36, -0.03, 0.03), vec3(0.5, 0.0, 0.0)], second)
+            disc(mut v, mut ids, mut m, over + vec3(0.0, 0.155, 0.003), 0.026, dark)
+            for i in 0usize..2usize {
+                let way = i.to_f32() * 2.0 - 1.0
+                cut_out(mut v, mut ids, mut m, c, X * way, Y, [vec3(0.5, 0.05, 0.19), vec3(0.62, 0.095, 0.185), vec3(0.79, 0.165, 0.165)], main)
+                cut_out(mut v, mut ids, mut m, over, X * way, Y, [vec3(0.55, 0.095, 0.158), vec3(0.72, 0.158, 0.158)], dark)
+                cut_out(mut v, mut ids, mut m, over, (X * way + Y * 0.42).normalize(), (Y - X * (way * 0.42)).normalize(), [vec3(0.36, 0.2, 0.2), vec3(0.374, 0.215, 0.26), vec3(0.388, 0.24, 0.24)], dark)
+            }
+        },
+        3 => {
+            let body = c + Y * 0.42
+            cut_out(mut v, mut ids, mut m, body, Y, X, [vec3(-0.31, -0.012, 0.012), vec3(-0.26, -0.05, 0.045), vec3(-0.17, -0.08, 0.082), vec3(-0.04, -0.09, 0.1), vec3(0.1, -0.062, 0.07), vec3(0.2, -0.025, 0.03), vec3(0.235, -0.028, 0.03), vec3(0.32, -0.105, 0.11)], main)
+            cut_out(mut v, mut ids, mut m, body, Y, X, [vec3(-0.07, 0.09, 0.09), vec3(-0.01, 0.09, 0.155), vec3(0.06, 0.08, 0.1)], second)
+            cut_out(mut v, mut ids, mut m, body, Y, X, [vec3(-0.12, -0.075, -0.075), vec3(-0.06, -0.14, -0.08), vec3(-0.03, -0.08, -0.08)], second)
+            disc(mut v, mut ids, mut m, over + vec3(-0.245, 0.435, 0.0), 0.012, dark)
+            for i in 0usize..7usize {
+                let x = -0.15 + 0.05 * i.to_f32()
+                disc(mut v, mut ids, mut m, over + vec3(x, 0.44 + 0.022 * (i.to_f32() * 2.4).sin(), 0.0), 0.011, if i % 2usize == 0usize {
+                    dark
+                } else {
+                    second
+                })
+            }
+            for i in 0usize..2usize {
+                let y = 0.2 - 0.075 * i.to_f32()
+                ribbon(mut v, mut ids, mut m, c, [vec2(-0.3, y), vec2(-0.2, y + 0.035), vec2(-0.1, y), vec2(0.0, y + 0.035), vec2(0.1, y), vec2(0.2, y + 0.035), vec2(0.3, y)], 0.022, second)
+            }
+        },
+        4 => {
+            cut_out(mut v, mut ids, mut m, c, X, Y, [vec3(0.08, -0.026, 0.026), vec3(0.22, -0.022, 0.022)], dark)
+            cut_out(mut v, mut ids, mut m, c, X, Y, [vec3(0.18, -0.235, 0.235), vec3(0.36, -0.085, 0.085), vec3(0.36, -0.185, 0.185), vec3(0.53, -0.06, 0.06), vec3(0.53, -0.135, 0.135), vec3(0.78, 0.0, 0.0)], main)
+            for i in 0usize..3usize {
+                let y = [0.2, 0.38, 0.55][i]
+                let w = [0.19, 0.145, 0.095][i]
+                ribbon(mut v, mut ids, mut m, over, [vec2(-w, y), vec2(-w * 0.4, y + 0.035), vec2(0.0, y + 0.012), vec2(w * 0.4, y + 0.035), vec2(w, y)], 0.014, second)
+            }
+        },
+        _ => {
+            let mid = c + Y * 0.44
+            for i in 0usize..16usize {
+                let d = dial(i, 16usize)
+                let w = X * d.x + Y * d.y
+                let long = if i % 2usize == 0usize {
+                    0.33
+                } else {
+                    0.25
+                }
+                cut_out(mut v, mut ids, mut m, mid, Y * d.x - X * d.y, w, [vec3(0.16, -0.03, 0.03), vec3(long, 0.0, 0.0)], if i % 2usize == 0usize {
+                    main
+                } else {
+                    second
+                })
+            }
+            disc(mut v, mut ids, mut m, mid, 0.145, main)
+            disc(mut v, mut ids, mut m, mid + Z * 0.003, 0.1, second)
+            disc(mut v, mut ids, mut m, mid + Z * 0.006, 0.055, main)
+        },
+    }
+    // Cut from both sides of the felt, but all of them face the room.
+    for i in first..m.vertex {
+        for j in 0usize..3usize {
+            v[i * 10usize + 3usize + j] = [0.0, 0.0, 1.0][j]
+        }
+    }
+}
+
+/// A felt hanging of two cells: the sign above, a pattern and tassels below.
+pub fn hanging(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    let t = tone(s.look)
+    let light = t == 0 || t == 1 || t == 4
+    let ground = felt(t, 0.95)
+    let main = felt(if light {
+        7
+    } else {
+        0
+    }, 0.95)
+    let second = felt(if t == 4 {
+        1
+    } else {
+        4
+    }, 0.95)
+    let dark = felt(if t == 3 {
+        5
+    } else {
+        3
+    }, 1.0)
+    let hem = felt(if light {
+        5
+    } else {
+        1
+    }, 0.9)
+    let upper = far(s.look)
+    let y = if upper {
+        vec2(0.0, 0.9)
+    } else {
+        vec2(0.2, 1.0)
+    }
+    let flat = vec3(0.1, y.x, 0.011)
+    patch(mut v, mut ids, mut m, flat, X * 0.8, Y * (y.y - y.x), Z, ground)
+    patch(mut v, mut ids, mut m, flat - Z * 0.008, X * 0.8, Y * (y.y - y.x), -Z, ground)
+    for i in 0usize..2usize {
+        patch(mut v, mut ids, mut m, vec3(0.115 + 0.735 * i.to_f32(), y.x, 0.013), X * 0.035, Y * (y.y - y.x), Z, hem)
+    }
+    if upper {
+        patch(mut v, mut ids, mut m, vec3(0.15, 0.835, 0.013), X * 0.7, Y * 0.035, Z, hem)
+        sign_of(mut v, mut ids, mut m, choice(s.look) % 6, vec3(0.5, -0.02, 0.0135), main, second, dark)
+        lathe(mut v, mut ids, mut m, vec3(0.05, 0.905, 0.02), X, [vec3(0.0, 0.0, 1.0), vec3(0.021, 0.01, 1.1), vec3(0.021, 0.024, 1.0), vec3(0.0125, 0.032, 0.8), vec3(0.0125, 0.868, 0.8), vec3(0.021, 0.876, 1.0), vec3(0.021, 0.89, 1.1), vec3(0.0, 0.9, 1.0)], wood(0.75, 0.0), 8usize)
+        if fine {
+            for i in 0usize..7usize {
+                let x = 0.115 + 0.12 * i.to_f32()
+                sticks(mut v, mut ids, mut m, [vec3(x, 0.86, 0.006), vec3(x + 0.05, 0.92, 0.036)], ground, false)
+            }
+            rod(mut v, mut ids, mut m, [vec3(0.12, 0.91, 0.02), vec3(0.5, 0.985, 0.012), vec3(0.88, 0.91, 0.02)], vec2(0.004), rope(0.9), 5usize)
+        }
+        return
+    }
+    for i in 0usize..3usize {
+        let from = [0.86, 0.5, 0.24][i]
+        patch(mut v, mut ids, mut m, vec3(0.15, from, 0.013), X * 0.7, Y * 0.026, Z, [second, main, hem][i])
+    }
+    // Two rows of lozenges between the bands.
+    for i in 0usize..14usize {
+        let row = i / 7usize
+        let c = vec3(0.2 + 0.1 * (i % 7usize).to_f32(), [0.695, 0.385][row], 0.0135)
+        let r = [vec2(0.047, 0.125), vec2(0.047, 0.085)][row]
+        cut_out(mut v, mut ids, mut m, c, X, Y, [vec3(-r.y, 0.0, 0.0), vec3(0.0, -r.x, r.x), vec3(r.y, 0.0, 0.0)], if (i + row) % 2usize == 0usize {
+            main
+        } else {
+            second
+        })
+        cut_out(mut v, mut ids, mut m, c + Z * 0.003, X, Y, [vec3(-r.y * 0.45, 0.0, 0.0), vec3(0.0, -r.x * 0.45, r.x * 0.45), vec3(r.y * 0.45, 0.0, 0.0)], if (i + row) % 2usize == 0usize {
+            second
+        } else {
+            dark
+        })
+    }
+    if fine {
+        for i in 0usize..17usize {
+            let x = 0.11 + 0.04875 * i.to_f32()
+            let lean = 0.006 * (hash(i.to_u32() + s.seed) - 0.5)
+            rod(mut v, mut ids, mut m, [vec3(x, 0.203, 0.01), vec3(x + lean, 0.165, 0.012), vec3(x + lean * 2.0, 0.122, 0.011)], vec2(0.007, 0.011), if i % 2usize == 0usize {
+                hem
+            } else {
+                ground
+            }, 5usize)
+        }
+    } else {
+        patch(mut v, mut ids, mut m, vec3(0.1, 0.13, 0.011), X * 0.8, Y * 0.07, Z, hem)
+    }
+}
+
+/// Blades that rise from one root and bend outwards. `tint` chooses the kind
+/// of leaf, see `mesh.blade`.
+pub fn tuft(mut v: [f32], mut ids: [u32], mut m: Mesh, root: vec3, count: usize, size: vec3, tint: f32, seed: u32) {
+    for i in 0usize..count {
+        let k = seed + i.to_u32() * 37u32
+        let a = TAU * (i.to_f32() + 0.7 * hash(k)) / count.to_f32() * 3.0
+        let way = vec3(a.cos(), 0.0, a.sin())
+        let grown = 0.55 + 0.45 * i.to_f32() / count.to_f32() + 0.15 * hash(k + 2u32)
+        let bend = 0.25 + 0.75 * hash(k + 1u32)
+        blade(mut v, mut ids, mut m, root + way * 0.012, way, vec3(size.x, size.y * grown, size.z * grown * bend), tint + 0.3 * hash(k + 3u32))
+    }
+}
+
+/// A flower: petals around a heart, looking along `n`.
+pub fn bloom(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, n: vec3, r: f32, petals: usize, cup: f32, rgb: i32, middle: i32) {
+    let side = cross(n, if abs(n.x) > 0.8 {
+        Y
+    } else {
+        X
+    }).normalize()
+    let up = cross(n, side)
+    for i in 0usize..petals {
+        let d = dial(i, petals)
+        let w = side * d.x + up * d.y
+        let across = side * d.y - up * d.x
+        let long = (w + n * cup).normalize()
+        let wide = min(0.6, 3.0 / petals.to_f32()) * r
+        cut_out(mut v, mut ids, mut m, c + n * (0.001 * (i % 2usize).to_f32()), across, long, [vec3(r * 0.1, -wide * 0.3, wide * 0.3), vec3(r * 0.55, -wide, wide), vec3(r * 0.85, -wide * 0.85, wide * 0.85), vec3(r, -wide * 0.3, wide * 0.3)], shaded(even(rgb, 1.0), 0.88 + 0.2 * hash(i.to_u32() * 3u32)))
+    }
+    lathe(mut v, mut ids, mut m, c, n, [vec3(r * 0.27, 0.0, 0.8), vec3(r * 0.22, r * 0.12, 1.0), vec3(0.0, r * 0.18, 1.05)], even(middle, 1.0), 7usize)
+}
+
+/// A stem with a flower at its end: 0 poppy, 1 lupine, 2 daisy.
+pub fn flower(mut v: [f32], mut ids: [u32], mut m: Mesh, foot: vec3, top: vec3, kind: i32, seed: u32) {
+    let bend = (foot + top) * 0.5 + vec3(hash(seed) - 0.5, 0.0, hash(seed + 1u32) - 0.5) * 0.03
+    rod(mut v, mut ids, mut m, [foot, bend, top], vec2(0.0035, 0.0025), even(0x54703a, 1.0), 5usize)
+    let face = (top - bend).normalize() + vec3(0.1, 0.0, 0.55)
+    match kind {
+        0 => bloom(mut v, mut ids, mut m, top, face.normalize(), 0.038, 5usize, 0.55, 0xc8352a, 0x2a2420),
+        1 => for i in 0usize..30usize {
+            let t = i.to_f32() / 30.0
+            let a = i.to_f32() * 2.4
+            let out = vec3(a.cos(), 0.35, a.sin())
+            let at = mix(top, bend, t * 0.62) + out * (0.006 + 0.014 * t)
+            lump(mut v, mut ids, mut m, at, vec3(0.008, 0.007, 0.008) * (0.6 + 0.6 * t), 1.0, 0.0, seed, even(if t < 0.2 {
+                0x8f8fd0
+            } else if i % 5usize == 0usize {
+                0xb9a6df
+            } else {
+                0x5457b3
+            }, 1.0), false)
+        },
+        _ => bloom(mut v, mut ids, mut m, top, face.normalize(), 0.03, 13usize, 0.05, 0xf2efe4, 0xe2a92f),
+    }
+}
+
+/// One plant of the eight a pot can hold.
+fn plant(mut v: [f32], mut ids: [u32], mut m: Mesh, kind: i32, c: vec3, seed: u32) {
+    match kind {
+        0 | 1 | 2 => {
+            tuft(mut v, mut ids, mut m, c, 22usize, vec3(0.011, 0.15, 0.13), if kind == 1 {
+                4.25
+            } else {
+                0.8
+            }, seed)
+            for i in 0usize..7usize {
+                let k = seed + i.to_u32() * 91u32
+                let a = TAU * i.to_f32() / 7.0
+                let r = 0.05 + 0.06 * hash(k)
+                let foot = c + vec3(a.cos() * 0.02, 0.0, a.sin() * 0.02)
+                let top = c + vec3(a.cos() * r, 0.2 + 0.13 * hash(k + 1u32), a.sin() * r)
+                flower(mut v, mut ids, mut m, foot, top, [1, 0, 2][kind.to_usize()], k)
+            }
+        },
+        3 => for i in 0usize..9usize {
+            // Fronds, each with leaflets on both sides that grow shorter.
+            let k = seed + i.to_u32() * 47u32
+            let a = TAU * (i.to_f32() + 0.4 * hash(k)) / 9.0
+            let axis = vec3(a.cos(), 0.0, a.sin())
+            let right = vec3(-axis.z, 0.0, axis.x)
+            let size = vec2(0.24 + 0.1 * hash(k + 1u32), 0.2 + 0.05 * hash(k + 2u32))
+            for j in 1usize..9usize {
+                let t = j.to_f32() / 9.0
+                let stem = c + axis * (size.y * t * (0.5 + 0.5 * t)) + Y * (size.x * (1.7 * t - 0.95 * t * t))
+                let span = 0.075 * (1.0 - t * 0.8)
+                for way in [-1.0, 1.0] {
+                    blade(mut v, mut ids, mut m, stem, (axis * 0.4 + right * way).normalize(), vec3(0.012 * (1.2 - t), 0.018, span), 4.2 + 0.3 * t)
+                }
+            }
+        },
+        4 => {
+            tuft(mut v, mut ids, mut m, c, 26usize, vec3(0.006, 0.44, 0.14), 0.75, seed)
+            for i in 0usize..4usize {
+                let k = seed + i.to_u32() * 17u32
+                let a = 1.7 * i.to_f32()
+                let top = c + vec3(a.cos() * 0.05, 0.38 + 0.08 * hash(k), a.sin() * 0.05)
+                rod(mut v, mut ids, mut m, [c, top], vec2(0.003), even(0x7c8a4a, 1.0), 4usize)
+                lathe(mut v, mut ids, mut m, top - Y * 0.07, Y, [vec3(0.0, 0.0, 0.9), vec3(0.011, 0.006, 1.0), vec3(0.011, 0.06, 1.0), vec3(0.002, 0.068, 1.0), vec3(0.001, 0.1, 1.0)], even(0x5e3a20, 1.0), 7usize)
+            }
+        },
+        5 => for i in 0usize..24usize {
+            let t = i.to_f32() / 24.0
+            let a = i.to_f32() * 2.39996
+            let way = vec3(a.cos(), 0.0, a.sin())
+            blade(mut v, mut ids, mut m, c + way * (0.03 * t), way, vec3(0.017, 0.25 - 0.17 * t, 0.03 + 0.15 * t), 3.15 + 0.6 * t)
+        },
+        6 => {
+            rod(mut v, mut ids, mut m, [c, c + Y * 0.36], vec2(0.011, 0.003), wood(0.5, 0.0), 6usize)
+            for i in 0usize..150usize {
+                let t = (i.to_f32() / 150.0).sqrt()
+                let a = i.to_f32() * 2.39996
+                let way = vec3(a.cos(), 0.0, a.sin())
+                let long = 0.04 + 0.1 * (1.0 - t)
+                blade(mut v, mut ids, mut m, c + Y * (0.05 + 0.32 * t) + way * 0.004, way, vec3(0.004, 0.02 + 0.03 * t, long), 0.36 + 0.3 * hash(i.to_u32()))
+            }
+        },
+        _ => for i in 0usize..5usize {
+            let k = seed + i.to_u32() * 29u32
+            let a = TAU * i.to_f32() / 5.0
+            let at = c + vec3(a.cos(), 0.0, a.sin()) * min(0.05, 0.05 * i.to_f32())
+            lump(mut v, mut ids, mut m, at, vec3(0.055, 0.035 + 0.02 * hash(k), 0.055), 0.95, 0.12, k, even(0x5d7a33, 1.0), true)
+            tuft(mut v, mut ids, mut m, at + Y * 0.02, 16usize, vec3(0.004, 0.05, 0.05), 0.7, k)
+        },
+    }
+}
+
+pub fn pot(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    let c = vec3(0.5, 0.0, 0.5)
+    lathe(mut v, mut ids, mut m, c, Y, [vec3(0.0, 0.0, 0.7), vec3(0.092, 0.0, 0.75), vec3(0.096, 0.01, 0.9), vec3(0.128, 0.165, 1.0), vec3(0.13, 0.17, 0.75), vec3(0.143, 0.176, 1.05), vec3(0.146, 0.222, 1.08), vec3(0.138, 0.228, 1.1), vec3(0.126, 0.224, 0.8), vec3(0.121, 0.196, 0.5)], even(0xb7613e, s.shade), if fine {
+        20usize
+    } else {
+        9usize
+    })
+    lathe(mut v, mut ids, mut m, c, Y, [vec3(0.124, 0.198, 0.7), vec3(0.06, 0.208, 1.0), vec3(0.0, 0.212, 1.0)], even(0x4a3222, 0.9), 9usize)
+    plant(mut v, mut ids, mut m, choice(s.look) % 8, c + Y * 0.2, s.seed)
+}
+
+pub fn ladder(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    let own = wood(0.9 * s.shade, 0.0)
+    let sides = if fine {
+        10usize
+    } else {
+        5usize
+    }
+    for i in 0usize..2usize {
+        rod(mut v, mut ids, mut m, [vec3(0.16 + 0.68 * i.to_f32(), 0.0, 0.062), vec3(0.16 + 0.68 * i.to_f32(), 1.0, 0.062)], vec2(0.036), own, sides)
+    }
+    for i in 0usize..4usize {
+        let y = 0.125 + 0.25 * i.to_f32()
+        // Boots have worn the middle of each rung pale and thin.
+        lathe(mut v, mut ids, mut m, vec3(0.13, y, 0.062), X, [vec3(0.0, 0.0, 0.8), vec3(0.021, 0.0, 0.8), vec3(0.021, 0.14, 0.92), vec3(0.0165, 0.3, 1.25), vec3(0.0165, 0.44, 1.25), vec3(0.021, 0.6, 0.92), vec3(0.021, 0.74, 0.8), vec3(0.0, 0.74, 0.8)], own, sides)
+        if fine {
+            for j in 0usize..2usize {
+                let x = 0.16 + 0.68 * j.to_f32()
+                hoop(mut v, mut ids, mut m, vec3(x, y + 0.012, 0.062), (Y + X * 0.45).normalize(), 0.043, 0.006, rope(0.95), true)
+                hoop(mut v, mut ids, mut m, vec3(x, y - 0.012, 0.062), (Y - X * 0.45).normalize(), 0.043, 0.006, rope(0.85), true)
+            }
+        }
+    }
+}
+
+/// The oval board of a mounted fish.
+pub fn plaque(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    let c = vec3(0.5, 0.5, 0.0)
+    let own = wood(0.62 * s.shade, 0.0)
+    let mut spans = [vec3(0.0); 13]
+    let mut rim = [vec3(0.0); 33]
+    for i in 0usize..13usize {
+        let d = dial(i, 24usize)
+        spans[i] = vec3(-0.44 * d.x, -0.215 * d.y, 0.215 * d.y)
+    }
+    for i in 0usize..33usize {
+        let d = dial(i, 32usize)
+        rim[i] = c + vec3(0.44 * d.x, 0.215 * d.y, 0.012)
+    }
+    cut_out(mut v, mut ids, mut m, c + Z * 0.02, -Y, X, spans, own)
+    rod(mut v, mut ids, mut m, rim, vec2(0.018), shaded(own, 1.2), if fine {
+        8usize
+    } else {
+        4usize
+    })
+}
+
+/// A copper hart on a pole, with the four winds below it.
+pub fn weathervane(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    let c = vec3(0.5, 0.0, 0.5)
+    let iron = metal(0.8)
+    lathe(mut v, mut ids, mut m, c, Y, [vec3(0.055, 0.0, 0.9), vec3(0.05, 0.02, 1.0), vec3(0.02, 0.05, 1.0), vec3(0.015, 0.36, 1.0), vec3(0.034, 0.385, 1.0), vec3(0.036, 0.41, 1.1), vec3(0.013, 0.435, 1.0), vec3(0.011, 0.655, 1.0)], iron, 10usize)
+    for i in 0usize..4usize {
+        let way = [X, Z, -X, -Z][i]
+        let at = c + Y * 0.3
+        rod(mut v, mut ids, mut m, [at, at + way * 0.22], vec2(0.0075), iron, 6usize)
+        lump(mut v, mut ids, mut m, at + way * 0.225, vec3(0.018), 1.0, 0.0, 1u32, metal(3.0), fine)
+    }
+    let first = m.vertex
+    let copper = made(COPPER, 0, 1.0)
+    for i in 0usize..2usize {
+        let at = vec3(0.0, 0.0, 0.495 + 0.01 * i.to_f32())
+        let up = Y * if i == 0usize {
+            -1.0
+        } else {
+            1.0
+        }
+        let flip = |spans: vec3| {
+            if i == 0usize {
+                vec3(spans.x, -spans.z, -spans.y)
+            } else {
+                spans
+            }
+        }
+        let body = [vec3(0.19, 0.725, 0.745), vec3(0.22, 0.685, 0.765), vec3(0.27, 0.665, 0.775), vec3(0.38, 0.668, 0.768), vec3(0.5, 0.66, 0.768), vec3(0.58, 0.648, 0.79), vec3(0.63, 0.672, 0.828), vec3(0.67, 0.735, 0.862), vec3(0.7, 0.785, 0.885), vec3(0.74, 0.808, 0.885), vec3(0.8, 0.812, 0.852), vec3(0.835, 0.818, 0.838)]
+        let mut spans = [vec3(0.0); 12]
+        for k in 0usize..12usize {
+            spans[k] = flip(body[k])
+        }
+        cut_out(mut v, mut ids, mut m, at, up, X, spans, copper)
+    }
+    let mid = Z * 0.5
+    for i in 0usize..7usize {
+        let path = [[vec3(0.6, 0.67, 0.0), vec3(0.7, 0.645, 0.0), vec3(0.675, 0.575, 0.0)], [vec3(0.57, 0.67, 0.0), vec3(0.65, 0.6, 0.0), vec3(0.74, 0.575, 0.0)], [vec3(0.24, 0.7, 0.0), vec3(0.2, 0.635, 0.0), vec3(0.125, 0.585, 0.0)], [vec3(0.28, 0.69, 0.0), vec3(0.255, 0.61, 0.0), vec3(0.17, 0.565, 0.0)], [vec3(0.72, 0.875, 0.0), vec3(0.66, 0.93, 0.0), vec3(0.68, 0.985, 0.0)], [vec3(0.7, 0.885, 0.0), vec3(0.62, 0.9, 0.0), vec3(0.58, 0.955, 0.0)], [vec3(0.2, 0.74, 0.0), vec3(0.175, 0.765, 0.0), vec3(0.16, 0.75, 0.0)]][i]
+        for j in 0usize..2usize {
+            let a = path[j] + mid
+            let b = path[j + 1usize] + mid
+            let wide = 0.022 - 0.006 * j.to_f32()
+            beam(mut v, mut ids, mut m, a, b + (b - a) * 0.06, cross(Z, b - a).normalize() * wide, 0.009, copper, false)
+        }
+    }
+    // Every vane has its own idea of where the wind stood last.
+    swing(mut v, first, m.vertex, c, Y, hash(s.seed + 9u32) * 0.9 - 0.45)
+}
+
+/// Seven stones, the largest at the bottom.
+pub fn cairn(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, fine: bool) {
+    for i in 0usize..7usize {
+        let c = [vec3(0.36, 0.085, 0.4), vec3(0.65, 0.08, 0.42), vec3(0.5, 0.085, 0.67), vec3(0.42, 0.24, 0.5), vec3(0.6, 0.225, 0.52), vec3(0.51, 0.41, 0.5), vec3(0.5, 0.6, 0.51)][i]
+        let half = [vec3(0.19, 0.1, 0.16), vec3(0.16, 0.095, 0.17), vec3(0.2, 0.1, 0.14), vec3(0.15, 0.085, 0.15), vec3(0.13, 0.08, 0.14), vec3(0.15, 0.115, 0.13), vec3(0.1, 0.12, 0.09)][i]
+        lump(mut v, mut ids, mut m, c, half, 0.62, 0.13, s.seed + i.to_u32() * 71u32, granite(0.78 + 0.34 * hash(s.seed + i.to_u32())), fine)
+    }
+}

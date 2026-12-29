@@ -1,0 +1,349 @@
+//! Every shape as a mesh, cut from the same solids that aiming and walking
+//! use, so what is seen is what is met.
+//! 
+//! A piece is drawn in a cell of one metre. Its vertices carry a surface, a
+//! brightness with the colour added to it, and a place on the face in metres.
+
+use sandbox.catalogue.{color, material_of, placeable, shaped, BLOCK, GLASS, ITEMS, SANDSTONE}
+
+use sandbox.piece.{item, look as compose, tone}
+
+use sandbox.shapes.{leave, solid, Part, Solid, BOX, ROUND, SPRING, VAULT, HIP, VALLEY}
+
+use crate.mesh.{Mesh, cell, face, vertex}
+
+/// Surfaces of the shader `craft` follow this number: first the materials by
+/// their own numbers, then these.
+pub const CRAFT: f32 = 100.0
+
+/// One even colour, given in place of the first texture coordinate.
+pub const PLAIN: f32 = 163.0
+
+/// The gold edges of a piece about to be set.
+pub const GHOST: f32 = 9.0
+
+@copy
+pub struct Paint {
+    pub kind: f32,
+    /// The colour from 0 to 15, plus half the brightness.
+    pub tint: f32,
+    /// Of a plain surface, 0xrrggbb.
+    pub rgb: f32,
+}
+
+/// What a piece is covered with. Things without a mesh of their own show the
+/// colour they have on the map.
+pub fn paint(look: u32, bright: f32) -> Paint {
+    let m = material_of(item(look))
+    if m < 0 {
+        return Paint { kind: PLAIN, tint: bright * 0.5, rgb: color(look).to_f32() }
+    }
+    Paint { kind: CRAFT + m.to_f32(), tint: tone(look).to_f32() + bright * 0.5, rgb: 0.0 }
+}
+
+const GOLD: Paint = Paint { kind: GHOST, tint: 1.0, rgb: 0.0 }
+
+const SIDES: [vec3; 6] = [vec3(-1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, -1.0), vec3(0.0, 0.0, 1.0), vec3(0.0, -1.0, 0.0), vec3(0.0, 1.0, 0.0)]
+
+/// Where a part stands and which of the six faces of its cell nobody can see.
+/// The faces are numbered as in `shapes.covers`.
+@copy
+struct Place {
+    at: vec3,
+    turn: i32,
+    hidden: u32,
+    paint: Paint,
+}
+
+fn lost(p: Place, point: vec3, n: vec3) -> bool {
+    for i in 0usize..6usize {
+        if dot(SIDES[i], n) > 0.999 {
+            let reach = dot(point - vec3(0.5), SIDES[i])
+            return reach > 0.4995 && p.hidden >> i.to_u32() & 1u32 != 0u32
+        }
+    }
+    false
+}
+
+// A flat polygon of the model, turned into the world. Every face is painted
+// by its place in the world, so the pattern runs on from piece to piece. A
+// ghost shows the edges of the smallest square around it.
+fn polygon(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, corners: [vec3], n: vec3) {
+    let out = leave(p.turn, n, 0.0)
+    if corners.len() < 3usize || lost(p, leave(p.turn, corners[0], 1.0), out) {
+        return
+    }
+    let first = m.vertex
+    let level = abs(out.y) > 0.707
+    let along = if level {
+        vec3(1.0, 0.0, 0.0)
+    } else {
+        cross(vec3(0.0, 1.0, 0.0), out).normalize()
+    }
+    let up = if level {
+        vec3(0.0, 0.0, 1.0)
+    } else {
+        vec3(0.0, 1.0, 0.0)
+    }
+    let mut lo = vec2(9.0)
+    let mut hi = vec2(-9.0)
+    for i in 0usize..corners.len() {
+        let q = leave(p.turn, corners[i], 1.0)
+        let uv = vec2(dot(q, along), dot(q, up))
+        lo = min(lo, uv)
+        hi = max(hi, uv)
+    }
+    for i in 0usize..corners.len() {
+        let q = leave(p.turn, corners[i], 1.0)
+        let uv = if p.paint.kind == GHOST {
+            (vec2(dot(q, along), dot(q, up)) - lo) / max(hi - lo, vec2(0.001))
+        } else if p.paint.kind == PLAIN {
+            vec2(p.paint.rgb, 0.0)
+        } else {
+            vec2(dot(p.at + q, along), dot(p.at + q, up))
+        }
+        vertex(mut v, mut m, p.at + q, out, vec4(p.paint.kind, p.paint.tint, uv))
+        if i > 1usize {
+            face(mut ids, mut m, first, first + i - 1usize, first + i)
+        }
+    }
+}
+
+// Cut a convex solid out of its planes: each face is a large square less what
+// lies outside every other plane. A plane is an outward normal and its reach.
+// The ninth plane only divides a corner between its two slopes.
+fn hull(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, planes: [vec4]) {
+    for i in 0usize..min(8usize, planes.len()) {
+        let n = planes[i].xyz
+        let helper = if abs(n.y) > 0.9 {
+            vec3(1.0, 0.0, 0.0)
+        } else {
+            vec3(0.0, 1.0, 0.0)
+        }
+        let u = cross(helper, n).normalize() * 2.0
+        let w = cross(n, u)
+        let mid = vec3(0.5) + n * (planes[i].w - dot(n, vec3(0.5)))
+        let mut ring = [vec3(0.0); 16]
+        ring[0] = mid - u - w
+        ring[1] = mid + u - w
+        ring[2] = mid + u + w
+        ring[3] = mid - u + w
+        let mut count = 4usize
+        for j in 0usize..planes.len() {
+            if j == i || count == 0usize {
+                continue
+            }
+            let mut kept = [vec3(0.0); 16]
+            let mut n_kept = 0usize
+            for k in 0usize..count {
+                let a = ring[k]
+                let b = ring[(k + 1usize) % count]
+                let da = dot(planes[j].xyz, a) - planes[j].w
+                let db = dot(planes[j].xyz, b) - planes[j].w
+                if da <= 0.00001 {
+                    kept[n_kept] = a
+                    n_kept += 1usize
+                }
+                if da < -0.00001 && db > 0.00001 || da > 0.00001 && db < -0.00001 {
+                    kept[n_kept] = a + (b - a) * (da / (da - db))
+                    n_kept += 1usize
+                }
+            }
+            ring = kept
+            count = n_kept
+        }
+        polygon(mut v, mut ids, mut m, p, ring[0usize..count], n)
+    }
+}
+
+fn below(slope: vec3, drop: f32, way: f32) -> vec4 {
+    // y <= slope.y - drop + slope.x * x + slope.z * z, or the reverse.
+    let n = vec3(-slope.x, 1.0, -slope.z) * way
+    let size = n.len()
+    vec4(n / size, (slope.y - drop) * way / size)
+}
+
+fn part(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, s: Part, sides: usize) {
+    if s.form == ROUND {
+        round(mut v, mut ids, mut m, p, s, sides)
+        return
+    }
+    if s.form == VAULT {
+        vault(mut v, mut ids, mut m, p, sides)
+        return
+    }
+    let mut planes = [vec4(-1.0, 0.0, 0.0, -s.lo.x), vec4(1.0, 0.0, 0.0, s.hi.x), vec4(0.0, 0.0, -1.0, -s.lo.z), vec4(0.0, 0.0, 1.0, s.hi.z), vec4(0.0, -1.0, 0.0, -s.lo.y), vec4(0.0, 1.0, 0.0, s.hi.y), vec4(0.0), vec4(0.0), vec4(0.0)]
+    let count = if s.form == BOX {
+        6usize
+    } else if s.form == HIP || s.form == VALLEY {
+        planes[8] = vec4(-s.side.x, 0.0, -s.side.z, s.side.y) / max(0.001, s.side.xz.len())
+        9usize
+    } else {
+        8usize
+    }
+    if count > 6usize {
+        planes[6] = below(s.rise, 0.0, 1.0)
+        planes[7] = below(s.rise, s.depth, -1.0)
+    }
+    hull(mut v, mut ids, mut m, p, planes[0usize..count])
+}
+
+fn round(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, s: Part, sides: usize) {
+    let mid = (s.lo + s.hi) * 0.5
+    let r = (s.hi.x - s.lo.x) * 0.5
+    let step = 6.2831853 / sides.to_f32()
+    let mut lid = [vec3(0.0); 16]
+    let mut foot = [vec3(0.0); 16]
+    let first = m.vertex
+    let ghost = p.paint.kind == GHOST
+    for i in 0usize..sides + 1usize {
+        let a = step * i.to_f32()
+        let arm = vec3(a.cos(), 0.0, a.sin())
+        for j in 0usize..2usize {
+            let y = if j == 0usize {
+                s.lo.y
+            } else {
+                s.hi.y
+            }
+            let q = vec3(mid.x, y, mid.z) + arm * r
+            let uv = if ghost {
+                vec2((i % 2usize).to_f32(), j.to_f32())
+            } else if p.paint.kind == PLAIN {
+                vec2(p.paint.rgb, 0.0)
+            } else {
+                vec2(a * r, p.at.y + y)
+            }
+            vertex(mut v, mut m, p.at + leave(p.turn, q, 1.0), leave(p.turn, arm, 0.0), vec4(p.paint.kind, p.paint.tint, uv))
+            if i < sides {
+                if j == 0usize {
+                    foot[i] = q
+                } else {
+                    lid[i] = q
+                }
+            }
+        }
+        if i > 0usize {
+            cell(mut ids, mut m, first + 2usize * (i - 1usize), 2usize)
+        }
+    }
+    if !ghost {
+        polygon(mut v, mut ids, mut m, p, lid[0usize..sides], SIDES[5])
+        polygon(mut v, mut ids, mut m, p, foot[0usize..sides], SIDES[4])
+    }
+}
+
+// Half an arch: a block less a quarter round about its near lower edge.
+fn vault(mut v: [f32], mut ids: [u32], mut m: Mesh, p: Place, sides: usize) {
+    let steps = max(2usize, sides / 2usize)
+    let a = vec3(1.0, 0.0, 0.0)
+    let gap = 1.0 - SPRING
+    polygon(mut v, mut ids, mut m, p, [vec3(0.0, 1.0, 0.0), vec3(1.0, 1.0, 0.0), vec3(1.0), vec3(0.0, 1.0, 1.0)], SIDES[5])
+    polygon(mut v, mut ids, mut m, p, [vec3(0.0), a, vec3(1.0, 1.0, 0.0), vec3(0.0, 1.0, 0.0)], SIDES[2])
+    polygon(mut v, mut ids, mut m, p, [vec3(0.0), a, vec3(1.0, 0.0, gap), vec3(0.0, 0.0, gap)], SIDES[4])
+    polygon(mut v, mut ids, mut m, p, [vec3(0.0, SPRING, 1.0), vec3(1.0, SPRING, 1.0), vec3(1.0), vec3(0.0, 1.0, 1.0)], SIDES[3])
+    let turn = 1.5707963 / steps.to_f32()
+    for i in 0usize..steps {
+        let t0 = turn * i.to_f32()
+        let t1 = t0 + turn
+        let q0 = vec3(0.0, SPRING * t0.sin(), 1.0 - SPRING * t0.cos())
+        let q1 = vec3(0.0, SPRING * t1.sin(), 1.0 - SPRING * t1.cos())
+        let n = vec3(0.0, -(t0 + turn * 0.5).sin(), (t0 + turn * 0.5).cos())
+        polygon(mut v, mut ids, mut m, p, [q0, q0 + a, q1 + a, q1], n)
+        // Each cheek is a strip of triangles from the far upper corner.
+        let corner = vec3(0.0, 1.0, 0.0)
+        for j in 0usize..2usize {
+            polygon(mut v, mut ids, mut m, p, [corner + a * j.to_f32(), q0 + a * j.to_f32(), q1 + a * j.to_f32()], SIDES[j])
+        }
+    }
+    let foot = vec3(0.0, 0.0, gap)
+    let top = vec3(0.0, SPRING, 1.0)
+    for j in 0usize..2usize {
+        let shift = a * j.to_f32()
+        polygon(mut v, mut ids, mut m, p, [shift, foot + shift, vec3(0.0, 1.0, 0.0) + shift], SIDES[j])
+        polygon(mut v, mut ids, mut m, p, [top + shift, vec3(0.0, 1.0, 1.0) + shift, vec3(0.0, 1.0, 0.0) + shift], SIDES[j])
+    }
+}
+
+/// Any solid in one paint. `level` is 1 near the eye and 3 far away.
+pub fn body(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Solid, at: vec3, hidden: u32, paint: Paint, level: u32) {
+    let sides = match level {
+        1 => 16usize,
+        2 => 10usize,
+        _ => 6usize,
+    }
+    let place = Place { at, turn: s.turn, hidden, paint }
+    for i in 0usize..s.count {
+        part(mut v, mut ids, mut m, place, s.parts[i], sides)
+    }
+}
+
+/// The plain mesh of a piece.
+pub fn plain(mut v: [f32], mut ids: [u32], mut m: Mesh, look: u32, joins: u32, at: vec3, hidden: u32, bright: f32, level: u32) {
+    body(mut v, mut ids, mut m, solid(look, joins), at, hidden, paint(look, bright), level)
+}
+
+/// The edges of a piece about to be set.
+pub fn ghost(mut v: [f32], mut ids: [u32], mut m: Mesh, look: u32, joins: u32, at: vec3) {
+    body(mut v, mut ids, mut m, solid(look, joins), at, 0u32, GOLD, 1u32)
+}
+
+/// Light passes through these, so a piece behind one stays in sight.
+pub fn clear(look: u32) -> bool {
+    material_of(item(look)) == GLASS
+}
+
+/// The box around a piece, from the lower corner of its cell.
+pub fn frame(s: Solid) -> [vec3; 2] {
+    let mut lo = vec3(9.0)
+    let mut hi = vec3(-9.0)
+    for i in 0usize..s.count {
+        let a = leave(s.turn, s.parts[i].lo, 1.0)
+        let b = leave(s.turn, s.parts[i].hi, 1.0)
+        lo = min(lo, min(a, b))
+        hi = max(hi, max(a, b))
+    }
+    [lo, hi]
+}
+
+test "every solid is meshed inside its frame, facing outwards" {
+    let mut v = [0.0; 60000]
+    let mut ids = [0u32; 30000]
+    let mut shown = 0
+    for id in 2..ITEMS.to_i32() {
+        if !placeable(id) {
+            continue
+        }
+        for turn in 0..8 {
+            let look = compose(id, turn, 0, 0)
+            let s = solid(look, 0u32)
+            let mut m = Mesh { vertex: 0usize, index: 0usize, offset: vec2(0.0), realm: 0 }
+            body(mut v, mut ids, mut m, s, vec3(0.0), 0u32, paint(look, 1.0), 1u32)
+            let around = frame(s)
+            assert m.index > 0usize && m.index % 3usize == 0usize
+            for i in 0usize..m.vertex {
+                let p = vec3(v[i * 10usize], v[i * 10usize + 1usize], v[i * 10usize + 2usize])
+                assert all_in(p, around[0], around[1])
+                let n = vec3(v[i * 10usize + 3usize], v[i * 10usize + 4usize], v[i * 10usize + 5usize])
+                assert abs(n.len() - 1.0) < 0.001
+            }
+            shown += 1
+        }
+    }
+    assert shown > 2000
+}
+
+fn all_in(p: vec3, lo: vec3, hi: vec3) -> bool {
+    let e = 0.0005
+    p.x > lo.x - e && p.y > lo.y - e && p.z > lo.z - e && p.x < hi.x + e && p.y < hi.y + e && p.z < hi.z + e
+}
+
+test "a hidden face is left out and nothing else" {
+    let mut v = [0.0; 6000]
+    let mut ids = [0u32; 3000]
+    let stone = compose(shaped(SANDSTONE, BLOCK), 0, 0, 0)
+    for mask in 0u32..64u32 {
+        let mut m = Mesh { vertex: 0usize, index: 0usize, offset: vec2(0.0), realm: 0 }
+        plain(mut v, mut ids, mut m, stone, 0u32, vec3(4.0), mask, 1.0, 1u32)
+        assert m.index == (6u32 - mask.count_ones()).to_usize() * 6usize
+    }
+}

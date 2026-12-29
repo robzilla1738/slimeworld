@@ -1,0 +1,181 @@
+//! What the graphics card stores: 36 bytes a vertex, and a sample of points
+//! on the hide where single guard hairs are drawn over the shells of fur.
+
+use crate.{Model, STRIDE}
+
+/// Words per packed vertex.
+pub const WORDS: usize = 9
+
+/// Guard hairs per form.
+pub const HAIRS: usize = 65536
+
+/// Fur length that fills its byte, matched by shaders/src/creature.slime.
+const LONGEST: f32 = 0.16
+
+fn byte(x: f32) -> u32 {
+    (clamp(x, 0.0, 1.0) * 255.0 + 0.5).trunc_i32().to_u32()
+}
+
+// Ten bits each for a unit vector.
+fn direction(x: f32, y: f32, z: f32) -> u32 {
+    let ten = |v: f32| ((clamp(v, -1.0, 1.0) * 511.0).round().trunc_i32() & 1023).to_u32()
+    ten(x) | ten(y) << 10u32 | ten(z) << 20u32
+}
+
+fn four(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    a | b << 8u32 | c << 16u32 | d << 24u32
+}
+
+/// Position as floats, then normal, bones, weights with occlusion, colour
+/// with fur length, lie of the fur, and the kind of surface. Square roots
+/// spend the bytes of colour and length where the eye sees steps.
+fn pack(v: [f32; 22]) -> [u32; 9] {
+    // The shader takes the fourth weight for what the others leave of a full
+    // byte, so the first one has to absorb all rounding.
+    let second = byte(v[11])
+    let third = min(byte(v[12]), 255u32 - second)
+    let fourth = min(byte(1.0 - v[10] - v[11] - v[12]), 255u32 - second - third)
+    let first = 255u32 - second - third - fourth
+    [v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), direction(v[3], v[4], v[5]), four(v[6].trunc_i32().to_u32(), v[7].trunc_i32().to_u32(), v[8].trunc_i32().to_u32(), v[9].trunc_i32().to_u32()), four(first, second, third, byte(v[13])), four(byte(sqrt(v[14])), byte(sqrt(v[15])), byte(sqrt(v[16])), byte(sqrt(v[17] / LONGEST))), direction(v[18], v[19], v[20]), v[21].trunc_i32().to_u32()]
+}
+
+fn row(m: Model, i: usize) -> [f32; 22] {
+    let mut v = [0.0; 22]
+    for k in 0usize..STRIDE {
+        v[k] = m.vertex[i * STRIDE + k]
+    }
+    v
+}
+
+fn store(v: [f32; 22], i: usize, mut out: [u32]) {
+    let words = pack(v)
+    for k in 0usize..WORDS {
+        out[i * WORDS + k] = words[k]
+    }
+}
+
+pub fn skin(m: Model, i: usize, to: usize, mut out: [u32]) {
+    store(row(m, i), to, mut out)
+}
+
+// Blend three vertices. Each may hang from different bones, so pool their
+// weights and keep the four heaviest.
+fn between(m: Model, corner: [usize; 3], share: vec3) -> [f32; 22] {
+    let s = [share.x, share.y, share.z]
+    let mut v = [0.0; 22]
+    let mut pull = [0.0; 40]
+    for c in 0usize..3usize {
+        let a = row(m, corner[c])
+        for k in 0usize..STRIDE {
+            if k < 6usize || k > 12usize {
+                v[k] += a[k] * s[c]
+            }
+        }
+        let last = max(0.0, 1.0 - a[10] - a[11] - a[12])
+        let weight = [a[10], a[11], a[12], last]
+        for k in 0usize..4usize {
+            pull[a[6usize + k].trunc_i32().to_usize()] += weight[k] * s[c]
+        }
+        v[21] = a[21]
+    }
+    let mut kept = [0.0; 4]
+    for k in 0usize..4usize {
+        let mut best = 0usize
+        for i in 1usize..pull.len() {
+            if pull[i] > pull[best] {
+                best = i
+            }
+        }
+        v[6usize + k] = best.to_f32()
+        kept[k] = pull[best]
+        pull[best] = 0.0
+    }
+    let whole = kept[0] + kept[1] + kept[2] + kept[3]
+    for k in 0usize..3usize {
+        v[10usize + k] = kept[k] / whole
+    }
+    let n = vec3(v[3], v[4], v[5]).normalize()
+    let lay = vec3(v[18], v[19], v[20])
+    let comb = lay / max(0.0001, lay.len())
+    let unit = [n.x, n.y, n.z, comb.x, comb.y, comb.z]
+    for k in 0usize..3usize {
+        v[3usize + k] = unit[k]
+        v[18usize + k] = unit[3usize + k]
+    }
+    v
+}
+
+/// Root the guard hairs. Multiples of the golden ratio walk the hide evenly,
+/// so the first few hairs of the list already cover all of it. Short coats
+/// get more hairs for their area because each one hides less. Returns the
+/// average length of the coat.
+pub fn roots(m: Model, mut reach: [f32], mut out: [u32]) -> f32 {
+    let mut whole = 0.0f64
+    let mut area = 0.0f64
+    let mut volume = 0.0f64
+    let faces = (m.indices - m.furred) / 3usize
+    for t in 0usize..faces {
+        let c = corners(m, t)
+        let p = [row(m, c[0]), row(m, c[1]), row(m, c[2])]
+        let a = vec3(p[0][0], p[0][1], p[0][2])
+        let b = vec3(p[1][0], p[1][1], p[1][2])
+        let d = vec3(p[2][0], p[2][1], p[2][2])
+        let length = (p[0][17] + p[1][17] + p[2][17]) / 3.0
+        let size = cross(b - a, d - a).len()
+        area += size.to_f64()
+        volume += (size * length).to_f64()
+        whole += (size / (length + 0.008)).to_f64()
+        reach[t] = whole.to_f32()
+    }
+    for i in 0usize..HAIRS {
+        let want = spread(i, 0.6180339887498949f64) * reach[faces - 1usize]
+        let mut lo = 0usize
+        let mut hi = faces - 1usize
+        while lo < hi {
+            let mid = (lo + hi) / 2usize
+            if reach[mid] < want {
+                lo = mid + 1usize
+            } else {
+                hi = mid
+            }
+        }
+        let side = sqrt(spread(i, 0.7548776662466927f64))
+        let turn = spread(i, 0.5698402909980532f64)
+        store(between(m, corners(m, lo), vec3(1.0 - side, side * (1.0 - turn), side * turn)), i, mut out)
+    }
+    (volume / area).to_f32()
+}
+
+fn corners(m: Model, t: usize) -> [usize; 3] {
+    let at = m.furred + t * 3usize
+    [m.index[at].to_usize(), m.index[at + 1usize].to_usize(), m.index[at + 2usize].to_usize()]
+}
+
+fn spread(i: usize, step: f64) -> f32 {
+    let x = (i.to_f64() + 0.5f64) * step
+    (x - x.floor()).to_f32()
+}
+
+test "a packed vertex keeps its parts" {
+    let mut v = [0.0; 22]
+    v[0] = 1.25
+    v[4] = -1.0
+    v[6] = 39.0
+    v[10] = 1.0
+    v[17] = LONGEST
+    let w = pack(v)
+    assert f32.from_bits(w[0]) == 1.25
+    assert w[3] == 1023u32 - 510u32 << 10u32
+    assert w[4] == 39u32
+    assert w[5] & 0xffffffu32 == 255u32
+    assert w[6] == 255u32 << 24u32
+}
+
+test "rounding leaves nothing for an unused bone" {
+    let mut v = [0.0; 22]
+    v[10] = 0.3349
+    v[11] = 0.3329
+    v[12] = 0.3322
+    let w = pack(v)[5]
+    assert (w & 255u32) + (w >> 8u32 & 255u32) + (w >> 16u32 & 255u32) == 255u32
+}

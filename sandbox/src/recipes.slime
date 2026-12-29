@@ -1,0 +1,783 @@
+//! Everything that can be made, what it costs and where.
+
+use crate.game.{distance_squared, equip, fresh, gather, Game, MAX_STOCK}
+
+use crate.yields.{boulder, ground, plants, tree}
+
+use crate.piece.{at, item, tone}
+
+use crate.catalogue.{
+    good,
+    known,
+    material_of,
+    placeable,
+    quarters,
+    shaped,
+    slot,
+    thing,
+    tones,
+    tool_for,
+    worth,
+    ASHLAR,
+    ASPEN_BOARDS,
+    ASPEN_LOG,
+    BARREL,
+    BASALT,
+    BED,
+    BENCH,
+    BRAZIER,
+    CAIRN,
+    CANDLES,
+    CANDLE_RING,
+    CASEMENT,
+    CEDAR_BOARDS,
+    CEDAR_LOG,
+    CHAIR,
+    CHARRED_BOARDS,
+    CHEST,
+    CHIMNEY,
+    CHISEL,
+    COBBLES,
+    COPPER,
+    CRATE,
+    CRYSTAL_LAMP,
+    EARTH,
+    FENCE,
+    FIELD_GATE,
+    FIRE,
+    FLOWERS,
+    FLOWER_POT,
+    FLUORITE,
+    FURNACE,
+    GLACIER_ICE,
+    GLASS,
+    GLAZED_DOOR,
+    GLAZED_TILE,
+    HALF_TIMBER,
+    HANGING,
+    HEARTH,
+    HEDGE,
+    IRON,
+    ITEMS,
+    LADDER,
+    LANTERN,
+    LEAVES,
+    LOOM,
+    MOSSY_FIELDSTONE,
+    MOUNTED_FISH,
+    PACKED_SNOW,
+    PANTILES,
+    PLANK_DOOR,
+    PLASTER,
+    POTS,
+    QUARRY_TILE,
+    RACK,
+    RAMMED_EARTH,
+    RED_BRICK,
+    RUBBLE,
+    RUG,
+    SAND,
+    SANDSTONE,
+    SAW,
+    SETTLE,
+    SHAKES,
+    SHELF,
+    SHUTTERS,
+    SLATES,
+    SPADE,
+    TABLE,
+    THATCH,
+    TORCH,
+    TRAPDOOR,
+    TUB,
+    TURF,
+    WEATHERVANE,
+    WOOL,
+}
+
+// Any kind of boards, of logs, or a plant for a pot.
+pub const BOARDS: i32 = -1
+
+pub const LOGS: i32 = -2
+
+pub const PLANT: i32 = -3
+
+const LOG: i32 = 2
+
+const PLANK: i32 = 3
+
+const GRANITE: i32 = 4
+
+const SOIL: i32 = 5
+
+const BRICK: i32 = 6
+
+const FIBRE: i32 = 13
+
+const RESIN: i32 = 14
+
+const ORE: i32 = 15
+
+const INGOT: i32 = 16
+
+const CORD: i32 = 17
+
+const PICK: i32 = 18
+
+const BOOTS: i32 = 19
+
+const KIT: i32 = 20
+
+const GLIDER: i32 = 21
+
+const POLE: i32 = 32
+
+const ROD: i32 = 33
+
+const FLY: i32 = 36
+
+const SPOON: i32 = 38
+
+const PORTION: i32 = 39
+
+const COAL: i32 = 131
+
+const LIME: i32 = 132
+
+const COPPER_ORE: i32 = 133
+
+const COPPER_INGOT: i32 = 134
+
+const CLAY: i32 = 135
+
+const REED: i32 = 136
+
+const MOSS: i32 = 137
+
+const HIDE: i32 = 138
+
+const FLEECE: i32 = 139
+
+const FOLIAGE: i32 = 140
+
+const SPRIG: i32 = 141
+
+const POPPY: i32 = 142
+
+const LUPINE: i32 = 143
+
+const DAISY: i32 = 144
+
+pub const RATION: i32 = 145
+
+@copy
+pub struct Recipe {
+    pub item: i32,
+    pub count: i32,
+    /// Up to four pairs of an item and how many of it. Negative items are
+    /// groups: any boards, any log, any plant.
+    pub parts: [i32; 8],
+    /// The station it needs within five metres, or zero.
+    pub station: i32,
+    /// The tool it needs, or zero.
+    pub tool: i32,
+    /// One more thing that comes out with it, or zero.
+    pub spare: i32,
+}
+
+fn hand(item: i32, count: i32, parts: [i32; 8]) -> Recipe {
+    Recipe { item, count, parts, station: 0, tool: 0, spare: 0 }
+}
+
+fn stuff(material: i32, count: i32, parts: [i32; 8]) -> Recipe {
+    hand(shaped(material, 0), count, parts)
+}
+
+fn one(a: i32, na: i32) -> [i32; 8] {
+    [a, na, 0, 0, 0, 0, 0, 0]
+}
+
+fn two(a: i32, na: i32, b: i32, nb: i32) -> [i32; 8] {
+    [a, na, b, nb, 0, 0, 0, 0]
+}
+
+fn three(a: i32, na: i32, b: i32, nb: i32, c: i32, nc: i32) -> [i32; 8] {
+    [a, na, b, nb, c, nc, 0, 0]
+}
+
+pub const COUNT: i32 = 90
+
+/// The rows in the order they are shown. The first fourteen are those of the
+/// first game. Command numbers count rows: append, never move one.
+pub fn row(n: i32) -> Recipe {
+    match n {
+        0 => hand(PLANK, 4, one(LOG, 1)),
+        1 => hand(6, 2, one(GRANITE, 2)),
+        2 => hand(LANTERN, 1, two(PLANK, 2, RESIN, 1)),
+        3 => hand(FIRE, 1, two(LOG, 2, GRANITE, 3)),
+        4 => hand(FENCE, 3, two(LOG, 1, PLANK, 2)),
+        5 => hand(CRATE, 1, two(PLANK, 4, CORD, 1)),
+        6 => hand(FLOWERS, 1, two(PLANK, 2, FIBRE, 2)),
+        7 => hand(BENCH, 1, two(PLANK, 4, LOG, 1)),
+        8 => Recipe { station: FIRE, ..hand(INGOT, 1, two(ORE, 2, LOG, 1)) },
+        9 => hand(CORD, 2, one(FIBRE, 3)),
+        10 => Recipe { station: BENCH, ..hand(PICK, 1, two(INGOT, 2, LOG, 1)) },
+        11 => Recipe { station: BENCH, ..hand(BOOTS, 1, two(CORD, 2, RESIN, 2)) },
+        12 => Recipe { station: BENCH, ..hand(KIT, 1, two(INGOT, 1, PLANK, 3)) },
+        13 => Recipe { station: BENCH, ..hand(GLIDER, 1, two(CORD, 3, PLANK, 4)) },
+        14 => stuff(ASPEN_BOARDS, 4, one(shaped(ASPEN_LOG, 0), 1)),
+        15 => stuff(CEDAR_BOARDS, 4, one(shaped(CEDAR_LOG, 0), 1)),
+        16 => Recipe { station: FIRE, ..stuff(CHARRED_BOARDS, 4, two(BOARDS, 4, COAL, 1)) },
+        17 => stuff(MOSSY_FIELDSTONE, 2, two(GRANITE, 2, MOSS, 1)),
+        18 => Recipe { station: BENCH, tool: CHISEL, ..stuff(ASHLAR, 2, one(shaped(RUBBLE, 0), 2)) },
+        19 => Recipe {
+            station: FURNACE,
+            ..stuff(RED_BRICK, 8, three(CLAY, 6, shaped(SAND, 0), 2, LOGS, 1)),
+        },
+        20 => Recipe {
+            station: FURNACE,
+            ..stuff(QUARRY_TILE, 8, three(CLAY, 4, shaped(SAND, 0), 2, LOGS, 1)),
+        },
+        21 => Recipe {
+            station: FURNACE,
+            ..stuff(GLAZED_TILE, 4, two(shaped(QUARRY_TILE, 0), 4, shaped(GLASS, 0), 1)),
+        },
+        22 => stuff(PLASTER, 8, three(LIME, 1, shaped(SAND, 0), 4, FIBRE, 1)),
+        23 => Recipe {
+            station: BENCH,
+            tool: SAW,
+            ..stuff(HALF_TIMBER, 4, two(shaped(PLASTER, 0), 2, BOARDS, 2)),
+        },
+        24 => stuff(THATCH, 2, one(REED, 4)),
+        25 => stuff(THATCH, 2, one(FIBRE, 6)),
+        26 => Recipe { station: BENCH, tool: SAW, ..stuff(SHAKES, 4, one(shaped(CEDAR_LOG, 0), 1)) },
+        27 => Recipe { station: FURNACE, ..stuff(PANTILES, 8, two(CLAY, 6, LOGS, 1)) },
+        28 => Recipe { station: BENCH, tool: CHISEL, ..stuff(SLATES, 4, one(shaped(BASALT, 0), 2)) },
+        29 => Recipe { station: BENCH, ..stuff(COPPER, 6, one(COPPER_INGOT, 1)) },
+        30 => stuff(RAMMED_EARTH, 4, two(shaped(EARTH, 0), 3, CLAY, 1)),
+        31 => Recipe { station: FURNACE, ..stuff(GLASS, 4, two(shaped(SAND, 0), 4, COAL, 1)) },
+        32 => Recipe { station: BENCH, ..stuff(IRON, 6, one(INGOT, 1)) },
+        33 => stuff(WOOL, 1, one(FLEECE, 4)),
+        34 => stuff(HEDGE, 2, one(SPRIG, 4)),
+        35 => stuff(LEAVES, 1, one(FOLIAGE, 4)),
+        36 => Recipe { station: FIRE, ..hand(COAL, 2, one(LOGS, 1)) },
+        37 => Recipe { station: FURNACE, ..hand(LIME, 2, two(shaped(RUBBLE, 0), 1, LOGS, 1)) },
+        38 => Recipe { station: FURNACE, ..hand(COPPER_INGOT, 1, two(COPPER_ORE, 2, LOGS, 1)) },
+        39 => Recipe { station: RACK, spare: CORD, ..hand(FLEECE, 2, one(HIDE, 1)) },
+        40 => hand(PLANK_DOOR, 1, two(BOARDS, 5, CORD, 1)),
+        41 => Recipe {
+            station: BENCH,
+            ..hand(GLAZED_DOOR, 1, three(BOARDS, 3, shaped(GLASS, 0), 1, INGOT, 1)),
+        },
+        42 => hand(FIELD_GATE, 1, two(BOARDS, 3, CORD, 1)),
+        43 => hand(TRAPDOOR, 1, two(BOARDS, 2, CORD, 1)),
+        44 => Recipe { station: BENCH, tool: SAW, ..hand(SHUTTERS, 1, one(BOARDS, 2)) },
+        45 => Recipe { station: BENCH, ..hand(CASEMENT, 1, two(BOARDS, 1, shaped(GLASS, 0), 1)) },
+        46 => hand(LADDER, 2, two(BOARDS, 2, CORD, 1)),
+        47 => hand(TABLE, 1, one(BOARDS, 2)),
+        48 => Recipe { station: BENCH, tool: SAW, ..hand(CHAIR, 1, two(BOARDS, 1, FIBRE, 1)) },
+        49 => Recipe { station: BENCH, tool: SAW, ..hand(SETTLE, 1, one(BOARDS, 1)) },
+        50 => Recipe { station: BENCH, ..hand(BED, 1, two(BOARDS, 4, shaped(WOOL, 0), 3)) },
+        51 => hand(SHELF, 1, one(BOARDS, 1)),
+        52 => Recipe { station: BENCH, ..hand(CHEST, 1, two(BOARDS, 5, INGOT, 1)) },
+        53 => Recipe { station: BENCH, tool: SAW, ..hand(BARREL, 1, two(BOARDS, 3, CORD, 1)) },
+        54 => Recipe { station: LOOM, ..hand(RUG, 1, one(shaped(WOOL, 0), 1)) },
+        55 => Recipe { station: LOOM, ..hand(HANGING, 1, one(shaped(WOOL, 0), 2)) },
+        56 => Recipe { station: FURNACE, ..hand(FLOWER_POT, 1, two(CLAY, 2, PLANT, 1)) },
+        57 => Recipe { station: BENCH, ..hand(HEARTH, 1, two(GRANITE, 6, CLAY, 2)) },
+        58 => hand(CHIMNEY, 1, one(GRANITE, 1)),
+        59 => hand(CHIMNEY, 1, one(shaped(RED_BRICK, 0), 1)),
+        60 => Recipe { station: BENCH, ..hand(WEATHERVANE, 1, two(COPPER_INGOT, 1, INGOT, 1)) },
+        61 => hand(CAIRN, 1, one(GRANITE, 4)),
+        62 => hand(TORCH, 4, three(BOARDS, 1, RESIN, 1, FIBRE, 1)),
+        63 => hand(CANDLES, 4, two(RESIN, 1, FIBRE, 1)),
+        64 => Recipe { station: BENCH, ..hand(BRAZIER, 1, two(INGOT, 1, COAL, 1)) },
+        65 => Recipe { station: BENCH, ..hand(CANDLE_RING, 1, two(INGOT, 1, CANDLES, 4)) },
+        66 => Recipe {
+            station: BENCH,
+            ..hand(CRYSTAL_LAMP, 1, two(shaped(FLUORITE, 0), 1, INGOT, 1)),
+        },
+        67 => Recipe { station: BENCH, ..hand(FURNACE, 1, two(GRANITE, 10, CLAY, 4)) },
+        68 => Recipe { station: BENCH, ..hand(LOOM, 1, two(BOARDS, 6, CORD, 3)) },
+        69 => hand(RACK, 1, two(LOGS, 2, CORD, 2)),
+        70 => Recipe { station: BENCH, ..hand(TUB, 1, two(BOARDS, 4, INGOT, 1)) },
+        71 => Recipe { station: BENCH, ..hand(SAW, 1, two(INGOT, 1, BOARDS, 1)) },
+        72 => Recipe { station: BENCH, ..hand(CHISEL, 1, two(INGOT, 1, BOARDS, 1)) },
+        73 => Recipe { station: BENCH, ..hand(SPADE, 1, two(INGOT, 1, LOGS, 1)) },
+        74 => hand(POLE, 1, two(LOGS, 1, CORD, 2)),
+        75 => Recipe {
+            station: BENCH,
+            ..hand(ROD, 1, [shaped(CEDAR_BOARDS, 0), 2, INGOT, 1, CORD, 3, RESIN, 1]),
+        },
+        76 => hand(FLY, 4, two(FLEECE, 1, CORD, 1)),
+        77 => Recipe { station: BENCH, ..hand(SPOON, 2, one(COPPER_INGOT, 1)) },
+        78 => Recipe { station: FIRE, ..hand(RATION, 1, one(PORTION, 1)) },
+        79 => Recipe { station: RACK, ..hand(RATION, 3, one(PORTION, 2)) },
+        _ => dye(n - 80),
+    }
+}
+
+/// Pieces one pot of dye colours.
+pub const POT: i32 = 32
+
+fn dye(n: i32) -> Recipe {
+    let parts = match n {
+        0 => one(LIME, 1),
+        1 => two(LIME, 1, COAL, 1),
+        2 => one(COAL, 2),
+        3 => one(FOLIAGE, 4),
+        4 => two(ORE, 1, CLAY, 1),
+        5 => one(POPPY, 6),
+        6 => one(LUPINE, 6),
+        7 => one(MOSS, 4),
+        8 => two(LUPINE, 3, POPPY, 3),
+        _ => one(shaped(CEDAR_LOG, 0), 2),
+    }
+    Recipe { station: TUB, ..hand(161 + n, POT, parts) }
+}
+
+/// The first row that makes an item, or minus one.
+pub fn making(id: i32) -> i32 {
+    for n in 0..COUNT {
+        if row(n).item == id {
+            return n
+        }
+    }
+    -1
+}
+
+/// Whether a thing can stand for a part of a recipe.
+pub fn fits(part: i32, id: i32) -> bool {
+    match part {
+        BOARDS => id == PLANK || id == shaped(ASPEN_BOARDS, 0) || id == shaped(CEDAR_BOARDS, 0),
+        LOGS => id == LOG || id == shaped(ASPEN_LOG, 0) || id == shaped(CEDAR_LOG, 0),
+        PLANT => id == REED || id == MOSS || id == SPRIG || id == POPPY || id == LUPINE || id == DAISY,
+        _ => id == part,
+    }
+}
+
+/// The members of a group in the order they are used up, the commonest first.
+/// Zero ends the list.
+pub fn member(part: i32, k: i32) -> i32 {
+    match part {
+        BOARDS => match k {
+            0 => PLANK,
+            1 => shaped(ASPEN_BOARDS, 0),
+            2 => shaped(CEDAR_BOARDS, 0),
+            _ => 0,
+        },
+        LOGS => match k {
+            0 => LOG,
+            1 => shaped(ASPEN_LOG, 0),
+            2 => shaped(CEDAR_LOG, 0),
+            _ => 0,
+        },
+        PLANT => match k {
+            0 => LUPINE,
+            1 => POPPY,
+            2 => DAISY,
+            3 => MOSS,
+            4 => REED,
+            5 => SPRIG,
+            _ => 0,
+        },
+        _ => if k == 0 {
+            part
+        } else {
+            0
+        },
+    }
+}
+
+/// How many of a part the pack holds.
+pub fn owned(g: Game, part: i32) -> i32 {
+    let mut n = 0
+    for k in 0..6 {
+        let id = member(part, k)
+        if id == 0 {
+            break
+        }
+        n += g.stock[slot(id)]
+    }
+    n
+}
+
+fn use_up(mut g: Game, part: i32, count: i32) {
+    let mut left = count
+    for k in 0..6 {
+        let id = member(part, k)
+        if id == 0 || left == 0 {
+            return
+        }
+        let n = min(left, g.stock[slot(id)])
+        g.stock[slot(id)] -= n
+        left -= n
+    }
+}
+
+/// A furnace and a hearth do whatever a campfire does.
+fn serves(kind: i32, station: i32) -> bool {
+    kind == station || station == FIRE && (kind == HEARTH || kind == FURNACE)
+}
+
+/// Metres to the nearest piece that serves as a station. Large for none.
+pub fn distance(g: Game, station: i32) -> f32 {
+    let mut least = 1000000.0
+    for i in 0usize..g.vaults.count {
+        let cell = g.vaults.rows[i].cell
+        let d = distance_squared(g, cell)
+        if d < least && serves(item(at(g.pieces, cell)), station) {
+            least = d
+        }
+    }
+    least.sqrt()
+}
+
+pub fn near(g: Game, station: i32) -> bool {
+    distance(g, station) <= 5.0
+}
+
+// Saws and the gear of the traveller are owned once.
+fn unique(id: i32) -> bool {
+    id >= PICK && id <= GLIDER || id >= SAW && id <= SPADE || id == POLE || id == ROD
+}
+
+/// How often the pack pays for a recipe and has room for it, wherever the
+/// player stands.
+pub fn afford(g: Game, r: Recipe) -> i32 {
+    let limit = if unique(r.item) {
+        1
+    } else {
+        MAX_STOCK
+    }
+    let mut times = (limit - g.stock[slot(r.item)]) / r.count
+    for k in 0usize..4usize {
+        let count = r.parts[k * 2usize + 1usize]
+        if count > 0 {
+            times = min(times, owned(g, r.parts[k * 2usize]) / count)
+        }
+    }
+    times
+}
+
+/// How often a row can be made here and now.
+pub fn available(g: Game, n: i32) -> i32 {
+    let r = row(n)
+    if missing(g, r) > 0 {
+        return 0
+    }
+    afford(g, r)
+}
+
+/// How many things stand in the way of a recipe: parts, its tool, its station.
+pub fn missing(g: Game, r: Recipe) -> i32 {
+    let mut n = 0
+    for k in 0usize..4usize {
+        if owned(g, r.parts[k * 2usize]) < r.parts[k * 2usize + 1usize] {
+            n += 1
+        }
+    }
+    if r.tool != 0 && g.stock[slot(r.tool)] == 0 {
+        n += 1
+    }
+    if r.station != 0 && !near(g, r.station) {
+        n += 1
+    }
+    n
+}
+
+/// Make a row once, or as often as the pack allows.
+pub fn make(mut g: Game, n: i32, all: bool) {
+    if n < 0 || n >= COUNT {
+        return
+    }
+    let r = row(n)
+    if unique(r.item) && g.stock[slot(r.item)] > 0 {
+        g.notice = 42
+        return
+    }
+    // Creative takes what it wants and only gear has to be carried.
+    if g.creative {
+        if unique(r.item) {
+            g.stock[slot(r.item)] = 1
+        }
+        finish(mut g, r.item, r.count)
+        return
+    }
+    if r.station != 0 && !near(g, r.station) {
+        g.notice = match r.station {
+            FIRE => 40,
+            BENCH => 41,
+            FURNACE => 3503,
+            LOOM => 3504,
+            RACK => 3505,
+            _ => 3506,
+        }
+        return
+    }
+    if r.tool != 0 && g.stock[slot(r.tool)] == 0 {
+        g.notice = wanting(r.tool)
+        return
+    }
+    if g.stock[slot(r.item)] + r.count > MAX_STOCK {
+        g.notice = 43
+        return
+    }
+    let possible = afford(g, r)
+    if possible == 0 {
+        g.notice = 2
+        return
+    }
+    let times = if all {
+        possible
+    } else {
+        1
+    }
+    for k in 0usize..4usize {
+        use_up(mut g, r.parts[k * 2usize], r.parts[k * 2usize + 1usize] * times)
+    }
+    if r.spare != 0 {
+        g.stock[slot(r.spare)] = min(MAX_STOCK, g.stock[slot(r.spare)] + times)
+    }
+    finish(mut g, r.item, r.count * times)
+}
+
+fn finish(mut g: Game, id: i32, count: i32) {
+    gather(mut g, id, count)
+    if placeable(id) {
+        equip(mut g, id)
+    }
+    g.sound = 7
+    g.notice = 7
+}
+
+/// What changes to pieces take out of the pack, in quarters of each good and
+/// at its place in the pack. Below zero is what they give back.
+pub struct Bill {
+    pub due: [i32; 320],
+}
+
+pub fn unpaid() -> Bill {
+    Bill { due: [0; 320] }
+}
+
+/// Add one change of a cell to a bill, or with `back` the same change taken
+/// back. Setting a dyed piece takes one use of a pot. Taking it away returns
+/// no colour, only undo does.
+pub fn charge(mut b: Bill, before: u32, after: u32, back: bool) {
+    let way = if back {
+        -1
+    } else {
+        1
+    }
+    let id = item(after)
+    let t = tone(after)
+    b.due[slot(item(before))] -= way * worth(before)
+    b.due[slot(id)] += way * worth(after)
+    if t > 0 && tones(id) == 10 && worth(after) > 0 {
+        b.due[(POTS + t).to_usize()] += way * 4
+    }
+}
+
+// Which heap of loose quarters belongs to a place in the pack, or none.
+fn heap(i: usize) -> i32 {
+    if i >= 256usize {
+        i.to_i32() - 256
+    } else {
+        material_of(i.to_i32())
+    }
+}
+
+/// Whether the pack holds what a bill takes.
+pub fn covers(g: Game, b: Bill) -> bool {
+    for i in 0usize..b.due.len() {
+        let m = heap(i)
+        let loose = if m < 0 {
+            0
+        } else {
+            g.scraps[m.to_usize()]
+        }
+        if b.due[i] > g.stock[i] * 4 + loose {
+            return false
+        }
+    }
+    true
+}
+
+/// Take what a bill asks for and put in what it gives back.
+pub fn settle(mut g: Game, b: Bill) {
+    for i in 0usize..b.due.len() {
+        if b.due[i] == 0 {
+            continue
+        }
+        let m = heap(i)
+        if m < 0 {
+            g.stock[i] = clamp(g.stock[i] - b.due[i] / 4, 0, MAX_STOCK)
+            continue
+        }
+        let left = max(0, g.stock[i] * 4 + g.scraps[m.to_usize()] - b.due[i])
+        g.stock[i] = min(left / 4, MAX_STOCK)
+        g.scraps[m.to_usize()] = left % 4
+    }
+}
+
+/// Pay for one change of a cell: a new piece for nothing, a block for a slab,
+/// or nothing for a piece that goes back into the pack.
+pub fn pay(mut g: Game, before: u32, after: u32) {
+    let mut b = unpaid()
+    charge(mut b, before, after, false)
+    settle(mut g, b)
+}
+
+/// Why the pack does not allow a change of a cell, as a notice, or zero.
+pub fn lacks(g: Game, before: u32, after: u32) -> i32 {
+    let mut b = unpaid()
+    charge(mut b, before, after, false)
+    if !covers(g, b) {
+        return 1
+    }
+    let tool = tool_for(item(after))
+    if tool == 0 || g.stock[slot(tool)] > 0 {
+        return 0
+    }
+    wanting(tool)
+}
+
+fn wanting(tool: i32) -> i32 {
+    match tool {
+        SAW => 3507,
+        CHISEL => 3508,
+        _ => 3517,
+    }
+}
+
+/// How many pieces of an item the pack pays for.
+pub fn supply(g: Game, id: i32) -> i32 {
+    let m = material_of(good(id))
+    let whole = g.stock[slot(good(id))]
+    if m < 0 {
+        return whole
+    }
+    (whole * 4 + g.scraps[m.to_usize()]) / quarters(id)
+}
+
+/// What a new player carries.
+pub fn outfit(mut g: Game) {
+    for i in 0usize..g.stock.len() {
+        g.stock[i] = 0
+    }
+    for i in 0usize..g.scraps.len() {
+        g.scraps[i] = 0
+    }
+    let kit = [1, 1, LOG, 8, PLANK, 24, GRANITE, 12, SOIL, 12, BRICK, 8, LANTERN, 3]
+    for i in 0usize..kit.len() / 2usize {
+        g.stock[kit[i * 2usize].to_usize()] = kit[i * 2usize + 1usize]
+    }
+}
+
+// Take `n` of an item from what is left, and what is short from the parts of
+// its first recipe. What has no recipe, and wool, comes from the world.
+fn spend(mut left: [i32], mut world: [i32], id: i32, n: i32) {
+    let k = slot(id)
+    let short = n - left[k]
+    let made = making(id)
+    left[k] = max(0, -short)
+    if short <= 0 {
+        return
+    }
+    if made < 0 || id == FLEECE {
+        world[k] += short
+        return
+    }
+    let r = row(made)
+    let batches = (short + r.count - 1) / r.count
+    for j in 0usize..4usize {
+        if r.parts[j * 2usize + 1usize] > 0 {
+            spend(mut left, mut world, member(r.parts[j * 2usize], 0), r.parts[j * 2usize + 1usize] * batches)
+        }
+    }
+    left[k] += batches * r.count - short
+}
+
+// Six metres by five with a thatched roof, a hearth, a bed and a table: with
+// walking and building an evening and a morning of the game.
+test "a first house and all its tools take twenty trees and a dozen boulders" {
+    let mut g = fresh()
+    outfit(mut g)
+    let mut left = g.stock
+    let mut world = [0; 320]
+    let house = [LOG, 60, PLANK, 11, shaped(THATCH, 0), 36, PLANK_DOOR, 1, CASEMENT, 4, HEARTH, 1, CHIMNEY, 5]
+    let inside = [TABLE, 1, CHAIR, 2, BED, 1, SHELF, 2, CHEST, 1, RUG, 1, TORCH, 8, FLOWER_POT, 2, LADDER, 2]
+    let work = [BENCH, 1, FIRE, 1, FURNACE, 1, LOOM, 1, SAW, 1, PICK, 1, POLE, 1, CRATE, 2]
+    for i in 0usize..7usize {
+        spend(mut left, mut world, house[i * 2usize], house[i * 2usize + 1usize])
+        spend(mut left, mut world, work[i * 2usize], work[i * 2usize + 1usize])
+    }
+    for i in 0usize..9usize {
+        spend(mut left, mut world, inside[i * 2usize], inside[i * 2usize + 1usize])
+    }
+    spend(mut left, mut world, CRATE, 2)
+    assert world[slot(LOG)] > 50 && world[slot(LOG)] <= 80 && world[slot(GRANITE)] > 5 && world[slot(GRANITE)] <= 16
+    assert world[slot(ORE)] <= world[slot(GRANITE)] + 4 && world[slot(REED)] == 72 && world[slot(FLEECE)] == 16
+    assert world[slot(CLAY)] <= 12 && world[slot(shaped(SAND, 0))] <= 8 && world[slot(FIBRE)] <= 24
+}
+
+test "everything in the catalogue can be made from what the world gives" {
+    let mut have = [0u32; 320]
+    // Hides from the hunt, small fish and portions from the water.
+    for id in [1, HIDE, 37, PORTION] {
+        have[slot(id)] = 1u32
+    }
+    let mut g = fresh()
+    for n in 0..60000 {
+        // Every region, height, slope and depth, with and without a spade.
+        let p = vec3((n % 23 * 16 - 180).to_f32(), (n / 7 % 30 - 3).to_f32() + 0.1, (n % 29 * 12 - 175).to_f32())
+        g.realm = n % 3
+        g.depth = (n / 3 % 2 * 9).to_f32()
+        g.normal = if n / 11 % 2 == 0 {
+            vec3(0.0, 1.0, 0.0)
+        } else {
+            vec3(0.0, 0.0, -1.0)
+        }
+        g.stock[slot(SPADE)] = n / 13 % 2
+        for found in [plants(g, p, 0.0), ground(g, p, (n / 5 % 8).to_f32() * 4.0), boulder(g, p, (n % 5).to_f32() * 0.5, n), tree(g, p, n.to_usize())] {
+            for k in 0usize..4usize {
+                have[slot(found.goods[k * 2usize])] = 1u32
+            }
+        }
+    }
+    let mut grown = true
+    let mut used = 0
+    while grown {
+        grown = false
+        used = 0
+        for n in 0..COUNT {
+            let r = row(n)
+            assert r.count > 0 && r.parts[1] > 0 && (r.station == 0 || have.len() > slot(r.station))
+            let mut able = r.station == 0 || have[slot(r.station)] != 0u32 || r.station == FIRE && have[slot(FURNACE)] != 0u32
+            able = able && (r.tool == 0 || have[slot(r.tool)] != 0u32)
+            for k in 0usize..4usize {
+                if r.parts[k * 2usize + 1usize] == 0 {
+                    continue
+                }
+                let mut any = false
+                for m in 0..6 {
+                    let id = member(r.parts[k * 2usize], m)
+                    assert id == 0 || fits(r.parts[k * 2usize], id)
+                    any = any || id != 0 && have[slot(id)] != 0u32
+                }
+                able = able && any
+            }
+            if able {
+                used += 1
+                grown = grown || have[slot(r.item)] == 0u32
+                have[slot(r.item)] = 1u32
+            }
+        }
+    }
+    assert used == COUNT
+    for id in 1..ITEMS.to_i32() {
+        // A mounted fish is made from the fish itself.
+        assert !known(id) || id == MOUNTED_FISH || have[slot(good(id))] != 0u32
+    }
+}

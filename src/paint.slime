@@ -80,6 +80,32 @@ pub fn text(mut q: [f32], x: f32, y: f32, size: f32, weight: i32, align: i32, c:
     }
 }
 
+/// Several words in one line, so they can be centred together.
+pub fn phrase(mut q: [f32], x: f32, y: f32, size: f32, align: i32, c: i32, words: [str]) {
+    let mut n = 0usize
+    for i in 0usize..words.len() {
+        n += words[i].as_bytes().len()
+    }
+    let mut at = label(mut q, x, y, size, 600, align, c, n)
+    for i in 0usize..words.len() {
+        let bytes = words[i].as_bytes()
+        for j in 0usize..bytes.len() {
+            q[at + j] = bytes[j].to_f32()
+        }
+        at += bytes.len()
+    }
+}
+
+/// The true picture of a thing as it would stand in the world, made by the
+/// host when it is first shown. `held` is a slot of the hotbar.
+pub fn picture(mut q: [f32], held: u32, cx: f32, cy: f32, size: f32) {
+    let i = reserve(mut q, 8, 7usize)
+    color(mut q, i, WHITE, 1.0)
+    // Item, colour and choice are the lower twenty-one bits.
+    q[i + 2usize] = (held & 0x1fffffu32).to_f32()
+    coord(mut q, i + 3usize, cx - size * 0.5, cy - size * 0.5, size, 0.0)
+}
+
 pub fn number(mut q: [f32], x: f32, y: f32, size: f32, align: i32, c: i32, v: i32, digits: usize) {
     let mut buffer = [0.0; 11]
     let mut n = 0usize
@@ -370,6 +396,6 @@ pub fn item(mut q: [f32], id: i32, cx: f32, cy: f32, size: f32) {
             stroke(mut q, x, y, s, vec2(32.0, 35.0), vec2(62.0, 20.0), 3.5, 0xe1a353)
             stroke(mut q, x, y, s, vec2(23.0, 57.0), vec2(38.0, 57.0), 4.7, GOLD)
         },
-        _ => {},
+        _ => picture(mut q, id.to_u32(), cx, cy, size * 1.12),
     }
 }

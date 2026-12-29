@@ -1,0 +1,463 @@
+//! The frame of the backpack: where its parts lie on a wide window, a small
+//! one and an upright phone, the pages at the left and the search above.
+
+use sandbox.{Game, nearby_crate, nearby_station}
+
+use sandbox.catalogue.{
+    name as item_name,
+    shaped,
+    BENCH,
+    CHAIR,
+    CHEST,
+    CRATE,
+    FIELDSTONE,
+    FIRE,
+    FLOWERS,
+    FURNACE,
+    GLASS,
+    LANTERN,
+    LOOM,
+    PANTILES,
+    PLANK_DOOR,
+    RACK,
+    ROOF,
+    TUB,
+}
+
+use sandbox.piece.{at, item as item_of}
+
+use sandbox.recipes.{near, RATION}
+
+use crate.pack.book.{title, Book, FOOD, HERE, LETTERS, MILL, PACK, PAGES, READY, STORE, SUPPLIES}
+
+use crate.pack.cards.{breadth, ground, letters, press, span, thing}
+
+use crate.paint.{arc, circle, line, poly, rect, text, GOLD, WHITE}
+
+use crate.panels.{hit, over, Hud, BG, MUTED, RESUME}
+
+pub const WIDE: i32 = 0
+
+pub const SMALL: i32 = 1
+
+pub const UPRIGHT: i32 = 2
+
+pub struct Sheet {
+    pub form: i32,
+    pub frame: vec4,
+    pub head: f32,
+    pub rail: vec4,
+    pub list: vec4,
+    /// What is chosen in the list, with everything about it.
+    pub side: vec4,
+    pub foot: f32,
+}
+
+/// The panel stands above the hotbar, which stays in sight.
+pub fn arrange(p: Hud) -> Sheet {
+    let low = p.w < 720.0 || p.h < 520.0
+    let floor = p.h - if low {
+        78.0
+    } else {
+        112.0
+    }
+    if p.w >= 1072.0 && floor >= 480.0 {
+        let h = min(640.0, floor - 16.0)
+        let x = (p.w - 1040.0) * 0.5
+        let y = (floor - h) * 0.5
+        let top = y + 70.0
+        let deep = h - 70.0 - 40.0
+        return Sheet {
+            form: WIDE,
+            frame: vec4(x, y, 1040.0, h),
+            head: 62.0,
+            rail: vec4(x + 23.0, top, 156.0, deep),
+            list: vec4(x + 195.0, top, 552.0, deep),
+            side: vec4(x + 763.0, top, 254.0, deep),
+            foot: y + h - 20.0,
+        }
+    }
+    if p.w < 480.0 {
+        let w = p.w - 16.0
+        let y = 46.0
+        let h = floor - y
+        let side = 156.0
+        return Sheet {
+            form: UPRIGHT,
+            frame: vec4(8.0, y, w, h),
+            head: 52.0,
+            rail: vec4(16.0, y + 52.0, w - 16.0, 40.0),
+            list: vec4(16.0, y + 100.0, w - 16.0, h - 100.0 - side - 34.0),
+            side: vec4(16.0, y + h - side - 26.0, w - 16.0, side),
+            foot: y + h - 13.0,
+        }
+    }
+    let w = min(p.w - 16.0, 900.0)
+    let x = (p.w - w) * 0.5
+    let h = min(floor - 8.0, 560.0)
+    let y = (floor - h) * 0.5
+    let top = y + 48.0
+    let deep = h - 48.0 - 24.0
+    let side = clamp(w * 0.3, 176.0, 232.0)
+    Sheet {
+        form: SMALL,
+        frame: vec4(x, y, w, h),
+        head: 44.0,
+        rail: vec4(x + 8.0, top, 44.0, deep),
+        list: vec4(x + 60.0, top, w - 60.0 - side - 22.0, deep),
+        side: vec4(x + w - side - 12.0, top, side, deep),
+        foot: y + h - 12.0,
+    }
+}
+
+/// Read a finger: a short touch is a press where it ended, a longer one moves
+/// the list or the pages under it.
+pub fn feel(mut p: Hud, mut b: Book, a: Sheet, keys: [f32]) {
+    b.wheel += keys[11]
+    if !p.touch {
+        return
+    }
+    p.pressed = false
+    let mut down = false
+    for i in 0usize..4usize {
+        let j = 220usize + 8usize * i
+        if keys[j] == 0.0 {
+            continue
+        }
+        down = true
+        let moved = abs(keys[j + 3usize] - keys[j + 1usize]) + abs(keys[j + 4usize] - keys[j + 2usize])
+        if !b.armed {
+            continue
+        }
+        p.x = keys[j + 1usize]
+        p.y = keys[j + 2usize]
+        if moved < 9.0 {
+            p.pressed = keys[j] == 2.0
+        } else if !over(p, a.rail.x, a.rail.y, a.rail.z, a.rail.w) {
+            b.wheel -= keys[j + 6usize]
+        } else if a.form == UPRIGHT {
+            b.slide -= keys[j + 5usize] / 84.0
+        } else {
+            b.slide -= keys[j + 6usize] / 44.0
+        }
+    }
+    b.armed = b.armed || !down
+}
+
+/// Whole rows the wheel or a finger has turned since they were last taken.
+pub fn turned(mut b: Book, step: f32) -> i32 {
+    let rows = (b.wheel / step).trunc_i32()
+    b.wheel -= rows.to_f32() * step
+    rows
+}
+
+/// The kind of station the player stands at. The one aimed at comes first.
+pub fn beside(g: Game) -> i32 {
+    let kinds = [BENCH, FURNACE, FIRE, LOOM, RACK, TUB]
+    for i in 0usize..kinds.len() {
+        if g.hit == kinds[i] {
+            return g.hit
+        }
+    }
+    for i in 0usize..kinds.len() {
+        if near(g, kinds[i]) {
+            return kinds[i]
+        }
+    }
+    0
+}
+
+/// Whether there is such a page here and now.
+pub fn offered(b: Book, g: Game, page: i32) -> bool {
+    match page {
+        STORE => nearby_crate(g) >= 0,
+        MILL => nearby_station(g) >= 0,
+        HERE => !g.creative && b.station != 0 && near(g, b.station),
+        _ => !g.creative,
+    }
+}
+
+// The nearest crate or chest as an item, or zero.
+fn store_kind(g: Game) -> i32 {
+    let i = nearby_crate(g)
+    if i < 0 {
+        0
+    } else {
+        item_of(at(g.pieces, g.vaults.rows[i.to_usize()].cell))
+    }
+}
+
+fn name(page: i32, station: i32, store: i32) -> str {
+    match page {
+        STORE => if store == CHEST {
+            "Chest"
+        } else {
+            "Crate"
+        },
+        HERE => item_name(station),
+        MILL => "Mill",
+        _ => title(page),
+    }
+}
+
+fn emblem(mut q: [f32], b: Book, g: Game, page: i32, x: f32, y: f32, ink: i32) {
+    match page {
+        READY => {
+            line(mut q, x - 8.0, y + 1.0, x - 2.5, y + 7.0, 2.6, ink, 1.0)
+            line(mut q, x - 2.5, y + 7.0, x + 9.0, y - 7.0, 2.6, ink, 1.0)
+        },
+        PACK => {
+            arc(mut q, x, y - 6.0, 4.0, 1.9, ink, 1.0, 3.1416, 6.2832)
+            rect(mut q, x - 8.0, y - 6.0, 16.0, 16.0, 5.0, ink, 1.0, 1.9)
+            rect(mut q, x - 4.5, y + 1.5, 9.0, 5.5, 1.5, ink, 1.0, 1.7)
+        },
+        MILL => {
+            circle(mut q, x, y, 6.0, 2.2, ink, 1.0)
+            for i in 0..8 {
+                let angle = i.to_f32() * 0.7854
+                line(mut q, x + angle.cos() * 7.0, y + angle.sin() * 7.0, x + angle.cos() * 9.6, y + angle.sin() * 9.6, 3.0, ink, 1.0)
+            }
+        },
+        _ => {
+            let id = match page {
+                2 => 3,
+                3 => shaped(FIELDSTONE, 0),
+                4 => shaped(PANTILES, ROOF),
+                5 => shaped(GLASS, 0),
+                6 => PLANK_DOOR,
+                7 => CHAIR,
+                8 => LANTERN,
+                9 => BENCH,
+                10 => 18,
+                FOOD => RATION,
+                SUPPLIES => 17,
+                STORE => store_kind(g),
+                _ => b.station,
+            }
+            thing(mut q, id, x, y, 30.0)
+        },
+    }
+}
+
+fn turn_to(mut b: Book, page: i32) {
+    b.page = page
+    b.at = 0
+    b.letters = 0usize
+    b.typing = false
+}
+
+/// The pages. A press or the arrows left and right turn to another one.
+pub fn rail(mut p: Hud, mut q: [f32], mut b: Book, g: Game, a: Sheet, keys: [f32]) {
+    let mut pages = [0; 16]
+    let mut n = 0usize
+    let mut now = 0usize
+    for page in 0..PAGES {
+        if offered(b, g, page) {
+            pages[n] = page
+            if page == b.page {
+                now = n
+            }
+            n += 1usize
+        }
+    }
+    let way = if b.typing {
+        0
+    } else if keys[165] > 0.0 {
+        -1
+    } else if keys[167] > 0.0 {
+        1
+    } else {
+        0
+    }
+    let r = a.rail
+    let store = store_kind(g)
+    let mut shown = n
+    if way != 0 {
+        now = ((now + n).to_i32() + way).to_usize() % n
+        turn_to(mut b, pages[now])
+    }
+    if a.form == WIDE {
+        let step = min(38.0, r.w / n.to_f32())
+        for i in 0usize..n {
+            let y = r.y + i.to_f32() * step
+            let on = i == now && b.letters == 0usize
+            let state = press(mut p, r.x, y, r.z, step - 2.0)
+            if on || state > 0 {
+                ground(mut q, r.x, y, r.z, step - 2.0, on, state > 0)
+            }
+            text(mut q, r.x + 12.0, y + step * 0.5 - 1.0, 14.0, 600, -1, if on {
+                GOLD
+            } else if state > 0 {
+                WHITE
+            } else {
+                MUTED
+            }, name(pages[i], b.station, store))
+            if state == 2 {
+                turn_to(mut b, pages[i])
+            }
+        }
+        return
+    }
+    // The strip starts at a whole page and shows as many as fit.
+    if over(p, r.x, r.y, r.z, r.w) && !p.touch {
+        b.slide += b.wheel / 60.0
+        b.wheel = 0.0
+    }
+    if way != 0 || b.slide < -0.5 {
+        b.slide = now.to_f32() - 2.0
+    }
+    b.slide = clamp(b.slide, 0.0, (n - 1usize).to_f32())
+    if a.form == SMALL {
+        shown = min(n, floor(r.w / 44.0).trunc_i32().to_usize())
+        b.slide = min(b.slide, (n - shown).to_f32())
+    }
+    let first = b.slide.trunc_i32().to_usize()
+    let mut x = r.x + if first > 0usize {
+        12.0
+    } else {
+        0.0
+    }
+    let mut end = min(n, first + shown)
+    for i in first..min(n, first + shown) {
+        let on = i == now && b.letters == 0usize
+        let label = name(pages[i], b.station, store)
+        if a.form == SMALL {
+            let y = r.y + (i - first).to_f32() * 44.0
+            let state = press(mut p, r.x, y, 44.0, 44.0)
+            if on || state > 0 {
+                ground(mut q, r.x + 1.0, y + 1.0, 42.0, 42.0, on, state > 0)
+            }
+            emblem(mut q, b, g, pages[i], r.x + 22.0, y + 22.0, if on {
+                GOLD
+            } else {
+                WHITE
+            })
+            if state == 2 {
+                turn_to(mut b, pages[i])
+            }
+            continue
+        }
+        let w = span(label.as_bytes(), 13.5) + 22.0
+        if x + w > r.x + r.z - 6.0 {
+            end = i
+            break
+        }
+        let state = press(mut p, x, r.y - 2.0, w, 44.0)
+        ground(mut q, x, r.y + 2.0, w - 5.0, 36.0, on, state > 0)
+        text(mut q, x + w * 0.5 - 2.5, r.y + 20.0, 13.5, 600, 0, if on {
+            GOLD
+        } else {
+            WHITE
+        }, label)
+        if state == 2 {
+            turn_to(mut b, pages[i])
+        }
+        x += w
+    }
+    if a.form == SMALL {
+        more(mut q, first > 0usize, r.x + 22.0, r.y - 3.0, vec2(0.0, -1.0))
+        more(mut q, end < n, r.x + 22.0, r.y + r.w - 1.0, vec2(0.0, 1.0))
+    } else {
+        more(mut q, first > 0usize, r.x + 3.0, r.y + 20.0, vec2(-1.0, 0.0))
+        more(mut q, end < n, r.x + r.z - 4.0, r.y + 20.0, vec2(1.0, 0.0))
+    }
+}
+
+// An arrow head where the strip goes on.
+fn more(mut q: [f32], on: bool, x: f32, y: f32, way: vec2) {
+    if on {
+        let tip = vec2(x, y) + way * 2.5
+        for side in [-5.0, 5.0] {
+            let end = vec2(x, y) - way * 2.0 + vec2(way.y, way.x) * side
+            line(mut q, tip.x, tip.y, end.x, end.y, 1.7, GOLD, 1.0)
+        }
+    }
+}
+
+fn field(mut p: Hud, mut q: [f32], mut b: Book, x: f32, y: f32, w: f32, keys: [f32]) {
+    let state = press(mut p, x, y - 4.0, w, 44.0)
+    if state == 2 {
+        b.typing = true
+    } else if p.pressed {
+        b.typing = false
+    }
+    rect(mut q, x, y, w, 36.0, 9.0, WHITE, if b.typing || state > 0 {
+        0.13
+    } else {
+        0.07
+    }, 0.0)
+    if b.typing {
+        rect(mut q, x, y, w, 36.0, 9.0, GOLD, 0.85, 1.3)
+    }
+    circle(mut q, x + 17.0, y + 17.0, 5.0, 1.8, MUTED, 1.0)
+    line(mut q, x + 20.8, y + 20.8, x + 25.0, y + 25.0, 1.8, MUTED, 1.0)
+    if b.letters == 0usize {
+        text(mut q, x + 34.0, y + 18.0, 13.5, 500, -1, MUTED, if b.typing {
+            ""
+        } else if w > 220.0 && !p.touch {
+            "Search recipes   /"
+        } else {
+            "Search"
+        })
+    }
+    let mut end = x + 34.0
+    for i in 0usize..b.letters {
+        let letter = [b.query[i].to_u8()]
+        letters(mut q, end, y + 18.0, 14.0, 550, -1, WHITE, letter)
+        end += breadth(letter[0]) * 14.0
+    }
+    if b.typing {
+        line(mut q, end + 1.5, y + 10.0, end + 1.5, y + 26.0, 1.4, GOLD, 1.0)
+    }
+    if b.letters > 0usize {
+        let right = x + w - 17.0
+        if press(mut p, right - 18.0, y - 4.0, 36.0, 44.0) == 2 {
+            b.letters = 0usize
+            b.typing = true
+        }
+        line(mut q, right - 4.0, y + 14.0, right + 4.0, y + 22.0, 1.6, MUTED, 1.0)
+        line(mut q, right - 4.0, y + 22.0, right + 4.0, y + 14.0, 1.6, MUTED, 1.0)
+    }
+}
+
+/// The panel with its title, the search and the cross that closes it.
+pub fn frame(mut p: Hud, mut q: [f32], mut b: Book, g: Game, a: Sheet, keys: [f32]) {
+    let f = a.frame
+    let small = a.form != WIDE
+    rect(mut q, 0.0, 0.0, p.w, p.h, 0.0, 0x070f11, 0.43, 0.0)
+    rect(mut q, f.x, f.y, f.z, f.w, 19.0, BG, 0.966, 0.0)
+    rect(mut q, f.x, f.y, f.z, f.w, 19.0, WHITE, 0.21, 1.0)
+    // The hotbar below takes presses of its own.
+    if p.pressed && !over(p, f.x, f.y, f.z, f.w) && p.y < f.y + f.w {
+        p.command = RESUME
+    }
+    let middle = f.y + a.head * 0.5
+    text(mut q, a.rail.x + 2.0, middle, if small {
+        19.0
+    } else {
+        24.0
+    }, 660, -1, WHITE, if g.creative {
+        name(b.page, b.station, store_kind(g))
+    } else {
+        "Backpack"
+    })
+    let close = f.x + f.z - if small {
+        25.0
+    } else {
+        34.0
+    }
+    if hit(mut p, RESUME, close - 22.0, middle - 22.0, 44.0, 44.0) {
+        circle(mut q, close, middle, 16.0, 0.0, WHITE, 0.14)
+    }
+    line(mut q, close - 5.5, middle - 5.5, close + 5.5, middle + 5.5, 1.8, WHITE, 1.0)
+    line(mut q, close - 5.5, middle + 5.5, close + 5.5, middle - 5.5, 1.8, WHITE, 1.0)
+    if g.creative {
+        return
+    }
+    let w = match a.form {
+        WIDE => 300.0,
+        SMALL => 210.0,
+        _ => f.z - 204.0,
+    }
+    field(mut p, mut q, mut b, close - 32.0 - w, middle - 18.0, w, keys)
+}

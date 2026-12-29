@@ -1,0 +1,72 @@
+//! What was changed and in what order, for taking it back.
+
+pub const RING: u32 = 65536
+
+/// Steps kept for taking back.
+pub const STEPS: usize = 128
+
+/// Every change to a piece, in order. A stroke is what one action did.
+pub struct Journal {
+    pub cells: [u32; 65536],
+    pub before: [u32; 65536],
+    pub after: [u32; 65536],
+    /// Where each stroke begins, counted from the first change ever noted.
+    pub marks: [u32; 129],
+    /// Strokes kept, and how many of them stand. The rest were taken back.
+    pub count: usize,
+    pub done: usize,
+}
+
+pub fn empty() -> Journal {
+    Journal {
+        cells: [0u32; 65536],
+        before: [0u32; 65536],
+        after: [0u32; 65536],
+        marks: [0u32; 129],
+        count: 0usize,
+        done: 0usize,
+    }
+}
+
+pub fn clear(mut j: Journal) {
+    j.count = 0usize
+    j.done = 0usize
+    j.marks[0] = 0u32
+}
+
+fn forget(mut j: Journal) {
+    for i in 0usize..j.count {
+        j.marks[i] = j.marks[i + 1usize]
+    }
+    j.count -= 1usize
+    j.done -= 1usize
+}
+
+/// Start a stroke. Everything noted until the next one belongs to it, and
+/// what was taken back before is gone for good.
+pub fn begin(mut j: Journal) {
+    j.count = j.done
+    if j.count > 0usize && j.marks[j.count] == j.marks[j.count - 1usize] {
+        return
+    }
+    if j.count == STEPS {
+        forget(mut j)
+    }
+    j.count += 1usize
+    j.done = j.count
+    j.marks[j.count] = j.marks[j.count - 1usize]
+}
+
+pub fn record(mut j: Journal, cell: u32, before: u32, after: u32) {
+    if j.count == 0usize || j.done != j.count {
+        begin(mut j)
+    }
+    while j.count > 1usize && j.marks[j.count] - j.marks[0] >= RING {
+        forget(mut j)
+    }
+    let i = (j.marks[j.count] % RING).to_usize()
+    j.cells[i] = cell
+    j.before[i] = before
+    j.after[i] = after
+    j.marks[j.count] += 1u32
+}

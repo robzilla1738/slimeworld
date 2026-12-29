@@ -1,0 +1,123 @@
+//! What has been cut from the open ground. A square metre stays cut for two
+//! days, then plants close over it again.
+
+/// Squares that are remembered as cut. After that the oldest grows back.
+const MOST: usize = 512
+
+/// Seconds from one morning to the next.
+pub const DAY: f32 = 2160.0
+
+const LASTS: f32 = 2.0 * DAY
+
+/// Growing back redraws the ground, so it happens for a minute's worth of
+/// squares at once.
+const SPELL: f32 = 60.0
+
+pub struct Growth {
+    /// Seconds since the world was entered.
+    clock: f32,
+    /// How hard it rains, from 0 to 1.
+    pub rain: f32,
+    /// The held button cuts plants. It goes on cutting, but does not dig
+    /// before it is pressed again.
+    pub mowing: bool,
+    /// One bit for each square metre of the region.
+    marks: [u32; 4608],
+    /// The cut squares in their order, and when.
+    squares: [u32; 512],
+    times: [f32; 512],
+    oldest: usize,
+    count: usize,
+}
+
+pub fn wild() -> Growth {
+    Growth {
+        clock: 0.0,
+        rain: 0.0,
+        mowing: false,
+        marks: [0u32; 4608],
+        squares: [0u32; 512],
+        times: [0.0; 512],
+        oldest: 0usize,
+        count: 0usize,
+    }
+}
+
+/// Another region, where nothing has been cut. The days go on.
+pub fn regrow(mut s: Growth) {
+    while s.count > 0usize {
+        lift(mut s)
+    }
+}
+
+fn square(p: vec2) -> usize {
+    let x = clamp(p.x + 192.0, 0.0, 383.0).trunc_i32()
+    let z = clamp(p.y + 192.0, 0.0, 383.0).trunc_i32()
+    (z * 384 + x).to_usize()
+}
+
+pub fn bare(s: Growth, p: vec2) -> bool {
+    let i = square(p)
+    s.marks[i / 32usize] & 1u32 << (i % 32usize).to_u32() != 0u32
+}
+
+// The oldest cut square is green again.
+fn lift(mut s: Growth) {
+    let i = s.squares[s.oldest].to_usize()
+    s.marks[i / 32usize] &= ~(1u32 << (i % 32usize).to_u32())
+    s.oldest = (s.oldest + 1usize) % MOST
+    s.count -= 1usize
+}
+
+pub fn mow(mut s: Growth, p: vec2) {
+    s.mowing = true
+    if bare(s, p) {
+        return
+    }
+    if s.count == MOST {
+        lift(mut s)
+    }
+    let i = square(p)
+    s.marks[i / 32usize] |= 1u32 << (i % 32usize).to_u32()
+    let last = (s.oldest + s.count) % MOST
+    s.squares[last] = i.to_u32()
+    s.times[last] = s.clock
+    s.count += 1usize
+}
+
+/// Time goes by. True when something has grown back.
+pub fn grow(mut s: Growth, dt: f32) -> bool {
+    s.clock += dt
+    if s.count == 0usize || s.clock - s.times[s.oldest] < LASTS + SPELL {
+        return false
+    }
+    while s.count > 0usize && s.clock - s.times[s.oldest] >= LASTS {
+        lift(mut s)
+    }
+    true
+}
+
+/// Which day it is, for what comes and goes with the days.
+pub fn day(s: Growth) -> u32 {
+    (s.clock / DAY).trunc_i32().to_u32()
+}
+
+test "a cut square is green again after two days, and not before" {
+    let mut s = wild()
+    let p = vec2(-12.4, 30.9)
+    mow(mut s, p)
+    assert bare(s, vec2(-12.9, 30.1)) && !bare(s, vec2(-11.9, 30.1)) && !bare(s, vec2(-12.4, 31.1))
+    assert !grow(mut s, 1.9 * DAY) && bare(s, p)
+    mow(mut s, vec2(5.0, 5.0))
+    assert grow(mut s, 0.2 * DAY) && !bare(s, p) && bare(s, vec2(5.5, 5.5))
+    regrow(mut s)
+    assert !bare(s, vec2(5.5, 5.5)) && day(s) == 2u32
+}
+
+test "more squares than are remembered leave the latest cut" {
+    let mut s = wild()
+    for i in 0..700 {
+        mow(mut s, vec2((i % 50).to_f32(), (i / 50).to_f32()))
+    }
+    assert s.count == MOST && !bare(s, vec2(3.0, 0.0)) && bare(s, vec2(49.0, 13.0))
+}

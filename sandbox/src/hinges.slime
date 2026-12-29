@@ -1,0 +1,105 @@
+//! Doors and lids on their way. A piece itself is open or shut at once, so
+//! bodies and saves know nothing in between. What the eye sees follows here.
+
+use crate.piece.{chunk, empty, key, put, soil, Pieces}
+
+/// A pair of doors is four cells.
+const MOST: usize = 24
+
+/// Seconds from one end to the other.
+const SWEEP: f32 = 0.52
+
+/// The part of that time in which a leaf turns. Then it knocks and comes to
+/// rest.
+const TURN: f32 = 0.78
+
+pub struct Hinges {
+    pub cells: [u32; 24],
+    /// How much of its time has gone by. From one on the leaf rests.
+    times: [f32; 24],
+    pub count: usize,
+}
+
+pub fn still() -> Hinges {
+    Hinges { cells: [0u32; 24], times: [0.0; 24], count: 0usize }
+}
+
+fn find(s: Hinges, cell: u32) -> usize {
+    for i in 0usize..s.count {
+        if s.cells[i] == cell {
+            return i
+        }
+    }
+    s.count
+}
+
+/// The piece in a cell has just been opened or shut. One that is still on its
+/// way turns back from where it is.
+pub fn start(mut s: Hinges, cell: u32) {
+    let i = find(s, cell)
+    if i < s.count {
+        s.times[i] = max(0.0, TURN - s.times[i])
+    } else if i < MOST {
+        s.cells[i] = cell
+        s.times[i] = 0.0
+        s.count += 1usize
+    }
+}
+
+/// Whether the leaf in a cell is to be drawn apart from its frame.
+pub fn turning(s: Hinges, cell: u32) -> bool {
+    let i = find(s, cell)
+    i < s.count && s.times[i] < 1.0
+}
+
+/// How much of its way the leaf at place `i` has behind it.
+pub fn way(s: Hinges, i: usize) -> f32 {
+    let t = s.times[i]
+    let a = min(t / TURN, 1.0)
+    let knock = clamp((t - TURN) / (1.0 - TURN), 0.0, 1.0)
+    a * a * (3.0 - 2.0 * a) - 0.035 * (3.14159265 * knock).sin()
+}
+
+/// Let time pass. A leaf that has come to rest stays in the list until the
+/// mesh of its chunk has taken it over.
+pub fn turn(mut s: Hinges, mut g: Pieces, dt: f32) {
+    let mut i = 0usize
+    while i < s.count {
+        let before = s.times[i]
+        let cell = s.cells[i]
+        let n = chunk(cell)
+        s.times[i] = min(before + dt / SWEEP, 1.0)
+        if before < 1.0 && s.times[i] == 1.0 {
+            soil(mut g, cell)
+        } else if before == 1.0 && g.stale[n / 32usize] >> (n % 32usize).to_u32() & 1u32 == 0u32 {
+            s.count -= 1usize
+            s.cells[i] = s.cells[s.count]
+            s.times[i] = s.times[s.count]
+            continue
+        }
+        i += 1usize
+    }
+}
+
+test "a leaf turns, may turn back, and rests when its chunk has been built again" {
+    let mut g = empty()
+    let mut s = still()
+    let door = key(3, 1, 3)
+    put(mut g, door, 96u32);
+    start(mut s, door)
+    turn(mut s, mut g, 0.2)
+    let out = way(s, 0usize)
+    assert turning(s, door) && out > 0.3 && out < 0.7
+    start(mut s, door)
+    assert s.count == 1usize && abs(way(s, 0usize) - (1.0 - out)) < 0.001
+    g.stale = [0u32; 864]
+    for i in 0..60 {
+        turn(mut s, mut g, 1.0 / 60.0)
+    }
+    let n = chunk(door)
+    assert !turning(s, door) && s.count == 1usize && g.stale[n / 32usize] >> (n % 32usize).to_u32() & 1u32 == 1u32
+    assert abs(way(s, 0usize) - 1.0) < 0.001
+    g.stale = [0u32; 864]
+    turn(mut s, mut g, 1.0 / 60.0)
+    assert s.count == 0usize
+}

@@ -1,0 +1,190 @@
+//! A crate or a chest beside the pack. What is touched goes to the other side.
+
+use sandbox.{Game, nearby_crate, stored_item}
+
+use sandbox.catalogue.{name as item_name, slot, CHEST}
+
+use sandbox.holds.{kind, number as count_of}
+
+use sandbox.station.{shelves, stack, storable}
+
+use crate.pack.book.{Book}
+
+use crate.pack.cards.{card, grid, ground, Grid, thing, thumb, wrap}
+
+use crate.pack.goods.{goods}
+
+use crate.pack.sheet.{turned, Sheet, UPRIGHT, WIDE}
+
+use crate.paint.{number, rect, text, GOLD, WHITE}
+
+use crate.panels.{hit, Hud, AMOUNT, FETCH, MUTED, STORE, TAKE}
+
+fn amount(mut p: Hud, mut q: [f32], x: f32, y: f32, high: f32) {
+    let all = p.bulk
+    text(mut q, x, y + high * 0.5, 12.5, 550, -1, MUTED, "Move")
+    for i in 0..2 {
+        let left = x + 42.0 + i.to_f32() * 54.0
+        let on = all == (i == 1)
+        let hot = !on && hit(mut p, AMOUNT, left, y, 50.0, high)
+        ground(mut q, left, y, 50.0, high, on, hot)
+        text(mut q, left + 25.0, y + high * 0.5, 12.5, 620, 0, if on {
+            GOLD
+        } else {
+            WHITE
+        }, if i == 0 {
+            "One"
+        } else {
+            "All"
+        })
+    }
+}
+
+fn crate_side(mut p: Hud, mut q: [f32], g: Game, index: i32, a: vec4) {
+    let id = stored_item(g, index)
+    let n = count_of(g.vaults.rows[index.to_usize()].slots[0])
+    let h = min(a.w, 250.0)
+    if id == 0 {
+        ground(mut q, a.x, a.y, a.z, h, false, false)
+        let deep = if h > 110.0 {
+            thing(mut q, 10, a.x + a.z * 0.5, a.y + h * 0.36, h * 0.44)
+            a.y + h * 0.66
+        } else {
+            a.y + 12.0
+        }
+        text(mut q, a.x + a.z * 0.5, deep + 6.0, 14.0, 640, 0, WHITE, "Empty")
+        text(mut q, a.x + a.z * 0.5, deep + 26.0, 12.5, 500, 0, MUTED, "It takes any one kind of good")
+        return
+    }
+    let hot = hit(mut p, TAKE, a.x, a.y, a.z, h)
+    ground(mut q, a.x, a.y, a.z, h, false, hot)
+    let size = min(min(h - 16.0, a.z * 0.42), 150.0)
+    thing(mut q, id, a.x + 14.0 + size * 0.5, a.y + h * 0.5, size)
+    let left = a.x + size + 30.0
+    text(mut q, left, a.y + h * 0.5 - 22.0, 16.0, 650, -1, WHITE, item_name(id))
+    number(mut q, left, a.y + h * 0.5 + 1.0, 18.0, -1, GOLD, n, 1usize)
+    text(mut q, left, a.y + h * 0.5 + 24.0, 12.5, 500, -1, MUTED, "Take it out")
+    if a.w > h + 60.0 {
+        wrap(mut q, a.x + 4.0, a.y + h + 14.0, a.z - 8.0, 13.0, MUTED, "Stations within three metres work with what a crate holds. The Mill page of a station shows how.");
+    }
+}
+
+fn chest_side(mut p: Hud, mut q: [f32], g: Game, index: i32, a: vec4, columns: usize) {
+    let row = g.vaults.rows[index.to_usize()]
+    let cells = Grid {
+        x: a.x,
+        y: a.y,
+        w: (a.z + 8.0) / columns.to_f32(),
+        h: (a.w + 8.0) * columns.to_f32() / 8.0,
+        columns,
+        rows: 8usize / columns,
+    }
+    for k in 0usize..row.slots.len() {
+        let id = kind(row.slots[k])
+        if card(mut p, mut q, cells, k, id, count_of(row.slots[k]), item_name(id), false, true) == 2 && id != 0 {
+            p.command = FETCH + id
+        }
+    }
+}
+
+/// Both sides, next to each other where there is room, else one above the other.
+pub fn exchange(mut p: Hud, mut q: [f32], mut b: Book, g: Game, a: Sheet) {
+    let index = nearby_crate(g)
+    if index < 0 {
+        return
+    }
+    let chest = shelves(g, index) > 1usize
+    let whole = vec4(a.list.x, a.list.y, a.side.x + a.side.z - a.list.x, a.side.y + a.side.w - a.list.y)
+    let above = a.form == UPRIGHT
+    let head = 26.0
+    let near = if above {
+        vec4(whole.x, whole.y, whole.z, whole.w * if chest {
+            0.4
+        } else {
+            0.27
+        })
+    } else {
+        vec4(whole.x, whole.y, whole.z * 0.5 - 10.0, whole.w)
+    }
+    let far = if above {
+        vec4(whole.x, near.y + near.w + 10.0, whole.z, whole.w - near.w - 10.0)
+    } else {
+        vec4(near.x + near.z + 20.0, whole.y, near.z, whole.w)
+    }
+    text(mut q, near.x + 2.0, near.y + 10.0, 14.0, 650, -1, WHITE, if chest {
+        "In the chest"
+    } else {
+        "In the crate"
+    })
+    if !above {
+        text(mut q, near.x + near.z - 2.0, near.y + 10.0, 12.5, 500, 1, MUTED, if chest {
+            "Eight kinds, 96 of each"
+        } else {
+            "One kind, as much as you like"
+        })
+    }
+    let high = if p.touch {
+        40.0
+    } else {
+        32.0
+    }
+    let below = if above {
+        0.0
+    } else {
+        high + 10.0
+    }
+    let inner = vec4(near.x, near.y + head, near.z, near.w - head - below)
+    if chest {
+        chest_side(mut p, mut q, g, index, inner, if above {
+            4usize
+        } else {
+            2usize
+        })
+    } else {
+        crate_side(mut p, mut q, g, index, inner)
+    }
+    if above {
+        amount(mut p, mut q, near.x + near.z - 146.0, near.y - 8.0, 30.0)
+    } else {
+        amount(mut p, mut q, near.x + 2.0, near.y + near.w - high, high)
+        if !p.touch && a.form == WIDE {
+            text(mut q, near.x + 164.0, near.y + near.w - high * 0.5, 12.5, 500, -1, MUTED, "Shift moves all")
+        }
+    }
+    text(mut q, far.x + 2.0, far.y + 10.0, 14.0, 650, -1, WHITE, "In the pack")
+    let first = stored_item(g, index)
+    let mine = goods(g)
+    let cells = grid(vec4(far.x, far.y + head, far.z, far.w - head), if a.form == WIDE {
+        90.0
+    } else {
+        72.0
+    }, if a.form == WIDE {
+        92.0
+    } else {
+        62.0
+    })
+    // Tools stay out of the way: they cannot be stored.
+    let mut fit = [0; 256]
+    let mut n = 0usize
+    for i in 0usize..mine.count {
+        if storable(mine.ids[i]) {
+            fit[n] = mine.ids[i]
+            n += 1usize
+        }
+    }
+    let page = cells.columns * cells.rows
+    let more = (n.saturating_sub(page) + cells.columns - 1usize) / cells.columns
+    b.at = clamp(b.at + turned(mut b, cells.h), 0, more.to_i32())
+    let from = b.at.to_usize() * cells.columns
+    for i in 0usize..min(page, n - from) {
+        let id = fit[from + i]
+        let open = chest || first == 0 || first == id
+        if card(mut p, mut q, cells, i, id, g.stock[slot(id)], item_name(id), false, open) == 2 {
+            p.command = STORE + id
+        }
+    }
+    if n == 0usize {
+        wrap(mut q, far.x + 2.0, far.y + head + 8.0, far.z - 8.0, 13.0, MUTED, "Nothing in the pack that could be stored.");
+    }
+    thumb(mut q, far.x + far.z + 3.0, far.y + head, far.w - head, b.at, cells.rows.to_i32(), cells.rows.to_i32() + more.to_i32())
+}

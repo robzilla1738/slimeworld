@@ -1,0 +1,130 @@
+//! The last stage. A slow, gentle compressor plays the part of the ear,
+//! which opens up at a quiet dawn and tightens in a storm. A limiter that
+//! sees three milliseconds ahead makes clipping impossible.
+
+const HOP: usize = 16
+
+const HOLD: usize = 8
+
+/// Just under full scale, leaving room for peaks between samples.
+const CEILING: f32 = 0.89
+
+pub struct Master {
+    floor: vec2,
+    energy: f32,
+    glue: f32,
+    line: [vec2; 128],
+    cursor: usize,
+    peak: f32,
+    needs: [f32; 16],
+    holds: [f32; 16],
+    turn: usize,
+    released: f32,
+    from: f32,
+    to: f32,
+}
+
+fn glue(energy: f32) -> f32 {
+    // Soft knee near -17 dBFS, then three to one.
+    1.28 * pow(1.0 + energy * 50.0, -0.33)
+}
+
+// A hop's peak lowers the gain for the next eight hops. Averaging seven of
+// those holds reaches the needed gain just before the peak leaves the line.
+fn plan(mut m: Master) {
+    m.needs[m.turn] = if m.peak > CEILING {
+        CEILING / m.peak
+    } else {
+        1.0
+    }
+    let mut hold = 1.0
+    for i in 0usize..HOLD {
+        hold = min(hold, m.needs[m.turn + 16usize - i & 15usize])
+    }
+    m.released = min(hold, m.released + (1.0 - m.released) * 0.004)
+    m.holds[m.turn] = m.released
+    let mut sum = 0.0
+    for i in 1usize..HOLD {
+        sum += m.holds[m.turn + 17usize - i & 15usize]
+    }
+    m.from = m.to
+    m.to = sum / 7.0
+    m.turn = m.turn + 1usize & 15usize
+    m.peak = 0.0
+}
+
+pub fn finish(mut m: Master, mut left: [f32], mut right: [f32], dt: f32) {
+    if m.glue == 0.0 {
+        m.glue = glue(0.0)
+        m.released = 1.0
+        m.from = 1.0
+        m.to = 1.0
+        for i in 0usize..16usize {
+            m.needs[i] = 1.0
+            m.holds[i] = 1.0
+        }
+    }
+    let rumble = 1.0 - exp(-6.2831853 * 21.0 * dt)
+    let attack = 1.0 - exp(-dt / 0.018)
+    let release = 1.0 - exp(-dt / 0.34)
+    for i in 0usize..left.len() {
+        let x = vec2(left[i], right[i])
+        m.floor = m.floor + (x - m.floor) * rumble
+        let y = x - m.floor
+        let power = 0.5 * dot(y, y)
+        m.energy += (power - m.energy) * if power > m.energy {
+            attack
+        } else {
+            release
+        }
+        let step = m.cursor & HOP - 1usize
+        if step == 0usize {
+            m.glue += (glue(m.energy) - m.glue) * 0.2
+        }
+        let loud = y * m.glue
+        m.peak = max(m.peak, max(abs(loud.x), abs(loud.y)))
+        let out = m.line[m.cursor]
+        let gain = m.from + (m.to - m.from) * (step.to_f32() * 0.0625)
+        left[i] = out.x * gain
+        right[i] = out.y * gain
+        m.line[m.cursor] = loud
+        m.cursor = m.cursor + 1usize & 127usize
+        if step == HOP - 1usize {
+            plan(mut m)
+        }
+    }
+}
+
+test "nothing leaves the limiter above its ceiling" {
+    let mut m = Master {
+        floor: vec2(0.0),
+        energy: 0.0,
+        glue: 0.0,
+        line: [vec2(0.0); 128],
+        cursor: 0usize,
+        peak: 0.0,
+        needs: [0.0; 16],
+        holds: [0.0; 16],
+        turn: 0usize,
+        released: 0.0,
+        from: 0.0,
+        to: 0.0,
+    }
+    let mut left = [0.0; 64]
+    let mut right = [0.0; 64]
+    for block in 0usize..60usize {
+        for i in 0usize..64usize {
+            let k = (block * 64usize + i).to_f32()
+            left[i] = 9.0 * sin(k * k * 0.0021) * if block % 7usize == 3usize {
+                1.0
+            } else {
+                0.01
+            }
+            right[i] = -0.4 * left[i]
+        }
+        finish(mut m, mut left, mut right, 1.0 / 48000.0)
+        for i in 0usize..64usize {
+            assert abs(left[i]) <= CEILING + 0.0001
+        }
+    }
+}

@@ -1,0 +1,43 @@
+//! What the pack holds, sorted by kind.
+
+use sandbox.{fresh, Game}
+
+use sandbox.catalogue.{group, shaped, slot, PACK, SAND, SHAPED}
+
+pub struct Goods {
+    pub ids: [i32; 256],
+    pub count: usize,
+}
+
+pub fn goods(g: Game) -> Goods {
+    let mut l = Goods { ids: [0; 256], count: 0usize }
+    for kind in 1..14 {
+        for k in 2usize..PACK {
+            if g.stock[k] == 0 || l.count == l.ids.len() {
+                continue
+            }
+            let id = if k < SHAPED.to_usize() {
+                k.to_i32()
+            } else {
+                SHAPED + (k.to_i32() - SHAPED) * 32
+            }
+            if group(id) == kind {
+                l.ids[l.count] = id
+                l.count += 1usize
+            }
+        }
+    }
+    l
+}
+
+test "the pack shows each good once and in its kind" {
+    let mut g = fresh()
+    for k in 0usize..g.stock.len() {
+        g.stock[k] = 0
+    }
+    g.stock[17] = 4
+    g.stock[2] = 1
+    g.stock[slot(shaped(SAND, 0))] = 9
+    let l = goods(g)
+    assert l.count == 3usize && l.ids[0] == 2 && l.ids[1] == shaped(SAND, 0) && l.ids[2] == 17
+}

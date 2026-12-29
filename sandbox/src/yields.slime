@@ -1,0 +1,412 @@
+//! What the world gives for a stroke: where a stone, a tree or a patch of
+//! ground stands decides what is in it.
+
+use crate.game.{biome, fresh, region_center, Game}
+
+use crate.growth.{bare, day, mow}
+
+use crate.catalogue.{
+    shaped,
+    ASPEN_LOG,
+    BASALT,
+    CEDAR_LOG,
+    COBBLES,
+    FLUORITE,
+    GLACIER_ICE,
+    PACKED_SNOW,
+    RUBBLE,
+    SAND,
+    SANDSTONE,
+    SPADE,
+    TURF,
+}
+
+use crate.nature.{bloom, deciduous, field, grove, hash, plant, plot, ramp, stem, tree_seed, PLANTS}
+
+const LOG: i32 = 2
+
+const GRANITE: i32 = 4
+
+const EARTH: i32 = 5
+
+const FIBRE: i32 = 13
+
+const RESIN: i32 = 14
+
+const ORE: i32 = 15
+
+const INGOT: i32 = 16
+
+const WORM: i32 = 34
+
+const GRUB: i32 = 35
+
+const COPPER_ORE: i32 = 133
+
+const CLAY: i32 = 135
+
+const WOOL: i32 = 139
+
+const REED: i32 = 136
+
+const MOSS: i32 = 137
+
+const FOLIAGE: i32 = 140
+
+const SPRIG: i32 = 141
+
+const POPPY: i32 = 142
+
+const LUPINE: i32 = 143
+
+const DAISY: i32 = 144
+
+/// What was struck, then up to three goods that come with it: pairs of an
+/// item and how many. Zero is nothing.
+@copy
+pub struct Yield {
+    pub goods: [i32; 8],
+}
+
+fn only(id: i32, count: i32) -> Yield {
+    Yield { goods: [id, count, 0, 0, 0, 0, 0, 0] }
+}
+
+fn add(mut y: Yield, id: i32, count: i32) {
+    for k in 1usize..4usize {
+        if y.goods[k * 2usize] == 0 {
+            y.goods[k * 2usize] = id
+            y.goods[k * 2usize + 1usize] = count
+            return
+        }
+    }
+}
+
+fn rich(plenty: bool) -> i32 {
+    if plenty {
+        3
+    } else {
+        1
+    }
+}
+
+// The luck of a square metre, another one for each question.
+fn luck(p: vec3, question: u32) -> f32 {
+    let x = (p.x.floor().trunc_i32() + 4096).to_u32()
+    let y = (p.y.floor().trunc_i32() + 4096).to_u32()
+    let z = (p.z.floor().trunc_i32() + 4096).to_u32()
+    hash(x.wrapping_mul(7919u32) ^ z.wrapping_mul(104729u32) ^ y.wrapping_mul(1299709u32) ^ question.wrapping_mul(15485863u32))
+}
+
+// The stone of a place: limestone in the vault below, basalt in the Veil.
+// Digging down goes through granite, limestone and basalt.
+fn stone(realm: i32, region: i32, depth: f32) -> i32 {
+    if realm == 2 || realm == 0 && depth > 24.0 {
+        shaped(BASALT, 0)
+    } else if realm == 1 || depth > 6.0 {
+        shaped(RUBBLE, 0)
+    } else if region == 3 && depth <= 1.25 {
+        shaped(SANDSTONE, 0)
+    } else {
+        GRANITE
+    }
+}
+
+// The ground that is seen: snow above the frost line, sand on shores and
+// dunes, clay beside the channels of Cedarfen, else soil.
+fn soil(g: Game, p: vec3, region: i32) -> i32 {
+    let steep = g.normal.y < 0.56
+    if region == 2 && p.y > 17.0 {
+        return if steep {
+            shaped(GLACIER_ICE, 0)
+        } else {
+            shaped(PACKED_SNOW, 0)
+        }
+    }
+    if region == 5 && p.y < 0.34 {
+        return CLAY
+    }
+    if p.y < -0.25 && p.y > -1.6 && luck(p, 1u32) < 0.34 {
+        return shaped(COBBLES, 0)
+    }
+    if steep || p.y > 20.0 || p.y < -1.6 {
+        return stone(g.realm, region, 0.0)
+    }
+    if region == 3 || p.y < 0.6 {
+        return shaped(SAND, 0)
+    }
+    EARTH
+}
+
+// The first flower that stands on a square metre.
+fn flower(p: vec3, region: i32) -> i32 {
+    if region == 2 || region == 3 {
+        return 0
+    }
+    let grid = vec2(p.x.floor(), p.z.floor())
+    let seed = plot(grid)
+    let thick = grove(grid)
+    for j in 0usize..PLANTS {
+        let k = plant(seed, j)
+        let card = bloom(k, stem(grid, k), region, thick)
+        if card == 5 {
+            return LUPINE
+        }
+        if card == 6 {
+            return if region == 4 {
+                POPPY
+            } else {
+                DAISY
+            }
+        }
+    }
+    0
+}
+
+/// Whether a bush stands on a square metre, by the seed of its plot.
+pub fn bush(seed: u32, region: i32, grove: f32) -> bool {
+    let chance = hash(seed + 64u32)
+    if region == 2 {
+        chance < 0.066 && grove > 0.28
+    } else if region == 3 {
+        chance > 0.91 + 0.065 * grove
+    } else {
+        hash(seed + 2u32) > 0.94 && grove > 0.48 || region == 5 && chance < 0.17
+    }
+}
+
+/// Whether rushes stand on a square metre of the shore.
+pub fn rushy(seed: u32, grid: vec2) -> bool {
+    let q = grid + vec2(hash(seed), hash(seed + 1u32))
+    let inlet = abs(q.x - 2.75) < 0.69 || abs(q.x + 3.55) < 0.61
+    hash(seed + 6u32) < 0.57 * ramp(0.41, 0.76, field(grid * 0.39 + vec2(27.0))) || inlet && abs(q.y + 10.2) < 0.61
+}
+
+/// Whether passing animals have left wool on the bush of a square metre. Each
+/// day it hangs on others.
+pub fn woolly(g: Game, grid: vec2) -> bool {
+    let region = biome(grid + g.offset)
+    let seed = plot(grid)
+    region != 2 && region != 3 && bush(seed, region, grove(grid)) && hash(seed + 91u32 + day(g.growth) * 4099u32) < 0.14 && !bare(g.growth, grid)
+}
+
+/// The plants on open ground, `depth` metres below the natural surface. The
+/// first stroke takes them and the next one digs. Nothing where it is bare.
+pub fn plants(g: Game, p: vec3, depth: f32) -> Yield {
+    let grid = vec2(p.x.floor(), p.z.floor())
+    let mut y = only(0, 0)
+    if g.realm == 1 || depth > 0.1 || g.normal.y < 0.56 || bare(g.growth, grid) {
+        return y
+    }
+    let region = biome(p.xz + g.offset)
+    let seed = plot(grid)
+    let thick = grove(grid)
+    if abs(p.y) < 0.34 && rushy(seed, grid) {
+        return only(REED, 3)
+    }
+    if p.y < 0.24 {
+        return y
+    }
+    let shrub = bush(seed, region, thick)
+    let chance = hash(seed + 64u32)
+    if region == 2 {
+        if shrub || chance > 0.72 {
+            y = only(FIBRE, 1)
+        }
+    } else if region == 3 {
+        if shrub || chance < 0.068 || chance < 0.22 && thick > 0.42 {
+            y = only(FIBRE, 2)
+        }
+    } else {
+        y = only(FIBRE, rich(region == 4 || region == 5))
+        let bloom = flower(p, region)
+        if bloom != 0 {
+            add(mut y, bloom, 1)
+        }
+        if woolly(g, grid) {
+            add(mut y, WOOL, 2)
+        }
+    }
+    y
+}
+
+/// Ground dug at a place, `depth` metres below the open surface.
+pub fn ground(g: Game, p: vec3, depth: f32) -> Yield {
+    let region = biome(p.xz + g.offset)
+    if g.realm == 1 || depth > 1.25 {
+        let mut y = only(stone(g.realm, region, depth), 1)
+        if (p.x.floor().trunc_i32() * 31 + p.z.floor().trunc_i32() * 11 + p.y.floor().trunc_i32()) % 4 == 0 {
+            add(mut y, ORE, 1)
+        }
+        return y
+    }
+    let spade = g.stock[SPADE.to_usize()] > 0
+    let id = soil(g, p, region)
+    let loose = id == EARTH || id == CLAY || id == shaped(SAND, 0) || id == shaped(PACKED_SNOW, 0)
+    // A spade lifts the sod in one piece. Below it is soil.
+    let sod = spade && id == EARTH && depth < 0.1
+    let mut y = if sod {
+        only(shaped(TURF, 0), 1)
+    } else {
+        only(id, if spade && loose {
+            2
+        } else {
+            1
+        })
+    }
+    // Rain drives the worms up.
+    if id == EARTH && luck(p, 3u32) < 0.25 + 0.45 * g.growth.rain {
+        add(mut y, WORM, 1)
+    }
+    y
+}
+
+/// A boulder, or one of the crystals in the vault below.
+pub fn boulder(g: Game, p: vec3, size: f32, id: i32) -> Yield {
+    let deep = g.realm == 1 || g.depth > 1.0
+    if deep && size >= 1.51 {
+        let mut y = only(shaped(FLUORITE, 0), 2)
+        add(mut y, INGOT, 1)
+        return y
+    }
+    let region = biome(p.xz + g.offset)
+    let mut y = only(if deep {
+        stone(g.realm, region, 8.0)
+    } else {
+        stone(g.realm, region, 0.0)
+    }, 1)
+    let chance = hash(id.to_u32() * 947u32)
+    if !deep && region == 3 && chance < 0.34 {
+        add(mut y, COPPER_ORE, if chance < 0.17 {
+            2
+        } else {
+            1
+        })
+    } else {
+        add(mut y, ORE, rich(deep || region == 2 || region == 3))
+    }
+    // Moss likes the wet, elsewhere it keeps to the side without sun.
+    if !deep && (region == 5 || region != 2 && region != 3 && g.normal.z < -0.5) {
+        add(mut y, MOSS, 1)
+    }
+    y
+}
+
+/// A tree by its number, felled at its foot.
+pub fn tree(g: Game, p: vec3, n: usize) -> Yield {
+    let seed = tree_seed(n)
+    let region = biome(p.xz + g.offset)
+    let broad = deciduous(p, seed, g.offset)
+    let mut y = only(if broad {
+        shaped(ASPEN_LOG, 0)
+    } else if region == 5 {
+        shaped(CEDAR_LOG, 0)
+    } else {
+        LOG
+    }, 4)
+    add(mut y, RESIN, rich(region == 1 || region == 5))
+    add(mut y, if broad {
+        FOLIAGE
+    } else {
+        SPRIG
+    }, 2)
+    if hash(seed + 5u32) < 0.5 {
+        add(mut y, GRUB, 1)
+    }
+    y
+}
+
+fn holds(y: Yield, id: i32, count: i32) -> bool {
+    for k in 0usize..4usize {
+        if y.goods[k * 2usize] == id && y.goods[k * 2usize + 1usize] == count {
+            return true
+        }
+    }
+    false
+}
+
+fn heart(region: i32, y: f32) -> vec3 {
+    let c = region_center(region)
+    vec3(c.x + 0.5, y, c.y + 0.5)
+}
+
+test "ground gives what is seen, and more to a spade" {
+    let mut g = fresh()
+    g.normal = vec3(0.0, 1.0, 0.0)
+    assert holds(ground(g, heart(0, 5.0), 0.0), EARTH, 1)
+    assert holds(ground(g, heart(3, 5.0), 0.0), shaped(SAND, 0), 1)
+    assert holds(ground(g, heart(5, 0.1), 0.0), CLAY, 1)
+    assert holds(ground(g, heart(2, 25.0), 0.0), shaped(PACKED_SNOW, 0), 1)
+    g.stock[SPADE.to_usize()] = 1
+    assert holds(ground(g, heart(0, 5.0), 0.0), shaped(TURF, 0), 1)
+    assert holds(ground(g, heart(0, 5.0), 0.8), EARTH, 2)
+    assert holds(ground(g, heart(5, 0.1), 0.0), CLAY, 2)
+    assert holds(ground(g, heart(0, 5.0), 3.0), GRANITE, 1)
+    assert holds(ground(g, heart(0, 5.0), 9.0), shaped(RUBBLE, 0), 1)
+    assert holds(ground(g, heart(0, 5.0), 30.0), shaped(BASALT, 0), 1)
+}
+
+test "the first stroke takes the plants of the meadow and leaves it bare" {
+    let mut g = fresh()
+    g.normal = vec3(0.0, 1.0, 0.0)
+    let p = heart(4, 5.0)
+    assert holds(plants(g, p, 0.0), FIBRE, 3) && plants(g, p, 0.5).goods[0] == 0
+    mow(mut g.growth, p.xz)
+    assert plants(g, p, 0.0).goods[0] == 0 && plants(g, p + vec3(1.0, 0.0, 0.0), 0.0).goods[0] == FIBRE
+    let mut reed = 0
+    let mut wool = 0
+    for i in 0..10000 {
+        let q = vec3((i % 100).to_f32() + 0.5, 0.1, (i / 100).to_f32() + 0.5)
+        if plants(g, q, 0.0).goods[0] == REED {
+            reed += 1
+        }
+        if holds(plants(g, q + vec3(0.0, 4.0, 0.0), 0.0), WOOL, 2) {
+            wool += 1
+        }
+    }
+    assert reed > 1000 && reed < 5000 && wool > 15 && wool < 160
+}
+
+test "rain drives the worms up" {
+    let mut g = fresh()
+    g.normal = vec3(0.0, 1.0, 0.0)
+    let mut worms = [0; 2]
+    for wet in 0usize..2usize {
+        g.growth.rain = wet.to_f32()
+        for i in 0..400 {
+            if holds(ground(g, vec3((i % 20).to_f32(), 5.0, (i / 20).to_f32()), 0.5), WORM, 1) {
+                worms[wet] += 1
+            }
+        }
+    }
+    assert worms[0] > 60 && worms[0] < 140 && worms[1] > 240 && worms[1] < 320
+}
+
+test "a tree gives the wood it is drawn with" {
+    let g = fresh()
+    let mut aspens = 0
+    for n in 0usize..400usize {
+        let p = heart(1, 8.0)
+        let broad = deciduous(p, tree_seed(n), g.offset)
+        assert holds(tree(g, p, n), shaped(ASPEN_LOG, 0), 4) == broad && holds(tree(g, p, n), LOG, 4) == !broad
+        if broad {
+            aspens += 1
+        }
+        assert !holds(tree(g, heart(2, 8.0), n), shaped(ASPEN_LOG, 0), 4)
+    }
+    assert aspens > 300 && aspens < 370
+}
+
+test "poppies grow in Bloomfell alone and nothing blooms on frost or sand" {
+    let mut found = [0; 3]
+    for i in 0..400 {
+        let p = vec3((i % 20 * 3).to_f32() + 0.5, 5.0, (i / 20 * 3).to_f32() + 0.5)
+        assert flower(p, 0) != POPPY && flower(p, 2) == 0 && flower(p, 3) == 0
+        for k in 0usize..3usize {
+            if flower(p, [4, 0, 0][k]) == [POPPY, LUPINE, DAISY][k] {
+                found[k] += 1
+            }
+        }
+    }
+    assert found[0] > 40 && found[1] > 40 && found[2] > 40
+}

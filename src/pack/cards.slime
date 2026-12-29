@@ -1,0 +1,314 @@
+//! The small parts that all pages of the backpack are made of.
+
+use sandbox.{Game}
+
+use sandbox.belt.{held}
+
+use sandbox.recipes.{member, owned}
+
+use sandbox.catalogue.{slot}
+
+use crate.paint.{
+    color,
+    item,
+    line,
+    number,
+    picture,
+    rect,
+    reserve,
+    text,
+    circle,
+    poly,
+    WHITE,
+    GOLD,
+    INK,
+}
+
+use crate.panels.{hit, over, Hud, MUTED, SECTION}
+
+/// Something is missing.
+pub const LACKING: i32 = 0xffaa84
+
+/// A press that only the page answers. The game hears it as a turn to the
+/// page it already shows. Gives 0 for nothing, 1 when pointed at, 2 when pressed.
+pub fn press(mut p: Hud, x: f32, y: f32, w: f32, h: f32) -> i32 {
+    let page = SECTION + p.section
+    if !hit(mut p, page, x, y, w, h) {
+        0
+    } else if p.pressed {
+        2
+    } else {
+        1
+    }
+}
+
+/// Letters of a text from bytes.
+pub fn letters(mut q: [f32], x: f32, y: f32, size: f32, weight: i32, align: i32, c: i32, bytes: [u8]) {
+    let i = reserve(mut q, 5, 8usize + bytes.len())
+    color(mut q, i, c, 1.0)
+    q[i + 2usize] = x
+    q[i + 3usize] = y
+    q[i + 4usize] = size
+    q[i + 5usize] = weight.to_f32()
+    q[i + 6usize] = align.to_f32()
+    q[i + 7usize] = bytes.len().to_f32()
+    for k in 0usize..bytes.len() {
+        q[i + 8usize + k] = bytes[k].to_f32()
+    }
+}
+
+/// How wide a letter is for its size, a little on the safe side.
+pub fn breadth(letter: u8) -> f32 {
+    match letter {
+        32 | 39 | 44 | 46 | 105 | 106 | 108 => 0.29,
+        102 | 114 | 116 => 0.38,
+        109 | 119 => 0.88,
+        65..=90 => 0.7,
+        _ => 0.58,
+    }
+}
+
+pub fn span(bytes: [u8], size: f32) -> f32 {
+    let mut w = 0.0
+    for i in 0usize..bytes.len() {
+        w += breadth(bytes[i])
+    }
+    w * size
+}
+
+/// Text in lines no wider than `w`. Returns the height it took.
+pub fn wrap(mut q: [f32], x: f32, y: f32, w: f32, size: f32, c: i32, title: str) -> f32 {
+    let bytes = title.as_bytes()
+    let step = size * 1.36
+    let mut from = 0usize
+    let mut gap = 0usize
+    let mut wide = 0.0
+    let mut top = y
+    for i in 0usize..bytes.len() {
+        if bytes[i] == 32 {
+            gap = i
+        }
+        wide += breadth(bytes[i]) * size
+        if wide > w && gap > from {
+            letters(mut q, x, top + step * 0.5, size, 500, -1, c, bytes[from..gap])
+            top += step
+            from = gap + 1usize
+            wide = span(bytes[from..i + 1usize], size)
+        }
+    }
+    if from < bytes.len() {
+        letters(mut q, x, top + step * 0.5, size, 500, -1, c, bytes[from..bytes.len()])
+        top += step
+    }
+    top - y
+}
+
+/// A thing as the hotbar shows it.
+pub fn thing(mut q: [f32], id: i32, x: f32, y: f32, size: f32) {
+    if id <= 21 {
+        item(mut q, id, x, y, size * 0.9)
+    } else {
+        picture(mut q, held(id, 0, 0, 0), x, y, size * 1.12)
+    }
+}
+
+/// The good that stands for a part: of a group the first one the pack holds.
+pub fn face(g: Game, part: i32) -> i32 {
+    for k in 0..6 {
+        let id = member(part, k)
+        if id != 0 && g.stock[slot(id)] > 0 {
+            return id
+        }
+    }
+    member(part, 0)
+}
+
+/// How many are in the pack of how many it takes, around the given middle.
+pub fn tally(mut q: [f32], g: Game, part: i32, cost: i32, x: f32, y: f32, size: f32) {
+    let have = owned(g, part)
+    number(mut q, x - size * 0.24, y, size, 1, if have < cost {
+        LACKING
+    } else {
+        WHITE
+    }, have, 1usize)
+    text(mut q, x, y, size, 500, 0, MUTED, "/")
+    number(mut q, x + size * 0.24, y, size, -1, MUTED, cost, 1usize)
+}
+
+fn length(n: i32) -> f32 {
+    if n > 999 {
+        2.48
+    } else if n > 99 {
+        1.86
+    } else if n > 9 {
+        1.24
+    } else {
+        0.62
+    }
+}
+
+/// The same with its end at the right edge.
+pub fn tally_right(mut q: [f32], g: Game, part: i32, cost: i32, right: f32, y: f32, size: f32) {
+    tally(mut q, g, part, cost, right - size * (0.24 + length(cost)), y, size)
+}
+
+/// The same with its start at the left. Returns how wide it is.
+pub fn tally_left(mut q: [f32], g: Game, part: i32, cost: i32, left: f32, y: f32, size: f32) -> f32 {
+    let have = length(owned(g, part)) + 0.24
+    tally(mut q, g, part, cost, left + size * have, y, size)
+    size * (have + 0.24 + length(cost))
+}
+
+/// A gold button, or its outline while it can do nothing.
+pub fn button(mut q: [f32], x: f32, y: f32, w: f32, h: f32, ready: bool, strong: bool, hot: bool, label: str) {
+    let ink = if !ready {
+        MUTED
+    } else if strong {
+        INK
+    } else {
+        GOLD
+    }
+    rect(mut q, x, y, w, h, 8.0, if ready {
+        GOLD
+    } else {
+        WHITE
+    }, if !ready {
+        0.05
+    } else if strong {
+        if hot {
+            1.0
+        } else {
+            0.9
+        }
+    } else if hot {
+        0.32
+    } else {
+        0.13
+    }, 0.0)
+    text(mut q, x + w * 0.5, y + h * 0.5, 13.0, 650, 0, ink, label)
+}
+
+/// A pin, upright while it holds something.
+pub fn pin(mut q: [f32], x: f32, y: f32, size: f32, ink: i32, set: bool) {
+    let s = size / 16.0
+    if set {
+        poly(mut q, x, y, s, ink, [-4, -8, 4, -8, 4, -6, 3, -5, 3, 0, 6, 3, -6, 3, -3, 0, -3, -5, -4, -6])
+        line(mut q, x, y + 3.0 * s, x, y + 8.0 * s, 1.5 * s, ink, 1.0)
+    } else {
+        poly(mut q, x, y, s, ink, [2, -8, 8, -2, 6, -1, 5, -1, 2, 2, 2, 6, -6, -2, -2, -2, 1, -5, 1, -6])
+        line(mut q, x - 2.0 * s, y + 2.0 * s, x - 7.0 * s, y + 7.0 * s, 1.5 * s, ink, 1.0)
+    }
+}
+
+/// A list longer than its place shows how far down it is.
+pub fn thumb(mut q: [f32], x: f32, y: f32, h: f32, at: i32, shown: i32, all: i32) {
+    if shown < all {
+        let step = h / all.to_f32()
+        rect(mut q, x, y + step * at.to_f32(), 3.0, max(18.0, step * shown.to_f32()), 1.5, WHITE, 0.3, 0.0)
+    }
+}
+
+/// The back of a card or a row.
+pub fn ground(mut q: [f32], x: f32, y: f32, w: f32, h: f32, chosen: bool, hot: bool) {
+    rect(mut q, x, y, w, h, 9.0, if chosen {
+        GOLD
+    } else {
+        WHITE
+    }, if chosen {
+        0.13
+    } else if hot {
+        0.13
+    } else {
+        0.06
+    }, 0.0)
+    if chosen {
+        rect(mut q, x, y, w, h, 9.0, GOLD, 0.85, 1.3)
+    }
+}
+
+/// A place in a grid of cards.
+pub struct Grid {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub columns: usize,
+    pub rows: usize,
+}
+
+/// As many cards of about this size as fit into an area.
+pub fn grid(area: vec4, w: f32, h: f32) -> Grid {
+    let columns = max(1.0, floor((area.z + 8.0) / (w + 8.0)))
+    let rows = max(1.0, floor((area.w + 8.0) / (h + 8.0)))
+    Grid {
+        x: area.x,
+        y: area.y,
+        w: (area.z + 8.0) / columns,
+        h: min((area.w + 8.0) / rows, h * 1.2),
+        columns: columns.trunc_i32().to_usize(),
+        rows: rows.trunc_i32().to_usize(),
+    }
+}
+
+/// One good with its count. Returns what `press` does.
+pub fn card(mut p: Hud, mut q: [f32], a: Grid, i: usize, id: i32, count: i32, name: str, chosen: bool, open: bool) -> i32 {
+    let x = a.x + (i % a.columns).to_f32() * a.w
+    let y = a.y + (i / a.columns).to_f32() * a.h
+    let w = a.w - 8.0
+    let h = a.h - 8.0
+    let state = if open {
+        press(mut p, x, y, w, h)
+    } else {
+        0
+    }
+    ground(mut q, x, y, w, h, chosen, state > 0)
+    if id == 0 {
+        return state
+    }
+    // The name stands below the picture, or beside it in a wide card.
+    let beside = w > h * 1.5
+    let tall = h > 74.0 && !beside
+    let size = min(w * 0.72, if tall {
+        h - 38.0
+    } else {
+        h - 12.0
+    })
+    thing(mut q, id, x + if beside {
+        8.0 + size * 0.5
+    } else {
+        w * 0.5
+    }, y + if tall {
+        (h - 26.0) * 0.5
+    } else {
+        h * 0.5
+    }, size)
+    if beside {
+        wrap(mut q, x + size + 18.0, y + h * 0.5 - 8.0, w - size - 26.0, 13.0, WHITE, name);
+    }
+    if tall {
+        let bytes = name.as_bytes()
+        let wide = span(bytes, 12.0)
+        // A long name takes two lines.
+        let mut cut = 0usize
+        if wide > w - 8.0 {
+            for k in 0usize..bytes.len() {
+                if bytes[k] == 32 && (cut == 0usize || span(bytes[0usize..k], 12.0) < w - 8.0) {
+                    cut = k
+                }
+            }
+        }
+        if cut == 0usize {
+            letters(mut q, x + w * 0.5, y + h - 16.0, 12.0, 550, 0, WHITE, bytes)
+        } else {
+            letters(mut q, x + w * 0.5, y + h - 23.0, 12.0, 550, 0, WHITE, bytes[0usize..cut])
+            letters(mut q, x + w * 0.5, y + h - 9.5, 12.0, 550, 0, WHITE, bytes[cut + 1usize..bytes.len()])
+        }
+    }
+    if count > 0 {
+        number(mut q, x + w - 8.0, y + 13.0, 12.0, 1, GOLD, count, 1usize)
+    }
+    if !open {
+        rect(mut q, x, y, w, h, 9.0, INK, 0.55, 0.0)
+    }
+    state
+}

@@ -1,0 +1,290 @@
+//! Goods and tools as they lie in the pack. Only pictures show them.
+
+use sandbox.catalogue.{color, SAW, CHISEL, SPADE}
+
+use sandbox.piece.{item}
+
+use crate.masonry.{Paint}
+
+use crate.mesh.{Mesh, blade}
+
+use crate.valley.{hash}
+
+use super.joinery.{
+    beam,
+    cut_out,
+    even,
+    felt,
+    granite,
+    hoop,
+    lathe,
+    lump,
+    metal,
+    rod,
+    rope,
+    shaded,
+    sticks,
+    swing,
+    wood,
+    X,
+    Y,
+    Z,
+}
+
+use super.room.{flower, loaf, tuft}
+
+const MIDDLE: vec3 = vec3(0.5, 0.0, 0.5)
+
+const STEEL: i32 = 0xa9b1b3
+
+// A heap of lumps that rest on each other: `count` below, fewer above.
+fn heap(mut v: [f32], mut ids: [u32], mut m: Mesh, count: usize, half: vec3, square: f32, rough: f32, rgb: i32) {
+    for i in 0usize..count {
+        let k = i.to_u32() * 53u32 + 11u32
+        let row = if i * 3usize < count * 2usize {
+            0.0
+        } else {
+            1.0
+        }
+        let a = i.to_f32() * 2.4
+        let r = half.x * (1.5 - row * 0.9) * (0.35 + 0.65 * ((i % 7usize).to_f32() / 6.0))
+        let at = MIDDLE + vec3(a.cos() * r, half.y * (1.0 + 1.35 * row), a.sin() * r)
+        lump(mut v, mut ids, mut m, at, half * (0.8 + 0.35 * hash(k)), square, rough, k, shaded(even(rgb, 1.0), 0.85 + 0.3 * hash(k + 2u32)), true)
+    }
+}
+
+// Stems bound with cord.
+fn sheaf(mut v: [f32], mut ids: [u32], mut m: Mesh, rgb: i32, high: f32) {
+    for i in 0usize..46usize {
+        let k = i.to_u32() * 41u32 + 5u32
+        let a = i.to_f32() * 2.4
+        let r = 0.075 * (i.to_f32() / 46.0).sqrt()
+        let way = vec3(a.cos(), 0.0, a.sin())
+        let foot = MIDDLE + way * (r * 1.5)
+        let waist = MIDDLE + way * r + Y * (high * 0.4)
+        let top = MIDDLE + way * (r * 2.4) + Y * (high * (0.86 + 0.14 * hash(k)))
+        rod(mut v, mut ids, mut m, [foot, waist, top], vec2(0.0075, 0.005), shaded(even(rgb, 1.0), 0.75 + 0.45 * hash(k + 1u32)), 5usize)
+    }
+    for i in 0usize..3usize {
+        hoop(mut v, mut ids, mut m, MIDDLE + Y * (high * 0.4 + 0.017 * i.to_f32() - 0.017), Y, 0.087, 0.0095, rope(1.0), true)
+    }
+}
+
+fn saw(mut v: [f32], mut ids: [u32], mut m: Mesh) {
+    let mut spans = [vec3(0.0); 41]
+    for i in 0usize..41usize {
+        let x = i.to_f32() / 40.0
+        spans[i] = vec3(x * 0.6, -0.075 + 0.035 * x - if i % 2usize == 0usize {
+            0.012
+        } else {
+            0.0
+        }, 0.075 - 0.02 * x)
+    }
+    for i in 0usize..2usize {
+        cut_out(mut v, mut ids, mut m, vec3(0.32, 0.5, 0.499 + 0.004 * i.to_f32()), Y, X, spans, even(STEEL, 1.0))
+    }
+    let own = wood(1.05, 0.0)
+    rod(mut v, mut ids, mut m, [vec3(0.36, 0.56, 0.5), vec3(0.27, 0.6, 0.5), vec3(0.2, 0.56, 0.5), vec3(0.19, 0.47, 0.5), vec3(0.24, 0.41, 0.5), vec3(0.34, 0.43, 0.5)], vec2(0.026, 0.022), own, 10usize)
+    sticks(mut v, mut ids, mut m, [vec3(0.31, 0.425, 0.48), vec3(0.37, 0.575, 0.522)], own, true)
+    for i in 0usize..2usize {
+        lathe(mut v, mut ids, mut m, vec3(0.34, 0.47 + 0.06 * i.to_f32(), 0.522), Z, [vec3(0.011, 0.0, 1.0), vec3(0.009, 0.004, 1.1), vec3(0.0, 0.005, 1.1)], metal(3.1), 8usize)
+    }
+}
+
+fn chisel(mut v: [f32], mut ids: [u32], mut m: Mesh) {
+    lathe(mut v, mut ids, mut m, vec3(0.16, 0.5, 0.5), X, [vec3(0.0, 0.0, 0.9), vec3(0.03, 0.004, 1.0), vec3(0.036, 0.03, 1.0), vec3(0.027, 0.1, 1.0), vec3(0.036, 0.19, 1.0), vec3(0.03, 0.235, 0.9), vec3(0.0, 0.236, 0.9)], wood(1.1, 0.0), 14usize)
+    for i in 0usize..2usize {
+        lathe(mut v, mut ids, mut m, vec3([0.17, 0.375][i], 0.5, 0.5), X, [vec3(0.034, 0.0, 0.9), vec3(0.036, 0.004, 1.1), vec3(0.034, 0.024, 1.0)], metal(3.0), 14usize)
+    }
+    let steel = even(STEEL, 0.95)
+    lathe(mut v, mut ids, mut m, vec3(0.395, 0.5, 0.5), X, [vec3(0.026, 0.0, 1.0), vec3(0.015, 0.05, 1.0), vec3(0.014, 0.12, 1.0)], steel, 10usize)
+    beam(mut v, mut ids, mut m, vec3(0.5, 0.5, 0.5), vec3(0.8, 0.5, 0.5), Y * 0.062, 0.02, steel, true)
+    beam(mut v, mut ids, mut m, vec3(0.8, 0.5, 0.502), vec3(0.86, 0.5, 0.492), Y * 0.062, 0.005, even(STEEL, 1.15), true)
+}
+
+fn spade(mut v: [f32], mut ids: [u32], mut m: Mesh) {
+    let own = wood(1.05, 0.0)
+    rod(mut v, mut ids, mut m, [vec3(0.08, 0.5, 0.5), vec3(0.36, 0.5, 0.505), vec3(0.62, 0.5, 0.5)], vec2(0.02, 0.018), own, 10usize)
+    rod(mut v, mut ids, mut m, [vec3(0.075, 0.42, 0.5), vec3(0.075, 0.5, 0.5), vec3(0.075, 0.58, 0.5)], vec2(0.022), own, 10usize)
+    let mut spans = [vec3(0.0); 9]
+    for i in 0usize..9usize {
+        let t = i.to_f32() / 8.0
+        let half = 0.105 * (1.0 - max(0.0, t - 0.45).pow(2.4) * 3.6)
+        spans[i] = vec3(0.3 * t, -max(0.0, half), max(0.0, half))
+    }
+    for i in 0usize..2usize {
+        cut_out(mut v, mut ids, mut m, vec3(0.61, 0.5, 0.494 + 0.009 * i.to_f32()), Y, X, spans, even(STEEL, 0.95))
+    }
+    rod(mut v, mut ids, mut m, [vec3(0.61, 0.397, 0.5), vec3(0.61, 0.603, 0.5)], vec2(0.011), even(STEEL, 0.8), 8usize)
+    lathe(mut v, mut ids, mut m, vec3(0.5, 0.5, 0.5), X, [vec3(0.026, 0.0, 1.0), vec3(0.026, 0.12, 1.0), vec3(0.012, 0.24, 1.0), vec3(0.0, 0.26, 1.0)], even(STEEL, 0.85), 10usize)
+}
+
+// A leaf of the aspen, flat with a pale rib.
+fn leaf(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, way: vec3, n: vec3, size: f32, rgb: i32) {
+    let side = cross(way, n).normalize()
+    cut_out(mut v, mut ids, mut m, c, side, way, [vec3(0.0, 0.0, 0.0), vec3(size * 0.14, -size * 0.36, size * 0.36), vec3(size * 0.36, -size * 0.47, size * 0.47), vec3(size * 0.66, -size * 0.31, size * 0.31), vec3(size, 0.0, 0.0)], even(rgb, 1.0))
+    rod(mut v, mut ids, mut m, [c - way * (size * 0.42) + n * 0.003, c + n * 0.0035, c + way * (size * 0.8) + n * 0.003], vec2(0.0045, 0.0015), even(0xf0d48a, 0.95), 4usize)
+}
+
+/// One of the goods, in the middle of a cell.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, look: u32) {
+    let id = item(look)
+    let first = m.vertex
+    match id {
+        SAW => saw(mut v, mut ids, mut m),
+        CHISEL => chisel(mut v, mut ids, mut m),
+        SPADE => spade(mut v, mut ids, mut m),
+        131 => for i in 0usize..9usize {
+            let k = i.to_u32() * 19u32
+            let a = i.to_f32() * 2.4
+            let at = MIDDLE + vec3(a.cos() * 0.13, 0.05 + 0.075 * (i / 5usize).to_f32(), a.sin() * 0.13) * vec3((9usize - i).to_f32() / 8.0, 1.0, (9usize - i).to_f32() / 8.0)
+            let way = vec3((a * 1.7).cos(), 0.16 * (hash(k) - 0.5), (a * 1.7).sin()) * (0.1 + 0.05 * hash(k + 1u32))
+            rod(mut v, mut ids, mut m, [at - way, at + way * 0.1, at + way], vec2(0.05, 0.045), shaded(even(0x2b2b2c, 1.0), 0.7 + 0.7 * hash(k + 2u32)), 7usize)
+            for j in 0usize..2usize {
+                let out = way.normalize() * (2.0 * j.to_f32() - 1.0)
+                lathe(mut v, mut ids, mut m, at + way * (2.0 * j.to_f32() - 1.0), out, [vec3(0.05 - 0.005 * j.to_f32(), 0.0, 1.0), vec3(0.03, 0.001, 1.5), vec3(0.0, 0.002, 1.1)], even(0x353433, 1.0), 7usize)
+            }
+        },
+        132 => {
+            // An open sack of white powder.
+            lathe(mut v, mut ids, mut m, MIDDLE, Y, [vec3(0.0, 0.0, 0.8), vec3(0.16, 0.0, 0.8), vec3(0.2, 0.05, 0.95), vec3(0.195, 0.2, 1.0), vec3(0.165, 0.29, 0.95), vec3(0.19, 0.325, 1.05), vec3(0.2, 0.31, 1.1), vec3(0.175, 0.29, 0.8)], even(0xb49a6d, 1.0), 18usize)
+            lathe(mut v, mut ids, mut m, MIDDLE, Y, [vec3(0.17, 0.29, 0.9), vec3(0.1, 0.335, 1.0), vec3(0.0, 0.37, 1.05)], even(0xf1eee4, 1.0), 14usize)
+        },
+        133 => {
+            heap(mut v, mut ids, mut m, 7usize, vec3(0.1, 0.075, 0.09), 0.62, 0.22, 0x6d6a5f)
+            for i in 0usize..16usize {
+                let a = i.to_f32() * 2.4
+                let at = MIDDLE + vec3(a.cos() * 0.17, 0.09 + 0.09 * hash(i.to_u32()), a.sin() * 0.17)
+                lump(mut v, mut ids, mut m, at, vec3(0.035, 0.026, 0.03), 0.7, 0.3, i.to_u32(), even([0x3f9a83, 0x4f8fb0, 0xb0683a][i % 3usize], 1.0), false)
+            }
+        },
+        134 => for i in 0usize..3usize {
+            let at = [vec3(0.37, 0.0, 0.5), vec3(0.64, 0.0, 0.5), vec3(0.505, 0.105, 0.5)][i]
+            let copper = even(0xb9713f, 1.0)
+            let mut points = [vec3(0.0); 10]
+            for j in 0usize..5usize {
+                let q = [vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(-1.0, -1.0)][j]
+                points[j] = at + vec3(q.x * 0.125, 0.0, q.y * 0.21)
+                points[j + 5usize] = at + vec3(q.x * 0.092, 0.1, q.y * 0.175)
+            }
+            for j in 0usize..4usize {
+                let u = points[j] - points[j + 1usize]
+                let w = points[j + 5usize] - points[j]
+                cut_out(mut v, mut ids, mut m, (points[j] + points[j + 1usize]) * 0.5, u, w - u * dot(w, u) / dot(u, u), [vec3(0.0, -0.5, 0.5), vec3(1.0, -0.5 - dot(w, u) / dot(u, u), 0.5 + dot(w, u) / dot(u, u))], copper)
+            }
+            cut_out(mut v, mut ids, mut m, at + Y * 0.1, -X, Z, [vec3(-0.175, -0.092, 0.092), vec3(0.175, -0.092, 0.092)], shaded(copper, 1.25))
+        },
+        135 => heap(mut v, mut ids, mut m, 5usize, vec3(0.125, 0.085, 0.105), 0.42, 0.07, 0xa5785c),
+        136 => sheaf(mut v, mut ids, mut m, 0xb4a05c, 0.62),
+        137 => for i in 0usize..7usize {
+            let k = i.to_u32() * 29u32
+            let a = i.to_f32() * 1.0472
+            let at = MIDDLE + vec3(a.cos(), 0.0, a.sin()) * min(0.13, 0.13 * i.to_f32())
+            lump(mut v, mut ids, mut m, at, vec3(0.11, 0.075 + 0.03 * hash(k), 0.11), 0.95, 0.14, k, even(0x5d7a33, 1.0), true)
+            tuft(mut v, mut ids, mut m, at + Y * 0.04, 40usize, vec3(0.006, 0.09, 0.12), 0.7, k)
+        },
+        138 => {
+            // A hide rolled up with the hair outside and tied twice.
+            let fur = even(0x7f5538, 1.0)
+            lathe(mut v, mut ids, mut m, vec3(0.18, 0.13, 0.5), X, [vec3(0.115, 0.0, 0.9), vec3(0.128, 0.012, 1.0), vec3(0.133, 0.2, 1.0), vec3(0.118, 0.32, 1.0), vec3(0.133, 0.44, 1.0), vec3(0.128, 0.628, 1.0), vec3(0.115, 0.64, 0.9)], fur, 20usize)
+            for i in 0usize..2usize {
+                let x = [0.18, 0.82][i]
+                for j in 0usize..4usize {
+                    lathe(mut v, mut ids, mut m, vec3(x, 0.13, 0.5), X * (2.0 * i.to_f32() - 1.0), [vec3(0.115 - 0.03 * j.to_f32(), 0.0, 0.7), vec3(0.108 - 0.03 * j.to_f32(), 0.006, 1.1), vec3(0.09 - 0.03 * j.to_f32(), 0.004, 0.55)], even(0xc9a77b, 1.0), 16usize)
+                }
+                hoop(mut v, mut ids, mut m, vec3(0.34 + 0.32 * i.to_f32(), 0.13, 0.5), X, 0.13, 0.011, rope(1.05), true)
+            }
+        },
+        139 => for i in 0usize..22usize {
+            let k = i.to_u32() * 23u32
+            let a = i.to_f32() * 2.4
+            let r = 0.2 * (i.to_f32() / 22.0).sqrt()
+            let at = MIDDLE + vec3(a.cos() * r, 0.13 + 0.09 * (1.0 - r / 0.2) + 0.03 * hash(k), a.sin() * r * 0.8)
+            lump(mut v, mut ids, mut m, at, vec3(0.075, 0.066, 0.07) * (0.8 + 0.4 * hash(k + 1u32)), 0.95, 0.16, k, felt(0, 0.94 + 0.1 * hash(k + 2u32)), true)
+        },
+        140 => for i in 0usize..26usize {
+            let k = i.to_u32() * 31u32
+            let a = i.to_f32() * 2.4
+            let r = 0.24 * (i.to_f32() / 26.0).sqrt()
+            let n = vec3(0.7 * (hash(k) - 0.5), 1.0, 0.7 * hash(k + 1u32)).normalize()
+            let spin = hash(k + 2u32) * 6.28
+            let flat = vec3(spin.cos(), 0.0, spin.sin())
+            leaf(mut v, mut ids, mut m, MIDDLE + vec3(a.cos() * r, 0.16 - 0.5 * r + 0.03 * hash(k + 3u32), a.sin() * r), (flat - n * dot(flat, n)).normalize(), n, 0.13, [0xd9a13a, 0xc9812c, 0xe3b952, 0xb5662a][i % 4usize])
+        },
+        141 => {
+            let stem = [vec3(0.18, 0.2, 0.5), vec3(0.45, 0.42, 0.5), vec3(0.8, 0.72, 0.5)]
+            rod(mut v, mut ids, mut m, stem, vec2(0.017, 0.006), even(0x6b4a30, 1.0), 7usize)
+            for i in 0usize..5usize {
+                let t = 0.18 + 0.17 * i.to_f32()
+                let from = mix(stem[0], stem[2], t)
+                let way = if i % 2usize == 0usize {
+                    vec3(0.1, 0.95, 0.1)
+                } else {
+                    vec3(0.95, 0.0, 0.16)
+                }
+                rod(mut v, mut ids, mut m, [from, from + way * (0.3 - 0.045 * i.to_f32())], vec2(0.009, 0.004), even(0x6b4a30, 1.0), 6usize)
+                for j in 0usize..44usize {
+                    let at = from + way * ((0.3 - 0.045 * i.to_f32()) * j.to_f32() / 44.0)
+                    let a = j.to_f32() * 2.4
+                    needle(mut v, mut ids, mut m, at, way, a)
+                }
+            }
+            for j in 0usize..90usize {
+                needle(mut v, mut ids, mut m, mix(stem[0], stem[2], 0.12 + 0.88 * j.to_f32() / 90.0), (stem[2] - stem[0]).normalize(), j.to_f32() * 2.4)
+            }
+        },
+        142 | 143 | 144 => for i in 0usize..5usize {
+            let k = i.to_u32() * 97u32 + 3u32
+            let a = i.to_f32() * 1.2566 + 0.4
+            let first_of = m.vertex
+            let foot = MIDDLE + vec3(a.cos() * 0.01, 0.0, a.sin() * 0.01)
+            let top = MIDDLE + vec3(a.cos() * 0.06, 0.2 + 0.05 * hash(k), a.sin() * 0.06)
+            flower(mut v, mut ids, mut m, foot, top, [0, 1, 2][(id - 142).to_usize()], k)
+            tuft(mut v, mut ids, mut m, foot + Y * 0.02, 5usize, vec3(0.009, 0.09, 0.06), if id == 143 {
+                4.25
+            } else {
+                0.8
+            }, k)
+            grow(mut v, first_of, m.vertex, 1.9)
+        },
+        145 => {
+            // Bread and cheese on a cloth.
+            for i in 0usize..2usize {
+                let first_of = m.vertex
+                sticks(mut v, mut ids, mut m, [vec3(0.27, 0.0 + 0.006 * i.to_f32(), 0.3), vec3(0.73, 0.006 + 0.006 * i.to_f32(), 0.7)], felt([6, 0][i], 0.95), true)
+                swing(mut v, first_of, m.vertex, MIDDLE, Y, 0.18 + 0.3 * i.to_f32())
+            }
+            let first_of = m.vertex
+            loaf(mut v, mut ids, mut m, MIDDLE + vec3(-0.035, 0.05, -0.02), 5u32, true)
+            grow(mut v, first_of, m.vertex, 1.75)
+            lathe(mut v, mut ids, mut m, vec3(0.66, 0.012, 0.6), Y, [vec3(0.085, 0.0, 0.9), vec3(0.088, 0.01, 1.0), vec3(0.088, 0.065, 1.0), vec3(0.08, 0.075, 1.1), vec3(0.0, 0.075, 1.1)], even(0xe0b04a, 1.0), 16usize)
+        },
+        161..=170 => {
+            lathe(mut v, mut ids, mut m, MIDDLE, Y, [vec3(0.0, 0.0, 0.7), vec3(0.1, 0.0, 0.8), vec3(0.17, 0.06, 0.95), vec3(0.215, 0.15, 1.0), vec3(0.222, 0.158, 1.1), vec3(0.207, 0.158, 0.9), vec3(0.18, 0.12, 0.6)], even(0xb58a62, 1.0), 20usize)
+            lathe(mut v, mut ids, mut m, MIDDLE, Y, [vec3(0.19, 0.13, 0.85), vec3(0.12, 0.175, 0.98), vec3(0.05, 0.22, 1.05), vec3(0.0, 0.235, 1.1)], even(color(look), 1.06), 18usize)
+        },
+        _ => {},
+    }
+    if id == SAW || id == CHISEL || id == SPADE {
+        swing(mut v, first, m.vertex, vec3(0.5), Z, 0.62)
+    }
+}
+
+fn needle(mut v: [f32], mut ids: [u32], mut m: Mesh, at: vec3, way: vec3, a: f32) {
+    let side = cross(way, Z).normalize()
+    let out = (side * a.cos() + Z * a.sin() + way * 0.7).normalize()
+    let tip = at + out * 0.062
+    let across = cross(out, vec3(0.3, 0.2, 0.93)).normalize() * 0.0045
+    cut_out(mut v, mut ids, mut m, at, across, tip - at, [vec3(0.0, -1.0, 1.0), vec3(0.7, -0.8, 0.8), vec3(1.0, 0.0, 0.0)], even(0x44683c, 0.8 + 0.35 * hash((a * 7.0).trunc_i32().to_u32())))
+}
+
+// Larger about the middle of the floor.
+fn grow(mut v: [f32], first: usize, last: usize, by: f32) {
+    for i in first..last {
+        let k = i * 10usize
+        let q = MIDDLE + (vec3(v[k], v[k + 1usize], v[k + 2usize]) - MIDDLE) * by
+        v[k] = q.x
+        v[k + 1usize] = q.y
+        v[k + 2usize] = q.z
+    }
+}

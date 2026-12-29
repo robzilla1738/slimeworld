@@ -1,0 +1,230 @@
+//! What animals are heard to do: calls, footfalls and the small noises of
+//! eating and breathing.
+
+use anatomy.{STAG, HIND, CALF, WOLF, BOAR, BEAR, FOX, HARE, SPIDER}
+
+use cues.{
+    ROAR,
+    DEER_BARK,
+    BLEAT,
+    SNORT,
+    DEER_CRY,
+    HOWL,
+    GROWL,
+    YELP,
+    WOOF,
+    PANT,
+    SQUEAL,
+    BOAR_ROAR,
+    SNUFFLE,
+    BEAR_ROAR,
+    HUFF,
+    BEAR_MOAN,
+    FOX_SCREAM,
+    FOX_BARK,
+    FOX_YELP,
+    HARE_SCREAM,
+    THUMP,
+    HISS,
+    CHITTER,
+    SKITTER,
+    HOOF,
+    PAW,
+    RUSTLE,
+    BRANCH,
+    CHEW,
+    LAP,
+    SHALLOWS,
+    ROCK,
+    SAND,
+    SNOW,
+    LITTER,
+    GRASS,
+    HERD,
+    EMITTERS,
+}
+
+use motion.{GRAZE, DRINK, REST, ROOT, FEED}
+
+use sandbox.{Game, ground, biome}
+
+use crate.wildlife.being.{Wild, body, alive, say}
+
+use crate.wildlife.compass.{between, roll}
+
+use crate.wildlife.terrain.{Land, cover, steepness}
+
+// Metres beyond which a sound is lost, so that quiet ones never crowd the
+// queue.
+fn earshot(id: i32) -> f32 {
+    match id {
+        HOWL | ROAR | BEAR_ROAR | FOX_SCREAM => 420.0,
+        DEER_BARK | SNORT | YELP | WOOF | FOX_BARK | SQUEAL | BOAR_ROAR | HARE_SCREAM | DEER_CRY => 170.0,
+        CHEW | LAP | SNUFFLE | CHITTER | PANT => 20.0,
+        HOOF | PAW | SKITTER => 46.0,
+        _ => 75.0,
+    }
+}
+
+fn mouth(w: Wild, i: usize) -> vec3 {
+    let a = w.animals[i]
+    let p = body(w, i)
+    a.p + vec3(a.dir.x * p.reach, p.height, a.dir.y * p.reach) * a.scale
+}
+
+/// Let an animal be heard, if the player is near enough.
+pub fn utter(mut w: Wild, i: usize, id: i32, gain: f32) {
+    let at = mouth(w, i)
+    if (at - w.you.eye).len() < earshot(id) {
+        let a = w.animals[i]
+        say(mut w.calls, id, i.to_i32(), at, gain, a.scale, (a.seed % 97u32).to_f32())
+    }
+}
+
+/// The sound each kind warns the others with.
+pub fn warning(form: i32) -> i32 {
+    match form {
+        STAG | HIND => DEER_BARK,
+        CALF => BLEAT,
+        WOLF => WOOF,
+        BOAR => SNORT,
+        BEAR => HUFF,
+        FOX => FOX_BARK,
+        HARE => THUMP,
+        _ => HISS,
+    }
+}
+
+/// The sound each kind makes when it threatens.
+pub fn menace(form: i32) -> i32 {
+    match form {
+        STAG => ROAR,
+        WOLF => GROWL,
+        BOAR => BOAR_ROAR,
+        BEAR => BEAR_ROAR,
+        _ => HISS,
+    }
+}
+
+/// The sound each kind makes when it is hurt.
+pub fn cry(form: i32) -> i32 {
+    match form {
+        STAG | HIND | CALF => DEER_CRY,
+        WOLF => YELP,
+        BOAR => SQUEAL,
+        BEAR => BEAR_MOAN,
+        FOX => FOX_YELP,
+        HARE => HARE_SCREAM,
+        _ => CHITTER,
+    }
+}
+
+/// What the ground sounds like, in the numbering of the `cues` package.
+fn underfoot(land: Land, g: Game, h: [f32], p: vec3) -> i32 {
+    let y = ground(h, p.x, p.z)
+    if g.realm == 1 || p.y < y - 1.0 || steepness(h, p.xz) > 0.75 {
+        return ROCK
+    }
+    if y < 0.02 {
+        return SHALLOWS
+    }
+    if y < 0.55 {
+        return SAND
+    }
+    if g.realm == 2 {
+        return GRASS
+    }
+    if biome(p.xz + g.offset) == 2 {
+        return SNOW
+    }
+    if cover(land, p.xz) > 0.35 {
+        LITTER
+    } else {
+        GRASS
+    }
+}
+
+/// Turn the feet that landed during this step into sound.
+pub fn footfalls(mut w: Wild, g: Game, h: [f32], i: usize, fell: u32, feet: [vec3; 8]) {
+    let a = w.animals[i]
+    if fell == 0u32 || (a.p - w.you.eye).len() > earshot(HOOF) {
+        return
+    }
+    let id = match a.form {
+        STAG | HIND | CALF | BOAR => HOOF,
+        SPIDER => SKITTER,
+        _ => PAW,
+    }
+    let gain = 0.3 + 0.7 * min(1.0, a.speed / body(w, i).gallop)
+    for leg in 0usize..8usize {
+        if fell & 1u32 << leg.to_u32() != 0u32 {
+            let surface = underfoot(w.land, g, h, feet[leg])
+            say(mut w.calls, id, i.to_i32(), feet[leg], gain, a.scale, surface.to_f32())
+            brush(mut w, i, feet[leg], surface, gain)
+        }
+    }
+}
+
+// Stems sweep past whoever pushes through them, and now and then a dead twig
+// gives way under a heavy foot.
+fn brush(mut w: Wild, i: usize, foot: vec3, surface: i32, gain: f32) {
+    if surface != GRASS && surface != LITTER {
+        return
+    }
+    let a = w.animals[i]
+    let heft = body(w, i).girth * a.scale
+    let mut luck = a.luck
+    if roll(mut luck) < 0.3 {
+        say(mut w.calls, RUSTLE, i.to_i32(), foot, 0.3 + 0.7 * gain, a.scale, 0.0)
+    }
+    if surface == LITTER && roll(mut luck) < 0.2 * heft * (0.5 + gain) {
+        say(mut w.calls, BRANCH, i.to_i32(), foot, min(1.0, 0.3 + 2.0 * heft * gain), heft, 0.0)
+    }
+    w.animals[i].luck = luck
+}
+
+/// Chewing, lapping, rooting and catching breath.
+pub fn murmur(mut w: Wild, i: usize, dt: f32) {
+    w.animals[i].mouth -= dt
+    let a = w.animals[i]
+    if a.mouth > 0.0 {
+        return
+    }
+    let mut luck = a.luck
+    let mut pause = 1.0
+    if a.winded > 0.45 && a.form != SPIDER {
+        utter(mut w, i, PANT, a.winded)
+        pause = between(mut luck, 0.9, 1.2)
+    } else if a.act == GRAZE || a.act == FEED || a.act == REST && (a.form == STAG || a.form == HIND) {
+        utter(mut w, i, CHEW, 1.0)
+        pause = between(mut luck, 0.9, 1.6)
+    } else if a.act == DRINK {
+        utter(mut w, i, LAP, 1.0)
+        pause = between(mut luck, 1.1, 1.7)
+    } else if a.act == ROOT {
+        utter(mut w, i, SNUFFLE, 1.0)
+        pause = between(mut luck, 1.3, 2.8)
+    } else if a.form == SPIDER {
+        utter(mut w, i, CHITTER, 0.7)
+        pause = between(mut luck, 5.0, 16.0)
+    }
+    w.animals[i].luck = luck
+    w.animals[i].mouth = pause
+}
+
+/// Where every animal is and how hard it works, for the audio engine.
+pub fn stage(w: Wild, mut stage: [f32]) {
+    for i in 0usize..HERD {
+        let a = w.animals[i]
+        let at = if alive(a) {
+            vec4(mouth(w, i), min(1.0, max(a.winded, a.speed / body(w, i).gallop)))
+        } else {
+            vec4(a.p, 0.0)
+        }
+        let k = EMITTERS + i * 4usize
+        stage[k] = at.x
+        stage[k + 1usize] = at.y
+        stage[k + 2usize] = at.z
+        stage[k + 3usize] = at.w
+    }
+}

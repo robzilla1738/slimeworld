@@ -1,7 +1,25 @@
 //! Transient solids for the last few blows. Geometry is cut once, in the
 //! object's local coordinates. Only rigid transforms change during flight.
 
-use sandbox.{Block, Boulder, ROCK, ground, height}
+use sandbox.{Boulder, Game, ROCK, ground}
+
+use sandbox.build.{crown}
+
+use sandbox.catalogue.{
+    shape_of,
+    sound,
+    CRYSTAL,
+    DRESSED,
+    HOLLOW,
+    ICE,
+    METAL,
+    PIER_DECK,
+    PIER_POST,
+    RENDER,
+    ROUGH,
+    TILE,
+    TRUNK,
+}
 
 use crate.valley.{hash, ramp}
 
@@ -21,6 +39,11 @@ pub struct Strike {
     pub direction: vec3,
     pub kind: i32,
     pub category: i32,
+    /// The box around a piece, from its cell's lower corner, and its radius if
+    /// it is a single round post.
+    pub lo: vec3,
+    pub hi: vec3,
+    pub radius: f32,
     pub tree: i32,
     pub seed: u32,
     pub time: f32,
@@ -132,32 +155,49 @@ fn scatter(seed: u32) -> vec3 {
     (random(seed) - vec3(0.5)).normalize()
 }
 
-// A radial envelope preserves the curve of poles and logs. The boards of
-// the landing are one plank thick, even though their placement cell is 1 m.
-fn envelope(mut planes: [vec4], hit: Strike) -> usize {
-    let p = hit.origin
-    planes[0] = vec4(0.0, 1.0, 0.0, 0.5)
-    planes[1] = vec4(0.0, -1.0, 0.0, 0.5)
-    if hit.kind == 2 {
-        let post = (p.x == -8.0 || p.x == -5.0) && p.z <= -8.0 && p.z >= -20.0 && p.z.trunc_i32() % 4 == 0
-        let radius = if post {
-            0.193
+// What is left of an item once it is broken: the stuff of one of the first
+// twelve kinds.
+pub fn remains(id: i32) -> i32 {
+    match id {
+        PIER_POST => 2,
+        PIER_DECK => 3,
+        _ => if id <= 12 {
+            id
         } else {
-            0.434
-        }
+            match sound(id) {
+                TRUNK => 2,
+                HOLLOW => if shape_of(id) < 0 {
+                    10
+                } else {
+                    3
+                },
+                ROUGH | DRESSED | ICE => 4,
+                RENDER | TILE | CRYSTAL => 6,
+                METAL => 7,
+                _ => 5,
+            }
+        },
+    }
+}
+
+// A radial envelope preserves the curve of poles and logs. All others break
+// up inside the box around them.
+fn envelope(mut planes: [vec4], hit: Strike) -> usize {
+    let lo = vec3(0.5) - hit.lo
+    let hi = hit.hi - vec3(0.5)
+    planes[0] = vec4(0.0, 1.0, 0.0, hi.y)
+    planes[1] = vec4(0.0, -1.0, 0.0, lo.y)
+    if hit.radius > 0.0 {
         for j in 0usize..12usize {
             let a = j.to_f32() * 0.5235988
-            planes[j + 2usize] = vec4(a.cos(), 0.0, a.sin(), radius * 0.966)
+            planes[j + 2usize] = vec4(a.cos(), 0.0, a.sin(), hit.radius * 0.966)
         }
         return 14usize
     }
-    if hit.kind == 3 && p.y == 0.0 && (p.x == -7.0 || p.x == -6.0) && p.z <= -8.0 && p.z >= -20.0 {
-        planes[1] = vec4(0.0, -1.0, 0.0, -0.414)
-    }
-    planes[2] = vec4(1.0, 0.0, 0.0, 0.5)
-    planes[3] = vec4(-1.0, 0.0, 0.0, 0.5)
-    planes[4] = vec4(0.0, 0.0, 1.0, 0.5)
-    planes[5] = vec4(0.0, 0.0, -1.0, 0.5)
+    planes[2] = vec4(1.0, 0.0, 0.0, hi.x)
+    planes[3] = vec4(-1.0, 0.0, 0.0, lo.x)
+    planes[4] = vec4(0.0, 0.0, 1.0, hi.z)
+    planes[5] = vec4(0.0, 0.0, -1.0, lo.z)
     6usize
 }
 
@@ -523,7 +563,7 @@ pub fn shatter(mut b: Burst, hit: Strike, rocks: [Boulder], mined: i32, rails: i
     chips(mut b)
 }
 
-fn travel(mut piece: Piece, h: [f32], blocks: [Block], dt: f32, age: f32) {
+fn travel(mut piece: Piece, g: Game, h: [f32], dt: f32, age: f32) {
     let spark = piece.material == 28.0
     let gravity = vec3(0.0, 9.81, 0.0)
     let drag = if piece.center.y < 0.0 {
@@ -536,25 +576,8 @@ fn travel(mut piece: Piece, h: [f32], blocks: [Block], dt: f32, age: f32) {
     piece.velocity = (piece.velocity - gravity * dt) * (1.0 - drag * dt)
     let pos = piece.center + piece.velocity * dt
     let size = piece.radius * (1.0 - ramp(piece.life * 0.57, piece.life, age))
-    let mut floor = ground(h, pos.x, pos.z)
     // Sample the new world, including the surface exposed by this blow.
-    for i in 0usize..blocks.len() {
-        let cell = blocks[i]
-        let x = cell.x.to_f32() + 0.5
-        let z = cell.z.to_f32() + 0.5
-        if abs(pos.x - x) > 0.5 || abs(pos.z - z) > 0.5 || cell.kind == 7 || cell.kind == 9 {
-            continue
-        }
-        let bottom = if cell.kind >= 8 {
-            max(ground(h, x, z), cell.y.to_f32())
-        } else {
-            cell.y.to_f32()
-        }
-        let top = bottom + height(cell)
-        if top <= piece.center.y + size && top > floor {
-            floor = top
-        }
-    }
+    let floor = max(ground(h, pos.x, pos.z), crown(g, h, pos.x, pos.z, piece.center.y + size, size + 1.0))
     let previous = piece.center
     piece.center = pos
     piece.angle += piece.spin * dt
@@ -584,7 +607,7 @@ fn travel(mut piece: Piece, h: [f32], blocks: [Block], dt: f32, age: f32) {
     piece.spin *= 0.43
 }
 
-pub fn advance(mut b: Burst, h: [f32], blocks: [Block], from: f32, now: f32) {
+pub fn advance(mut b: Burst, g: Game, h: [f32], from: f32, now: f32) {
     let age = now - b.hit.time
     let mut left = min(now - from, age)
     while left > 0.00001 {
@@ -592,7 +615,7 @@ pub fn advance(mut b: Burst, h: [f32], blocks: [Block], from: f32, now: f32) {
         left -= dt
         for i in 0usize..b.count {
             if b.pieces[i].life > age {
-                travel(mut b.pieces[i], h, blocks, dt, age)
+                travel(mut b.pieces[i], g, h, dt, age)
             }
         }
     }

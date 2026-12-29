@@ -1,0 +1,284 @@
+//! A station that works by itself: what it makes, what it takes from the
+//! crates around it, how far it is, and the crate it fills.
+
+use sandbox.{
+    Game,
+    Mill,
+    mill,
+    nearby_station,
+    output_ready,
+    products,
+    seconds,
+    stored_count,
+    stored_item,
+}
+
+use sandbox.catalogue.{name as item_name}
+
+use sandbox.piece.{at, item as item_of, spot, Spot}
+
+use sandbox.station.{mill_recipe}
+
+use crate.pack.cards.{button, ground, thing, wrap, LACKING}
+
+use crate.pack.sheet.{Sheet, UPRIGHT, WIDE}
+
+use crate.paint.{number, rect, text, GOLD, WHITE}
+
+use crate.panels.{hit, navigate, row, Hud, MILL, MUTED}
+
+fn status(g: Game, m: Mill) -> str {
+    if m.product == 0 {
+        return "Choose what it should make"
+    }
+    if m.paused {
+        return "Resting"
+    }
+    if m.outlets == 0 {
+        return "Set a crate down within 3 m for what it makes"
+    }
+    if m.outlet < 0 {
+        return "Choose the crate it fills"
+    }
+    if !output_ready(g, m) {
+        return "The crate it fills holds something else"
+    }
+    let r = mill_recipe(m.product)
+    if m.parts[0] < r.parts[1] || m.parts[1] < r.parts[3] {
+        let part = if m.parts[0] < r.parts[1] {
+            r.parts[0]
+        } else {
+            r.parts[2]
+        }
+        return match part {
+            2 => "Put logs into another crate nearby",
+            3 => "Put boards into another crate nearby",
+            4 => "Put granite into another crate nearby",
+            13 => "Put fibre into another crate nearby",
+            14 => "Put resin into another crate nearby",
+            15 => "Put iron ore into another crate nearby",
+            _ => "Put cord into another crate nearby",
+        }
+    }
+    "At work while you play"
+}
+
+fn direction(a: Spot, b: Spot) -> str {
+    let x = sign((b.x - a.x).to_f32()).trunc_i32()
+    let z = sign((b.z - a.z).to_f32()).trunc_i32()
+    if b.x == a.x && b.z == a.z {
+        return if b.y > a.y {
+            "above it"
+        } else {
+            "below it"
+        }
+    }
+    let ways = ["north-west of it", "north of it", "north-east of it", "west of it", "", "east of it", "south-west of it", "south of it", "south-east of it"]
+    let column = if b.x == a.x {
+        0
+    } else {
+        x
+    }
+    let line = if b.z == a.z {
+        0
+    } else {
+        z
+    }
+    ways[(line * 3 + column + 4).to_usize()]
+}
+
+fn option(mut p: Hud, mut q: [f32], m: Mill, id: i32, index: i32, a: vec4) {
+    let r = mill_recipe(id)
+    let on = m.product == id
+    let wide = a.z >= 440.0
+    let cy = a.y + a.w * 0.5
+    let hot = row(mut p, mut q, MILL + id, index, a.x, a.y, a.z, a.w)
+    if on {
+        ground(mut q, a.x, a.y, a.z, a.w, true, hot)
+    }
+    let size = if wide {
+        46.0
+    } else {
+        36.0
+    }
+    thing(mut q, id, a.x + size * 0.5 + 13.0, cy, size)
+    let left = a.x + size + 24.0
+    let big = if wide {
+        15.0
+    } else {
+        13.5
+    }
+    number(mut q, left, cy - 10.0, big, -1, GOLD, r.count, 1usize)
+    text(mut q, left + 14.0, cy - 10.0, big, 650, -1, if on {
+        GOLD
+    } else {
+        WHITE
+    }, item_name(id))
+    text(mut q, left, cy + 11.0, 12.0, 500, -1, MUTED, "every")
+    number(mut q, left + 34.0, cy + 11.0, 12.0, -1, WHITE, seconds(id), 1usize)
+    text(mut q, left + if seconds(id) > 9 {
+        52.0
+    } else {
+        45.0
+    }, cy + 11.0, 12.0, 500, -1, MUTED, "seconds")
+    let right = a.x + a.z - 14.0
+    if r.parts[0] == 0 {
+        text(mut q, right, cy, 12.5, 540, 1, MUTED, if wide {
+            "Takes nothing"
+        } else {
+            "Free"
+        })
+        return
+    }
+    for k in 0usize..2usize {
+        let part = r.parts[k * 2usize]
+        if part == 0 {
+            break
+        }
+        let here = m.parts[k]
+        let u = right - 20.0 - if r.parts[2] != 0 && k == 0usize {
+            62.0
+        } else {
+            0.0
+        }
+        thing(mut q, part, u, cy - 9.0, 28.0)
+        number(mut q, u, cy + 17.0, 12.0, 0, if on && here < r.parts[k * 2usize + 1usize] {
+            LACKING
+        } else {
+            WHITE
+        }, r.parts[k * 2usize + 1usize], 1usize)
+    }
+}
+
+pub fn machinery(mut p: Hud, mut q: [f32], g: Game, a: Sheet, keys: [f32]) {
+    let station = nearby_station(g)
+    if station < 0 {
+        return
+    }
+    let cell = g.vaults.rows[station.to_usize()].cell
+    let kind = item_of(at(g.pieces, cell))
+    let m = mill(g, station)
+    let choices = products(kind)
+    let mut count = 0usize
+    while count < 4usize && choices[count] != 0 {
+        count += 1usize
+    }
+    let route = m.outlets > 1 || m.outlets == 1 && m.outlet < 0
+    let pause = count.to_i32() + if route {
+        2
+    } else {
+        1
+    }
+    navigate(mut p, keys, if m.product != 0 {
+        pause
+    } else {
+        pause - 1
+    })
+    let l = a.list
+    let step = clamp((l.w + 6.0) / count.to_f32(), 40.0, 74.0)
+    for i in 0usize..count {
+        option(mut p, mut q, m, choices[i], i.to_i32() + 1, vec4(l.x, l.y + i.to_f32() * step, l.z, step - 6.0))
+        if keys[177usize + i] > 0.0 {
+            p.command = MILL + choices[i]
+        }
+    }
+    if a.form == WIDE {
+        let y = l.y + count.to_f32() * step + 12.0
+        wrap(mut q, l.x + 4.0, y, l.z - 8.0, 13.0, MUTED, if kind == 11 {
+            "A flower box grows by itself and fills a crate that stands within three metres."
+        } else {
+            "It works by itself while you play. It takes what it needs from the crates within three metres and puts what it makes into the one shown at the right."
+        });
+    }
+    // The station at work.
+    let s = a.side
+    let above = a.form == UPRIGHT
+    let high = if p.touch {
+        44.0
+    } else {
+        38.0
+    }
+    let button_w = if above {
+        104.0
+    } else {
+        s.z
+    }
+    let mut y = s.y
+    if above {
+        thing(mut q, kind, s.x + 22.0, y + 22.0, 42.0)
+        text(mut q, s.x + 50.0, y + 13.0, 14.5, 650, -1, WHITE, item_name(kind))
+        wrap(mut q, s.x + 50.0, y + 23.0, s.z - 164.0, 12.0, MUTED, status(g, m));
+        y += 62.0
+    } else {
+        let picture = if a.form == WIDE {
+            clamp(s.w - 260.0, 70.0, 148.0)
+        } else {
+            58.0
+        }
+        if a.form == WIDE {
+            rect(mut q, s.x, y, s.z, picture, 12.0, WHITE, 0.05, 0.0)
+        }
+        thing(mut q, kind, s.x + s.z * 0.5, y + picture * 0.5, picture - 8.0)
+        y += picture + 18.0
+        text(mut q, s.x + 2.0, y, if a.form == WIDE {
+            19.0
+        } else {
+            14.5
+        }, 650, -1, WHITE, item_name(kind))
+        y += 14.0
+        y += wrap(mut q, s.x + 2.0, y, s.z - 4.0, 12.5, MUTED, status(g, m)) + 8.0
+    }
+    if m.product != 0 {
+        let done = m.steps.to_f32() / (seconds(m.product).to_f32() * 2.0)
+        rect(mut q, s.x, y, s.z, 5.0, 2.5, WHITE, 0.14, 0.0)
+        if done > 0.0 {
+            rect(mut q, s.x, y, max(5.0, s.z * done), 5.0, 2.5, GOLD, 1.0, 0.0)
+        }
+        let x = s.x + s.z - button_w
+        let top = if above {
+            s.y + 2.0
+        } else {
+            s.y + s.w - high
+        }
+        let hot = hit(mut p, MILL, x, top, button_w, high)
+        button(mut q, x, top, button_w, high, true, false, hot || p.focus == pause, if m.paused {
+            "Go on"
+        } else {
+            "Rest"
+        })
+        if p.focus == pause && p.command == -1 {
+            p.command = MILL
+        }
+    }
+    y += 16.0
+    if m.outlets == 0 {
+        return
+    }
+    let h = 58.0
+    if route {
+        row(mut p, mut q, MILL + 1, count.to_i32() + 1, s.x, y, s.z, h);
+    } else {
+        ground(mut q, s.x, y, s.z, h, false, false)
+    }
+    if m.outlet < 0 {
+        thing(mut q, 10, s.x + 24.0, y + h * 0.5, 36.0)
+        text(mut q, s.x + 48.0, y + h * 0.5, 13.0, 620, -1, GOLD, "Fill this crate")
+        return
+    }
+    let id = stored_item(g, m.outlet)
+    thing(mut q, if id == 0 {
+        10
+    } else {
+        id
+    }, s.x + 24.0, y + h * 0.5, 36.0)
+    text(mut q, s.x + 48.0, y + 14.0, 12.0, 550, -1, MUTED, "Fills the crate")
+    text(mut q, s.x + 48.0, y + 29.0, 12.0, 600, -1, WHITE, direction(spot(cell), spot(g.vaults.rows[m.outlet.to_usize()].cell)))
+    if id == 0 {
+        text(mut q, s.x + 48.0, y + 44.0, 12.0, 500, -1, MUTED, "Empty")
+    } else {
+        number(mut q, s.x + 48.0, y + 44.0, 12.0, -1, GOLD, stored_count(g, m.outlet), 1usize)
+    }
+    if m.outlets > 1 {
+        text(mut q, s.x + s.z - 12.0, y + h * 0.5, 12.5, 620, 1, GOLD, "Next")
+    }
+}

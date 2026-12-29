@@ -1,98 +1,46 @@
-// All passes share the same sky, sun, exposure, camera and shadow volume.
-@copy
-struct Frame {
-    eye: vec4,
-    east: vec4,
-    up: vec4,
-    front: vec4,
-    sun: vec4,
-    source: vec4,
-    across: vec4,
-    high: vec4,
-    center: vec4,
-    focus: vec4,
-    lantern: vec4,
-    lantern_b: vec4,
-    viewport: vec4,
-    distant: vec4,
-    axis: vec4,
-    slope: vec4,
-    pixel: vec4,
-    motion: vec4,
-    wake: vec4,
-    trail: vec4,
-    contact: vec4,
-    origin: vec4,
-    tool: vec4,
-    plume: vec4,
-    spray: vec4,
-    plume_b: vec4,
-    spray_b: vec4,
-    world: vec4,
-    body_a: vec4,
-    axis_a: vec4,
-    body_b: vec4,
-    axis_b: vec4,
-    body_c: vec4,
-    axis_c: vec4,
-    body_d: vec4,
-    axis_d: vec4,
+mod creature
+
+mod craft
+
+use craft.{dressed, Clad}
+
+mod glass
+
+use light.{
+    Frame,
+    spring_delta,
+    sat,
+    ramp,
+    blend,
+    bell,
+    positive,
+    storm,
+    lightning,
+    relief_normal,
+    torchlight,
+    develop,
+    horizon,
+    atmosphere,
+    mist,
+    ridge_light,
+    project_light,
+    sunlight,
+    bounce,
+    lamplight,
 }
 
-fn sat(x: f32) -> f32 {
-    clamp(x, 0.0, 1.0)
-}
+use light.lamps.{received}
 
-fn ramp(a: f32, b: f32, x: f32) -> f32 {
-    let t = sat((x - a) / (b - a))
-    t * t * (3.0 - 2.0 * t)
-}
+// The alpha of the scene tells the water pass what a ray ends on: 1 lets it
+// cross the lake, the others do not. Edges average their samples, and an
+// average can only fall between the two extremes, where nothing is water.
+const SPRING: f32 = 0.0
 
-fn blend(a: vec3, b: vec3, t: f32) -> vec3 {
-    a + (b - a) * t
-}
-
-fn bell(x: f32) -> f32 {
-    exp2(-1.442695 * x)
-}
-
-fn positive(x: f32) -> f32 {
-    max(x, 0.0)
-}
-
-// Weather follows simulation time, so pausing the game arrests both the
-// moving front and the gusts. The vault and aurora have independent skies.
-fn storm(f: Frame) -> f32 {
-    if f.world.x != 0.0 {
-        return 0.0
-    }
-    let t = f.eye.w
-    let pressure = sin(t * 0.0173 - 0.46) + 0.23 * sin(t * 0.041 + 2.31)
-    ramp(0.376, 1.027, pressure) * (1.0 - f.world.y)
-}
-
-// The broad spring under Frostpine is offset from the grid of deeper
-// galleries. Its cool light bounces onto the cave roof and through the fog.
-fn spring_delta(p: vec3) -> vec3 {
-    let main = p - vec3(-137.0, 23.94, -151.0)
-    let deep = vec3(fract(p.x / 64.0 + 0.5) * 64.0 - 32.0, p.y + 19.1, fract(p.z / 64.0 + 0.5) * 64.0 - 32.0)
-    if dot(main, main) < dot(deep, deep) {
-        main
-    } else {
-        deep
-    }
-}
+const DRY: f32 = 0.5
 
 fn ray(f: Frame, uv: vec2) -> vec3 {
     let s = uv * 2.0 - vec2(1.0)
     f.front.xyz + f.east.xyz * (s.x / f.east.w) + f.up.xyz * (s.y / f.up.w)
-}
-
-// Tone curve with a soft shoulder. Remain in linear light through shading and fog.
-fn develop(light: vec3) -> vec3 {
-    let c = light * 1.17
-    let k = c * (c * 2.51 + vec3(0.03)) / (c * (c * 2.43 + vec3(0.59)) + vec3(0.14))
-    vec3(sqrt(sat(k.x)), sqrt(sat(k.y)), sqrt(sat(k.z)))
 }
 
 @copy
@@ -123,60 +71,6 @@ pub fn screen(@builtin(vertex_index) id: u32) -> Screen {
         -1.0
     }
     Screen { clip: vec4(x, y, 1.0, 1.0), uv: vec2(x, y) * 0.5 + vec2(0.5), loss: 0.0 }
-}
-
-fn horizon(f: Frame, d: vec3) -> vec3 {
-    let mu = positive(dot(d, f.sun.xyz))
-    let low = f.source.w
-    let gold = (0.05 + low * 0.92) * mu * mu
-    let haze = blend(vec3(0.29, 0.528, 0.742), vec3(1.32, 0.569, 0.203), gold)
-    blend(vec3(0.023, 0.053, 0.127), haze, f.sun.w)
-}
-
-fn atmosphere(f: Frame, dir: vec3) -> vec3 {
-    let y = positive(dir.y)
-    let mu = positive(dot(dir, f.sun.xyz))
-    let zenith = blend(vec3(0.002, 0.005, 0.018), vec3(0.026, 0.122, 0.269), f.sun.w)
-    let altitude = bell(4.96 * y)
-    let rose = vec3(0.253, 0.084, 0.041) * (f.source.w * f.sun.w * bell(12.0 * abs(y - 0.126)))
-    let sky = blend(zenith * (1.0 - y * 0.59), horizon(f, dir), altitude) + rose
-    let aureole = 0.027 * pow(mu, 10.0) + 0.079 * pow(mu, 96.0) + 0.32 * pow(mu, 1260.0)
-    sky + f.source.xyz * aureole
-}
-
-// Integrate over a shallow layer at the lake and a much thinner layer
-// above the timberline. The valley haze falls away as the viewer climbs.
-fn mist(f: Frame, lit: vec3, p: vec3, d: vec3) -> vec3 {
-    let dist = d.len()
-    if f.world.x == 1.0 {
-        let pool = bell(0.28 * abs(p.y - 0.9))
-        let haze = blend(vec3(0.009, 0.024, 0.039), vec3(0.021, 0.095, 0.109), pool)
-        return blend(lit, haze, 1.0 - bell(positive(dist - 4.0) * (0.014 + 0.013 * pool)))
-    }
-    if f.world.x == 2.0 {
-        let fog = vec3(0.019, 0.046, 0.093) + vec3(0.014, 0.057, 0.043) * bell(abs(p.y - 1.0) * 0.13)
-        return blend(lit, fog, 1.0 - bell(positive(dist - 7.0) * 0.0027))
-    }
-    let dir = d / max(dist, 0.01)
-    let depth = positive(dist - 9.0)
-    let basin = bell(0.032 * positive(0.75 * p.y + 0.25 * f.eye.y))
-    let rain = storm(f)
-    let fog = depth * (0.00021 + 0.00109 * basin + 0.0033 * rain + 0.00056 * ramp(16.0, 74.0, f.eye.y))
-    let low = ramp(96.0, 265.0, dist) * bell(0.064 * abs(p.y - 3.1)) * bell(0.029 * positive(f.eye.y))
-    let air = blend(vec3(0.019, 0.043, 0.098), vec3(0.083, 0.196, 0.316), f.sun.w)
-    let angle = positive(dot(f.sun.xyz, dir))
-    let veil = air + f.source.xyz * (0.039 * pow(angle, 4.0) + 0.246 * pow(angle, 22.0))
-    let sheet = blend(vec3(0.139, 0.186, 0.231), vec3(0.049, 0.074, 0.099), ramp(0.08, 0.38, dir.y)) * (0.12 + 0.88 * f.sun.w)
-    let scattered = blend(veil, sheet, rain)
-    let daylight = blend(lit, scattered, 1.0 - bell(fog + low * 0.21))
-    if f.world.y <= 0.0 {
-        return daylight
-    }
-    let local = spring_delta(p)
-    let pool = bell(0.239 * abs(local.y - 0.91)) * bell(0.026 * local.xz.len())
-    let cool = blend(vec3(0.008, 0.022, 0.036), vec3(0.011, 0.108, 0.127), pool)
-    let dust = blend(lit, cool, 1.0 - bell(positive(dist - 3.0) * (0.022 + 0.024 * pool)))
-    blend(daylight, dust, f.world.y * ramp(118.0, 53.0, dist))
 }
 
 // Sample along a slanted path through the cloud bank. The second path,
@@ -222,7 +116,67 @@ fn cumulus(f: Frame, dir: vec3, air: vec3, rock: texture2d<f32>, linear: sampler
     let underside = shadow * (0.49 + 0.39 * convection.x + 0.53 * ice.x + 0.48 * light)
     let fog = vec3(0.163, 0.226, 0.292) * (0.12 + 0.88 * f.sun.w)
     let overcast = blend(fog, underside, ramp(0.018, 0.25, dir.y))
-    blend(fair, overcast, rain)
+    // Lightning shows the depth of the bank, brightest around the channel.
+    let toward = dot(dir.xz.normalize(), vec2(sin(f.bolt.z), -cos(f.bolt.z)))
+    let near = 0.21 + 1.17 * pow(0.5 + 0.5 * toward, 5.0)
+    let billow = 0.36 + 0.93 * light + 0.71 * convection.x * ice.x
+    blend(fair, overcast, rain) + lightning(f) * (near * billow)
+}
+
+fn jitter(x: f32) -> f32 {
+    fract(sin(x * 127.1) * 4378.545) - 0.5
+}
+
+// A broken line. Each scale adds shorter and sharper kinks, in metres.
+fn zigzag(y: f32, seed: f32) -> f32 {
+    let mut x = 0.0
+    let mut reach = 170.0
+    let mut size = 176.0
+    for i in 0u32..4u32 {
+        let t = y / size + seed
+        let cell = floor(t)
+        x += reach * mix(jitter(cell), jitter(cell + 1.0), t - cell)
+        reach *= 0.43
+        size *= 0.37
+    }
+    x
+}
+
+// One channel from the cloud base to the ground, with limbs that split away
+// and fade before they arrive. Everything is measured on an upright plane
+// through the strike, so a near bolt towers and a far one stands small.
+fn strike(f: Frame, dir: vec3) -> f32 {
+    let axis = vec2(sin(f.bolt.z), -cos(f.bolt.z))
+    let ahead = dot(dir.xz, axis)
+    if f.climate.w < 0.004 || ahead < 0.04 {
+        return 0.0
+    }
+    let distance = f.bolt.w
+    let y = dir.y / ahead * distance
+    let x = (dir.x * -axis.y + dir.z * axis.x) / ahead * distance
+    let seed = f.bolt.z * 37.0
+    let base = 860.0
+    if y > base || y < -90.0 || abs(x) > 620.0 {
+        return 0.0
+    }
+    let pin = ramp(0.0, 130.0, base - y)
+    let width = 0.9 + 0.00105 * distance
+    let main = abs(x - zigzag(y, seed) * pin)
+    let mut glow = bell(main / width) * 3.4 + bell(main / (width * 9.0)) * 0.31
+    for i in 0u32..6u32 {
+        let k = i.to_f32() + 1.0
+        let top = base * (0.93 - 0.135 * k + 0.09 * jitter(seed + k * 3.0))
+        let length = 150.0 + 330.0 * (0.5 + jitter(seed + k * 7.0))
+        let run = top - y
+        if run < 0.0 || run > length {
+            continue
+        }
+        let lean = (0.42 + 0.7 * (0.5 + jitter(seed + k * 11.0))) * sign(jitter(seed + k * 5.0))
+        let limb = zigzag(top, seed) + run * lean + (zigzag(y, seed + 9.0 * k) - zigzag(top, seed + 9.0 * k)) * 0.62
+        let fade = 1.0 - run / length
+        glow += bell(abs(x - limb) / (width * (0.35 + 0.4 * fade))) * (1.7 * fade)
+    }
+    glow * ramp(base, base - 240.0, y) * bell(distance * 0.00023)
 }
 
 // Overlapping curtains occupy different depths. Fine, vertical striations
@@ -287,7 +241,8 @@ pub fn sky(v: Screen, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: tex
     let nebula = bell(12.0 * abs(latitude + (dust.x - 0.5) * 0.083)) * ramp(0.18, 0.78, veil.x + dust.z * 0.28)
     let galaxy = vec3(0.026, 0.037, 0.053) * (nebula * (1.0 - f.sun.w) * ramp(0.03, 0.49, dir.y))
     let sky = atmosphere(f, dir) + vec3(star) + silver + galaxy
-    let color = cumulus(f, dir, sky, rock, linear) + corona * (1.0 - ramp(0.29, 0.84, storm(f)))
+    let discharge = vec3(0.86, 0.93, 1.21) * (strike(f, dir) * ramp(0.0, 0.17, f.climate.w))
+    let color = cumulus(f, dir, sky, rock, linear) + corona * (1.0 - ramp(0.29, 0.84, storm(f))) + discharge
     vec4(develop(color), 1.0)
 }
 
@@ -309,6 +264,21 @@ fn leaf(kind: f32) -> bool {
     kind > 9.5 && kind < 16.5
 }
 
+// Gusts travel downwind as fronts that cross the whole valley. Plants lean
+// with the front and shiver more the harder it blows.
+fn breeze(f: Frame, p: vec3) -> vec3 {
+    let time = f.eye.w
+    let along = dot(p.xz, f.bolt.xy)
+    let across = p.x * f.bolt.y - p.z * f.bolt.x
+    let front = 0.5 + 0.31 * sin(along * 0.105 - time * 0.87 + 0.8 * sin(across * 0.053 + time * 0.11)) + 0.19 * sin(along * 0.29 - time * 2.13 + across * 0.107)
+    let sway = sin(along * 0.62 - time * 1.91 + across * 0.21 + 0.13 * p.y)
+    let shiver = sin(p.z * 1.69 + p.x * 1.77 - time * 3.71) + 0.71 * sin(p.x * 3.1 - p.z * 2.3 + p.y - time * 6.9) * f.climate.z
+    let force = 0.31 + 1.94 * f.climate.z
+    let lean = force * (0.13 + 1.12 * front * front + 0.34 * sway + 0.15 * shiver)
+    let twist = force * (0.21 * shiver - 0.12 * sway)
+    vec3(f.bolt.x * lean + f.bolt.y * twist, -0.07 * abs(lean) * lean, f.bolt.y * lean - f.bolt.x * twist)
+}
+
 // The normal channel of a plant stores its horizontal offset, flexibility and
 // orientation mode. Branches keep their fixed bearings around a solid trunk.
 fn wind(p: vec3, n: vec3, m: vec4, side: vec3, f: Frame) -> vec3 {
@@ -319,56 +289,20 @@ fn wind(p: vec3, n: vec3, m: vec4, side: vec3, f: Frame) -> vec3 {
         let lift = 0.078 * sin(phase * 1.31) + 0.042 * cos(phase * 0.58)
         return p + vec3(curl + 0.047, lift, 0.035 * cos(phase * 1.62)) * (m.w * m.w)
     }
-    if m.x > 17.5 && m.x < 18.5 {
-        let leader = time * 0.207 + 0.536
-        let rank = floor((m.y + 1.0) * 0.5)
-        let lateral = if m.y == 1.0 || m.y == 3.0 {
-            -rank
-        } else {
-            rank
-        }
-        let a = leader - 0.087 * rank
-        let along = vec3(-38.0 * sin(a), 0.0, 49.0 * cos(a)).normalize()
-        let span = vec3(-along.z, 0.0, along.x)
-        let glide = ramp(-0.72, 0.09, sin(1.69 * time + 0.64 * m.y))
-        let beat = 12.4 * time + m.y * 1.98
-        let hinge = (0.054 + 0.56 * sin(beat) * glide) * min(1.0, m.z * 5.0)
-        let feathers = positive(m.z - 0.56) * glide * sin(beat - 1.91)
-        let bank = 0.19 * sin(a) * p.z
-        let lift = p.y + hinge * m.z + 0.47 * feathers + bank
-        let reach = p.z * (1.0 - hinge * hinge * 0.48)
-        let center = vec3(38.0 * cos(a) - 25.0, 18.0 - 1.5 * cos(a * 2.0) + rank * 0.27, -78.0 + 49.0 * sin(a))
-        return center + along * p.x + vec3(0.0, lift, 0.0) + span * (reach + lateral * 3.65)
-    }
     let reed = m.x > 16.5 && m.x < 17.5
     if !leaf(m.x) && !reed {
         return p
     }
-    let phase = p.x * 0.51 + p.z * 0.24 - time * 1.823
-    let gust = (0.57 + 0.39 * sin(phase * 0.46 + p.y * 0.29)) * (0.84 + 1.11 * storm(f))
-    let flutter = sin(p.z * 1.69 + p.x * 1.77 - time * 3.71)
-    let sway = sin(phase + 0.13 * p.y) + 0.38 * flutter + 0.23 * sin(time * 2.41 + p.z)
+    let push = breeze(f, p)
     if reed {
-        let drift = m.z * m.w * (0.55 + sway) * gust
-        return p + vec3(0.116, -0.012 * abs(drift), 0.068) * drift
+        return p + push * (0.107 * m.z * m.w)
     }
-    let tilt = n.y * (sway + 0.47) * gust
-    p + side * n.x + vec3(0.054, -0.004 * abs(tilt), 0.026) * tilt
-}
-
-fn ridge_light(f: Frame, p: vec3) -> vec3 {
-    let v = p - vec3(0.0, 87.0, 0.0)
-    vec3(dot(v, f.axis.xyz) * f.axis.w, dot(v, f.slope.xyz) * f.slope.w, -dot(v, f.distant.xyz) * 0.00065)
-}
-
-fn project_light(f: Frame, p: vec3) -> vec3 {
-    let v = p - f.center.xyz
-    vec3(dot(v, f.across.xyz) * f.across.w, dot(v, f.high.xyz) * f.across.w, -dot(v, f.sun.xyz) * 0.006)
+    p + side * n.x + push * (0.049 * n.y)
 }
 
 @gpu(vertex)
 pub fn caster(@location(0) p: vec3, @location(1) n: vec3, @location(2) m: vec4, @binding(0, 0) @uniform f: Frame) -> Screen {
-    if m.x > 36.5 && m.x < 42.5 {
+    if m.x > 36.5 && m.x < 42.5 || m.x == 65.0 {
         return Screen { clip: vec4(2.0, 2.0, 2.0, 1.0), uv: vec2(-1.0), loss: 0.0 }
     }
     let w = wind(p, n, m, f.across.xyz, f)
@@ -394,22 +328,6 @@ pub fn cast(v: Screen, @binding(0, 3) atlas: texture2d<f32>, @binding(0, 2) line
         discard()
     }
     vec4(1.0)
-}
-
-fn sunlight(f: Frame, p: vec3, depth: depth_texture2d, valley: depth_texture2d, tap: comparison_sampler) -> f32 {
-    let l = project_light(f, p)
-    let fade = ramp(0.81, 0.996, max(abs(l.x), abs(l.y)))
-    let uv = l.xy * 0.5 + vec2(0.5)
-    let z = 0.49981 + l.z * 0.5
-    let step = f.high.w
-    let sum = depth.compare(tap, uv + vec2(0.84, 0.34) * step, z) + depth.compare(tap, uv + vec2(-0.84, -0.34) * step, z) + depth.compare(tap, uv + vec2(-0.34, 0.84) * step, z) + depth.compare(tap, uv + vec2(0.34, -0.84) * step, z)
-    let ridge = ridge_light(f, p)
-    let ridge_uv = ridge.xy * 0.5 + vec2(0.5)
-    let shadow = valley.compare(tap, ridge_uv, 0.49939 + ridge.z * 0.5)
-    let peaks = valley.compare(tap, ridge_uv, 0.475 + ridge.z * 0.5)
-    let beyond = ramp(0.93, 1.0, max(abs(ridge.x), abs(ridge.y)))
-    let far = mix(shadow, 1.0, beyond)
-    mix(sum * 0.25 * mix(peaks, 1.0, beyond), far, fade)
 }
 
 // The grip frame rotates around the middle of the palm. Pitch is in
@@ -597,8 +515,41 @@ fn drift_particle(f: Frame, p: vec3, seed: vec3, m: vec4) -> vec3 {
     center + (horizontal * point.x + vertical * point.y) * size
 }
 
+// Any surface with this added is held out in front of the player.
+const HELD: f32 = 200.0
+
+// Something held, carried with the hand and then given its place in the world,
+// so that it is lit like everything there.
+fn carried(p: vec3, n: vec3, m: vec4, f: Frame) -> Surface {
+    let s = equipment(p, n, vec4(0.0), f)
+    let world = f.east.xyz * s.point.x + f.up.xyz * s.point.y - f.front.xyz * s.point.z
+    let normal = f.east.xyz * s.normal.x + f.up.xyz * s.normal.y - f.front.xyz * s.normal.z
+    Surface {
+        clip: s.clip,
+        point: f.eye.xyz + world,
+        normal: normal,
+        mat: m - vec4(HELD, 0.0, 0.0, 0.0),
+        local: vec3(0.0),
+    }
+}
+
+/// The surfaces of `craft` in the meshes that are built anew: what the parts
+/// draw and what the hand holds.
+@gpu(vertex)
+pub fn moving(@location(0) p: vec3, @location(1) n: vec3, @location(2) m: vec4, @binding(0, 0) @uniform f: Frame) -> Clad {
+    if m.x < HELD {
+        return dressed(p, n, m, f)
+    }
+    let s = carried(p, n, m, f)
+    let own = dressed(s.point, s.normal, s.mat, f)
+    Clad { clip: s.clip, point: own.point, normal: own.normal, mat: own.mat, rgb: own.rgb }
+}
+
 @gpu(vertex)
 pub fn scene(@location(0) p: vec3, @location(1) n: vec3, @location(2) m: vec4, @binding(0, 0) @uniform f: Frame) -> Surface {
+    if m.x >= HELD {
+        return carried(p, n, m, f)
+    }
     if m.x > 19.5 && m.x < 24.5 || m.x > 32.5 && m.x < 36.5 {
         return equipment(p, n, m, f)
     }
@@ -612,7 +563,7 @@ pub fn scene(@location(0) p: vec3, @location(1) n: vec3, @location(2) m: vec4, @
     let clip = vec4(dot(v, f.east.xyz) * f.east.w, dot(v, f.up.xyz) * f.up.w, z - 0.14, z)
     // Decode before interpolation so independently articulated limbs carry
     // their coat even as the animal walks, turns its head and breathes.
-    if m.x == 49.0 || m.x == 50.0 {
+    if m.x == 60.0 || m.x == 61.0 {
         let rgb = vec3(floor(m.y), floor(m.z), floor(m.w))
         let local = (m.yzw - rgb - vec3(0.5)) * 5.0
         return Surface {
@@ -626,40 +577,75 @@ pub fn scene(@location(0) p: vec3, @location(1) n: vec3, @location(2) m: vec4, @
     Surface { clip: clip, point: w, normal: n, mat: m, local: vec3(0.0) }
 }
 
-fn bounce(f: Frame, y: f32) -> vec3 {
-    let hemi = 0.62 + 0.38 * y
-    if f.world.x == 1.0 {
-        return vec3(0.138, 0.205, 0.236) * hemi
-    }
-    if f.world.x == 2.0 {
-        return vec3(0.184, 0.287, 0.427) * hemi
-    }
-    let moon = vec3(0.084, 0.133, 0.218)
-    let diffuse = vec3(0.226, 0.303, 0.401)
-    let facing = blend(moon, diffuse, f.sun.w) * hemi
-    let ground = vec3(0.056, 0.041, 0.023) * (f.sun.w * positive(0.51 - y))
-    (facing + ground) * (1.0 - f.world.y * 0.71)
+// Rows of overlapping feathers, each with a soft dark margin at its tip.
+fn feathers(q: vec2) -> f32 {
+    let row = floor(q.y)
+    let x = fract(q.x + 0.5 * fract(row * 0.5) * 2.0) - 0.5
+    let y = fract(q.y) + 1.9 * x * x
+    0.87 + 0.3 * ramp(0.0, 0.55, y) - 0.36 * ramp(0.74, 0.98, y) + 0.1 * ramp(0.09, 0.0, abs(x))
 }
 
-fn lamplight(f: Frame, p: vec3) -> vec3 {
-    let a = p - f.lantern.xyz
-    let b = p - f.lantern_b.xyz
-    let day = if f.world.x == 1.0 {
-        1.48
-    } else {
-        mix(1.0 - 0.92 * f.sun.w * ramp(0.02, 0.37, f.sun.y), 1.22, f.world.y)
+// Feathers, thin wings, glass wings, scales and splashes. The colour travels
+// in the vertex because each of these animals is only a few pixels across.
+fn mite(f: Frame, m: vec4, p: vec3, d: vec3, normal: vec3, skin: vec3, sh: f32, footprint: f32, xy: vec2) -> vec3 {
+    let view = -d.normalize()
+    let n = normal * sign(dot(normal, view) + 0.0001)
+    let key = dot(n, f.sun.xyz)
+    let half = (f.sun.xyz + view).normalize()
+    let spec = positive(dot(n, half))
+    let rim = pow(1.0 - sat(dot(n, view)), 3.0)
+    if m.x > 64.5 {
+        let q = vec2(m.z * 2.0 - 1.0, m.w)
+        let bead = abs(fract(m.z * 5.0) - 0.5) + abs(q.y - 0.78 + 0.35 * abs(q.x)) * 1.7
+        let sheet = positive(1.0 - abs(abs(q.x) - 0.5 - 0.3 * q.y) * 4.2) * (1.0 - q.y)
+        if max(0.62 - bead, sheet * 0.7) * (1.0 - m.y * 0.6) < 0.2 {
+            discard()
+        }
+        return mist(f, (vec3(0.52, 0.61, 0.69) * (0.09 + 0.91 * f.sun.w) + lightning(f)) * 0.86, p, d)
     }
-    let flicker = 0.074 * sin(f.eye.w * 13.4) + 0.062 * sin(f.eye.w * 7.7)
-    let first = 1.0 - (0.55 - flicker) * ramp(5.0, 7.0, f.lantern.w)
-    let second = 1.0 - (0.55 - flicker) * ramp(5.0, 7.0, f.lantern_b.w)
-    let light = f.lantern.w * first / (0.64 + dot(a, a)) + f.lantern_b.w * second / (0.64 + dot(b, b))
-    let impact = p - f.plume.xyz
-    let flame = if f.spray.w == 7.0 {
-        bell(f.plume.w * 8.7) / (0.28 + dot(impact, impact))
-    } else {
-        0.0
+    // A moth all but touches the lamp, where the falloff would blind.
+    let ambient = bounce(f, n.y) * 1.17 + min(lamplight(f, p), vec3(1.1, 0.72, 0.36))
+    let sun = f.source.xyz * sh
+    if m.x > 63.5 {
+        // Guanine plates mirror the light above them in broad flashes.
+        let mirror = 0.21 * pow(spec, 9.0) + 1.3 * pow(spec, 60.0)
+        let lit = m.yzw * (ambient * 1.3 + sun * (positive(key) * 0.94)) + sun * (mirror * 0.8)
+        return mist(f, lit + bounce(f, 1.0) * (rim * 0.12), p, d)
     }
-    vec3(1.0, 0.42, 0.085) * (light * day + flame * 0.78)
+    if m.x > 61.5 && m.x < 62.5 {
+        if coverage(xy, 0.235) {
+            discard()
+        }
+        let flash = pow(spec, 24.0) * 1.7
+        return mist(f, m.yzw * (ambient * 0.7 + sun * 0.31) + sun * flash, p, d)
+    }
+    if m.x > 60.5 {
+        // Sunlight arrives through the vane as well as on it. Quills fan out
+        // from the bone, under a mantle of short coverts.
+        let near = ramp(0.014, 0.004, footprint / max(0.05, skin.z))
+        let quill = abs(fract(skin.x * 21.0) - 0.5)
+        let vane = 0.8 + 0.34 * ramp(0.02, 0.19, 0.5 - quill) - 0.3 * ramp(0.43, 0.5, quill)
+        let covert = feathers(vec2(skin.x * 17.0, skin.y * 7.0))
+        let web = mix(1.0, mix(covert, vane, ramp(0.38, 0.47, skin.y)), near * sat(skin.z * 40.0) * ramp(62.5, 61.5, m.x))
+        let through = positive(-key) * 0.44
+        let lit = m.yzw * web * (ambient + sun * (positive(key) * 0.89 + through))
+        let gleam = blend(vec3(0.62, 0.72, 1.0), vec3(1.0), sat(m.w * 6.0))
+        return mist(f, lit + gleam * sun * (0.052 * pow(spec, 9.0) * web), p, d)
+    }
+    let near = ramp(0.0042, 0.001, footprint) * sat(skin.z * 40.0)
+    let coat = mix(1.0, feathers(vec2(skin.y * 18.0, skin.x * 34.0)), near)
+    let gloss = 0.05 * pow(spec, 11.0) + 0.021 * rim
+    let sheen = blend(vec3(0.62, 0.72, 1.0), vec3(1.0), sat(m.w * 6.0))
+    let wet = ramp(0.0135, 0.008, m.y + m.z) * sat(1.0 - skin.z * 40.0) * pow(spec, 90.0) * 2.4
+    let lit = m.yzw * coat * (ambient + sun * (sat(key * 0.9 + 0.1) * 0.95))
+    mist(f, lit + sheen * (sun * gloss * coat) + bounce(f, 1.0) * (rim * 0.04) + sun * wet, p, d)
+}
+
+// Rain collects in the shallow hollows of level ground.
+fn puddles(p: vec3, n: vec3, broad: vec4, fine: vec4) -> f32 {
+    let hollow = 0.58 * broad.x + 0.31 * fine.x + 0.11 * fine.z
+    let level = ramp(0.955, 0.992, n.y)
+    ramp(0.452, 0.387, hollow) * level * ramp(0.24, 0.52, p.y)
 }
 
 // Botanical atlas colours are in daylight. Keep the veins, needle shadows
@@ -737,17 +723,23 @@ fn pigment(c: vec3, base: vec3, m: vec4, p: vec3, region: f32) -> vec3 {
     base * vec3(0.65, 1.08, 1.17)
 }
 
-fn atlas_color(raw: vec4, m: vec4, p: vec3, f: Frame, sh: f32, d: vec3, region: f32) -> vec3 {
-    let fir = m.x < 11.5
-    let a = if fir {
+// Share of a pixel that a leaf fills. Its outline stays one pixel wide at any
+// distance. A pass without coverage has to keep or drop the whole pixel.
+fn foliage(f: Frame, alpha: f32, blur: f32, m: vec4) -> f32 {
+    let cut = if m.x < 11.5 {
         0.335
     } else {
         0.208
     }
-    let edge = abs(fract(m.w * 2.0) - 0.5)
-    if raw.w < a || edge > 0.496 {
+    let fill = sat((alpha - cut) / max(0.002, blur) + 0.5)
+    if fill < mix(0.5, 0.125, f.pixel.z) || abs(fract(m.w * 2.0) - 0.5) > 0.496 {
         discard()
     }
+    mix(1.0, fill, f.pixel.z)
+}
+
+fn atlas_color(raw: vec4, m: vec4, p: vec3, f: Frame, sh: f32, d: vec3, region: f32) -> vec3 {
+    let fir = m.x < 11.5
     let c = raw.xyz / max(0.012, raw.w)
     let eye = d.normalize()
     let back = positive(dot(eye, f.sun.xyz))
@@ -834,17 +826,48 @@ fn drift_snow(n: vec3, broad: vec4, fine: vec4, fleck: vec4, rock: vec3) -> vec3
     blend(bed, ice * sparkle, mantle)
 }
 
-fn landscape(p: vec3, n: vec3, c: vec2, broad: vec4, fine: vec4, fleck: vec4, vein: vec4, chip: vec4) -> vec3 {
+// How much of a stone shows, and how high it stands. Joints bound each one.
+// The deeper it lies in the sand, the smaller and rounder its outline.
+fn pebble(cell: vec4) -> vec2 {
+    let top = cell.z - 0.07 - 0.43 * fract(cell.w * 7.31)
+    vec2(ramp(0.0, 0.055, top), sqrt(sat(top * 1.7)))
+}
+
+fn pebble_color(cell: vec4, fleck: vec4) -> vec3 {
+    let tone = fract(cell.w * 3.77)
+    let kind = fract(cell.w * 13.19)
+    let slate = blend(vec3(0.043, 0.048, 0.053), vec3(0.305, 0.296, 0.276), tone * tone)
+    let warm = blend(slate, vec3(0.292, 0.178, 0.107), ramp(0.66, 0.78, kind) * 0.68)
+    blend(warm, vec3(0.43, 0.41, 0.367), ramp(0.95, 0.97, kind)) * (0.66 + 0.5 * fleck.y + 0.16 * fleck.w)
+}
+
+// A bank of shingle: stones of two sizes bedded in coarse sand. The last
+// component is the height in metres. Far off only the mean colour is left.
+fn shingle(large: vec4, small: vec4, fine: vec4, fleck: vec4, footprint: f32) -> vec4 {
+    let near = ramp(0.026, 0.006, footprint)
+    let a = pebble(large)
+    let b = pebble(small) * vec2(1.0 - a.x)
+    let shadow = 1.0 - 0.52 * ramp(-0.16, 0.02, large.z - 0.07 - 0.43 * fract(large.w * 7.31))
+    let sand = vec3(0.196, 0.157, 0.112) * ((0.3 + 0.62 * fleck.y + 0.34 * fine.z) * shadow)
+    let bed = blend(sand, pebble_color(small, fleck) * shadow, b.x)
+    let color = blend(bed, pebble_color(large, fleck) * (0.62 + 0.38 * a.y), a.x)
+    vec4(blend(vec3(0.149, 0.128, 0.102), color, near), (0.021 * a.y + 0.007 * b.y) * near)
+}
+
+// How far a bank has turned from beach to soil, and the sand between shingle.
+fn beach(y: f32, broad: vec4, fine: vec4) -> vec2 {
+    vec2(ramp(0.27, 1.22, y + (broad.x - 0.53) * 1.34), ramp(0.42, 0.66, fine.x))
+}
+
+fn landscape(p: vec3, n: vec3, c: vec2, broad: vec4, fine: vec4, fleck: vec4, vein: vec4, chip: vec4, gravel: vec3) -> vec3 {
     let grit = broad.x * 0.25 + fine.x * 0.34 + fleck.x * 0.25 + fleck.y * 0.16
     let grass = blend(vec3(0.009, 0.018, 0.008), vec3(0.144, 0.158, 0.041), ramp(0.297, 0.718, grit))
     let dirt = vec3(0.135, 0.076, 0.034) * (0.22 + 0.91 * chip.w + 0.57 * fleck.y)
     let root = ramp(0.034, 0.003, chip.z) * ramp(0.46, 0.73, fleck.x)
     let meadow = blend(grass, dirt, ramp(0.55, 0.76, broad.z * 0.55 + grit * 0.45)) + vec3(0.072, 0.039, 0.011) * root
-    let pebble = blend(vec3(0.041, 0.039, 0.036), vec3(0.385, 0.31, 0.216), chip.w)
-    let gravel = pebble * (0.4 + 0.6 * ramp(0.01, 0.17, chip.z))
-    let beach = blend(gravel, vec3(0.207, 0.168, 0.121) * (fleck.z + grit), ramp(0.42, 0.66, fine.x))
-    let coast = ramp(0.27, 1.22, p.y + (broad.x - 0.53) * 1.34)
-    let soil = blend(beach, meadow, coast)
+    let bank = beach(p.y, broad, fine)
+    let sand = vec3(0.207, 0.168, 0.121) * (fleck.z + grit)
+    let soil = blend(blend(gravel, sand, bank.y), meadow, bank.x)
     let alpine = ramp(46.0, 127.0, p.y)
     let stone = ramp(0.13, 0.39, 1.0 - n.y + (grit - 0.50) * 0.41 + alpine * 0.51)
     let rock = granite(p, n, broad, fine, fleck, vein, chip)
@@ -924,9 +947,9 @@ fn timber(m: vec4, p: vec3, n: vec3, grain: vec4, fiber: vec4, fleck: vec4) -> v
     board * ((1.0 - 0.86 * join) * (0.77 + grain.y * 0.49 - 0.19 * growth - 0.55 * split) * (0.56 + wet * 0.44))
 }
 
-fn surface_color(m: vec4, p: vec3, n: vec3, broad: vec4, fine: vec4, fleck: vec4, grain: vec4, vein: vec4, chip: vec4, fiber: vec4) -> vec3 {
+fn surface_color(m: vec4, p: vec3, n: vec3, broad: vec4, fine: vec4, fleck: vec4, grain: vec4, vein: vec4, chip: vec4, fiber: vec4, gravel: vec3) -> vec3 {
     if m.x < 0.5 {
-        return landscape(p, n, m.zw, broad, fine, fleck, vein, chip)
+        return landscape(p, n, m.zw, broad, fine, fleck, vein, chip, gravel)
     }
     if m.x < 1.5 {
         let stone = granite(p, n, broad, fine, fleck, vein, chip)
@@ -962,19 +985,6 @@ fn surface_color(m: vec4, p: vec3, n: vec3, broad: vec4, fine: vec4, fleck: vec4
         return vec3(0.245, 0.158, 0.076) * (0.79 + 0.28 * strand + 0.076 * thread + 0.28 * fleck.y)
     }
     blend(vec3(0.028, 0.024, 0.021), vec3(0.178, 0.077, 0.017), ramp(1.5, 2.8, m.y))
-}
-
-// Convert height differences along screen axes into a world-space normal,
-// preserving the size of pores, cracks and wood fibres as the camera moves.
-fn relief_normal(p: vec3, normal: vec3, height: f32) -> vec3 {
-    let u = dpdx(p)
-    let v = dpdy(p)
-    let s = cross(v, normal)
-    let t = cross(normal, u)
-    let jacobian = dot(u, s)
-    let gradient = s * dpdx(height) + t * dpdy(height)
-    let tangent = gradient * (sign(jacobian) / max(0.00000001, abs(jacobian)))
-    (normal - tangent / max(1.0, tangent.len() * 1.61)).normalize()
 }
 
 // Shards carry local coordinates so veins and grain turn with each face.
@@ -1108,91 +1118,43 @@ fn fracture(f: Frame, p: vec3, m: vec4, light: vec3, fleck: vec4, fine: vec4, ro
     blend(light, scar, sat(spread * strength * 1.49))
 }
 
-fn contact_shadow(p: vec3, body: vec4, axis: vec4) -> f32 {
-    let q = p - body.xyz
-    let height = q.y - dot(q.xz, axis.zw)
-    let across = dot(q.xz, vec2(axis.y, -axis.x))
-    let d = dot(q.xz, q.xz) + 1.69 * across * across + 7.0 * height * height
-    let scale = max(0.0001, body.w * body.w)
-    let cover = sat(1.0 - d / (1.34 * scale))
-    return 1.0 - 0.65 * cover * cover * sat(12.0 * body.w)
+// Sky hidden by a sphere above a surface.
+fn hidden(p: vec3, n: vec3, center: vec3, radius: f32) -> f32 {
+    let v = center - p
+    let d = max(dot(v, v), radius * radius)
+    positive(dot(n, v) / sqrt(d) + 0.12) * radius * radius / d
 }
 
-fn occlusion(f: Frame, p: vec3) -> f32 {
+fn tread(p: vec3, n: vec3, bones: texture2d<f32>, row: i32, column: i32) -> f32 {
+    let foot = bones.load(vec2i(column, row), 0)
+    1.0 - 0.85 * hidden(p, n, foot.xyz, foot.w)
+}
+
+// The trunk is a capsule. Each foot presses its own small dark patch.
+fn contact_shadow(p: vec3, n: vec3, body: vec4, axis: vec4, bones: texture2d<f32>) -> f32 {
+    let reach = axis.xyz.len() + axis.w * 5.0
+    let v = p - body.xyz
+    if body.w <= 0.0 || dot(v, v) > reach * reach {
+        return 1.0
+    }
+    let t = clamp(dot(v, axis.xyz) / max(0.0001, dot(axis.xyz, axis.xyz)), -1.0, 1.0)
+    let mut open = 1.0 - 0.8 * hidden(p, n, body.xyz + axis.xyz * t, axis.w)
+    let row = body.w.trunc_i32()
+    // Written out, because a loop makes every pixel of the land far slower.
+    open *= tread(p, n, bones, row, 126) * tread(p, n, bones, row, 127)
+    open *= tread(p, n, bones, row, 128) * tread(p, n, bones, row, 129)
+    open *= tread(p, n, bones, row, 130) * tread(p, n, bones, row, 131)
+    open *= tread(p, n, bones, row, 132) * tread(p, n, bones, row, 133)
+    mix(1.0, open, fract(body.w))
+}
+
+fn occlusion(f: Frame, p: vec3, n: vec3, bones: texture2d<f32>) -> f32 {
     if f.body_a.w <= 0.0 || (p - f.eye.xyz).len_sq() > 676.0 {
         return 1.0
     }
-    let a = contact_shadow(p, f.body_a, f.axis_a) * contact_shadow(p, f.body_b, f.axis_b)
-    let b = contact_shadow(p, f.body_c, f.axis_c) * contact_shadow(p, f.body_d, f.axis_d)
+    let a = contact_shadow(p, n, f.body_a, f.axis_a, bones) * contact_shadow(p, n, f.body_b, f.axis_b, bones)
+    let b = contact_shadow(p, n, f.body_c, f.axis_c, bones) * contact_shadow(p, n, f.body_d, f.axis_d, bones)
     a * b
-}
-
-fn coat(f: Frame, p: vec3, d: vec3, n: vec3, color: vec3, sh: f32, fine: vec4, fleck: vec4) -> vec3 {
-    let sun = positive(dot(n, f.sun.xyz))
-    let warm = f.source.xyz * (sun * sh * 0.93)
-    let lamp = lamplight(f, p)
-    let strands = 0.73 + 0.39 * fleck.y + 0.17 * fine.z
-    let normal = abs(dot(n, d.normalize()))
-    let rim = pow(1.0 - sat(normal), 3.8) * (0.15 + 0.85 * sun) * sh
-    let light = bounce(f, n.y) * 1.29 + warm + lamp
-    let glint = vec3(1.0, 0.672, 0.34) * (rim * 0.12)
-    mist(f, color * light * strands + glint, p, d)
-}
-
-// The cornea reflects a large patch of sky as well as the point light.
-// Rougher nasal skin spreads the same energy over a much wider lobe.
-fn cornea(f: Frame, m: vec4, p: vec3, d: vec3, n: vec3, sh: f32) -> vec3 {
-    let eye = m.x < 51.5
-    let view = -d.normalize()
-    let ray = n * (2.0 * dot(view, n)) - view
-    let facing = sat(dot(view, n))
-    let spec = sat(dot(n, (view + f.sun.xyz).normalize()))
-    let reflection = ramp(-0.07, 0.36, ray.y)
-    let horizon = ramp(0.18, 0.0, abs(ray.y - 0.28))
-    let catch = sat(dot(n, (view + vec3(-0.51, 0.792, 0.334)).normalize()))
-    let lamp = lamplight(f, p)
-    let dome = vec3(0.443, 0.598, 0.768) * (0.3 + 0.7 * f.sun.w)
-    let glint = if eye {
-        let mirror = reflection * (0.042 + 0.15 * horizon + 0.34 * pow(1.0 - facing, 4.0))
-        dome * (mirror + 1.3 * pow(catch, 153.0)) + f.source.xyz * (sh * 1.4 * pow(spec, 152.0))
-    } else {
-        dome * (0.011 * reflection + 0.077 * pow(catch, 43.0)) + f.source.xyz * (sh * 0.21 * pow(spec, 48.0))
-    }
-    let light = bounce(f, n.y) * 1.36 + f.source.xyz * (sh * positive(dot(n, f.sun.xyz))) + lamp
-    mist(f, m.yzw * light + glint * (1.0 - 0.64 * f.world.y), p, d)
-}
-
-// Fur lies back from the shoulders and parts above the haunches. Sample the
-// fine guard hairs and the softer undercoat at different lengths and angles.
-fn fur(f: Frame, p: vec3, d: vec3, n: vec3, color: vec3, local: vec3, sh: f32, grain: texture2d<f32>, linear: sampler, width: f32) -> vec3 {
-    let pattern = grain.sample_level(linear, local.xy * vec2(0.41, 0.56) + local.z * vec2(0.23, 0.19), 0.0)
-    let rise = local.y - local.x * 0.25 + 0.52 * local.z * local.z
-    let flow = rise + 0.036 * sin(6.3 * local.x + 4.8 * local.y) + 0.034 * (pattern.x - 0.5)
-    let level = max(0.0, log2(max(1.0, width * 234.0)))
-    let tufts = grain.sample_level(linear, vec2(local.x * 0.67 + local.z * 0.31, flow * 2.16), level + 1.3)
-    let fibers = grain.sample_level(linear, vec2(local.x * 0.183 - local.z * 0.114, flow * 1.31 + 0.037 * tufts.x), level)
-    // Wrap the grain over the rounded ends of each volume. Shorter hairs
-    // along the brow and muzzle grow up from the nose, down over the chest.
-    let short = ramp(0.37, 0.17, abs(local.y))
-    let end = max(short, ramp(0.35, 0.61, abs(local.x))) * ramp(0.226, 0.067, abs(local.z))
-    let frontal = local.z * 1.76 + 0.52 * local.y + 0.073 * pattern.x
-    let down = grain.sample_level(linear, vec2(local.y * 0.537 + local.x * 0.562, frontal), level)
-    let crest_uv = vec2(local.x * 0.586 - local.y * 0.18, flow * 1.76 + local.z * 0.39)
-    let crest = grain.sample_level(linear, crest_uv + vec2(0.011 * pattern.z), level)
-    let spine = ramp(0.181, 0.029, abs(local.z)) * ramp(0.73, 1.17, local.y)
-    let depth = 0.83 + 0.54 * pattern.x - 0.26 * spine
-    let long = 0.42 * tufts.x + 0.57 * tufts.z + 0.59 * fibers.y + 0.34 * fibers.w + 0.34 * crest.y + 0.17 * crest.w
-    let nap = mix(long, 0.51 + 0.64 * down.y + 0.32 * down.w + 0.31 * crest.z + 0.24 * crest.w, end)
-    let tips = ramp(1.21, 1.63, nap)
-    let guard = vec3(0.91, 0.651, 0.32) * (0.102 * tips * depth)
-    let pigment = color * (depth * max(0.19, nap - 0.27)) + guard
-    let light = dot(n, f.sun.xyz)
-    let diffuse = sat(0.14 + 0.86 * light + (nap - 1.19) * 0.41)
-    let key = bounce(f, n.y) * 1.21 + f.source.xyz * (diffuse * sh * 0.89) + lamplight(f, p)
-    let rim = pow(1.0 - sat(abs(dot(n, d.normalize()))), 2.37)
-    let fringe = (0.11 + 0.33 * tips) * rim * sat(0.43 + light) * sh
-    let soft = f.source.xyz * (pigment + vec3(0.14, 0.069, 0.017)) * fringe
-    mist(f, pigment * key + soft, p, d)
 }
 
 fn fluorite(p: vec3, m: vec4, d: vec3, facet: vec3, fine: vec4, fleck: vec4) -> vec3 {
@@ -1224,7 +1186,7 @@ fn fluorite(p: vec3, m: vec4, d: vec3, facet: vec3, fine: vec4, fleck: vec4) -> 
 
 // Dissolved calcite leaves palest sediment on horizontal ledges. Surfaces
 // facing running water retain a much darker, glossy iron and manganese skin.
-fn cave_light(f: Frame, p: vec3, d: vec3, n: vec3, m: vec4, sh: f32, broad: vec4, fine: vec4, fleck: vec4, vein: vec4, chip: vec4) -> vec3 {
+fn cave_light(f: Frame, p: vec3, d: vec3, n: vec3, m: vec4, sh: f32, local: vec4, broad: vec4, fine: vec4, fleck: vec4, vein: vec4, chip: vec4) -> vec3 {
     let eye = -d.normalize()
     let up = positive(n.y)
     let sheet = p.y * 1.21 + p.z * 0.18 - p.x * 0.08 + 4.26 * broad.x + 0.83 * fine.x
@@ -1270,8 +1232,7 @@ fn cave_light(f: Frame, p: vec3, d: vec3, n: vec3, m: vec4, sh: f32, broad: vec4
     let skylight = positive(dot(n, shaft.normalize()))
     let sky = vec3(0.294, 0.631, 0.789) * (gap * (0.18 + 0.71 * skylight))
     let spring = vec3(0.014, 0.348, 0.298) * (gap * bell(0.28 * abs(p.y)) * (0.62 + fine.x))
-    let lamp = lamplight(f, p)
-    let distance = dot(d, d)
+    let lamp = local.xyz
     if f.world.x != 1.0 {
         let inset = if tunnel {
             sat(m.z)
@@ -1279,7 +1240,6 @@ fn cave_light(f: Frame, p: vec3, d: vec3, n: vec3, m: vec4, sh: f32, broad: vec4
             1.0
         }
         let lamp_angle = positive(dot(n, eye))
-        let pool_light = vec3(1.23, 0.744, 0.426) * ((0.16 + 0.89 * lamp_angle) / (1.0 + 0.22 * distance))
         let aperture = (1.0 - inset) * (1.0 - inset)
         let cool = vec3(0.062, 0.087, 0.109) * (0.42 + 0.68 * up)
         let skylight = bounce(f, n.y) * aperture + vec3(0.051, 0.084, 0.107) * (aperture * f.sun.w)
@@ -1303,11 +1263,11 @@ fn cave_light(f: Frame, p: vec3, d: vec3, n: vec3, m: vec4, sh: f32, broad: vec4
         let grain = 0.42 + 0.38 * fleck.w + 0.47 * fleck.z + 0.33 * chip.x
         let details = grain * (0.62 + 0.38 * ramp(0.041, 0.218, vein.z))
         let mineral = rock * details + vec3(0.049, 0.056, 0.061) * ramp(0.622, 0.817, fleck.w)
-        let shade = mineral * (cool + skylight + beam + lamp + pool_light * f.world.y + key)
+        let shade = mineral * (cool + skylight + beam + lamp + torchlight(f, d, lamp_angle) + key)
         let gleam = (vec3(0.035, 0.046, 0.063) * wet + ore * (copper * 0.72)) * glint
         return shade + gleam + gloss + ore * (copper * (0.062 + 0.133 * glimmer))
     }
-    let torch = vec3(1.52, 0.774, 0.32) * ((0.28 + 0.81 * positive(dot(eye, n))) / (1.0 + 0.17 * distance))
+    let torch = torchlight(f, d, positive(dot(eye, n)))
     let sun = f.source.xyz * (sh * positive(dot(n, f.sun.xyz)))
     let key = vec3(0.066, 0.109, 0.149) + sky + spring + torch + lamp + sun
     let reflected = positive(dot(n, (eye + f.sun.xyz).normalize()))
@@ -1327,7 +1287,7 @@ fn cliff_sample(pattern: texture2d<f32>, linear: sampler, p: vec3, n: vec3, widt
 }
 
 @gpu(fragment)
-pub fn shade(v: Surface, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: texture2d<f32>, @binding(0, 2) linear: sampler, @binding(0, 3) atlas: texture2d<f32>, @binding(0, 4) depth: depth_texture2d, @binding(0, 5) tap: comparison_sampler, @binding(0, 9) valley: depth_texture2d, @binding(0, 10) relief: texture2d<f32>) -> @location(0) vec4 {
+pub fn shade(v: Surface, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: texture2d<f32>, @binding(0, 2) linear: sampler, @binding(0, 3) atlas: texture2d<f32>, @binding(0, 4) depth: depth_texture2d, @binding(0, 5) tap: comparison_sampler, @binding(0, 9) valley: depth_texture2d, @binding(0, 10) relief: texture2d<f32>, @binding(0, 11) bones: texture2d<f32>, @binding(0, 14) index: texture2d<f32>, @binding(0, 15) bricks: texture2d<f32>) -> @location(0) vec4 {
     let p = v.point
     let m = v.mat
     let d = p - f.eye.xyz * vec3(1.0, f.front.w, 1.0)
@@ -1336,6 +1296,7 @@ pub fn shade(v: Surface, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
     let span = max(dpdx(tile).len(), dpdy(tile).len())
     let level = max(0.0, log2(max(1.0, span)) - 0.56)
     let raw = atlas.sample_level(linear, m.zw, level)
+    let outline = abs(dpdx(raw.w)) + abs(dpdy(raw.w))
     let n = if vegetation {
         vec3(0.0, 1.0, 0.0)
     } else {
@@ -1357,7 +1318,7 @@ pub fn shade(v: Surface, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
     let mut vein = relief.sample(linear, st * vec2(0.069, 0.088) + fleck.x * vec2(0.0016) + fine.x * vec2(0.008))
     let mut chip = relief.sample(linear, st * 0.529 + fine.x * vec2(0.023))
     let footprint = max(dpdx(p).len(), dpdy(p).len())
-    if abs(n.y) < 0.957 && (m.x < 1.5 || m.x == 43.0 || m.x == 48.0 || m.x == 53.0) {
+    if abs(n.y) < 0.957 && (m.x < 1.5 || m.x == 4.0 || m.x == 43.0 || m.x == 48.0 || m.x == 53.0) {
         fine = cliff_sample(rock, linear, p, n, footprint, vec2(0.147, 0.111), vec2(0.015) * broad.x, fine)
         fleck = cliff_sample(rock, linear, p, n, footprint, vec2(0.71, 0.84), vec2(0.217, 0.753), fleck)
         vein = cliff_sample(relief, linear, p, n, footprint, vec2(0.068, 0.091), vec2(0.008) * fine.x, vein)
@@ -1387,7 +1348,16 @@ pub fn shade(v: Surface, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
     let facet = cross(dpdx(p), dpdy(p)).normalize()
     let scale = max(0.5, log2(max(1.0, 687.0 * max(dpdx(m.zw).len(), dpdy(m.zw).len()))))
     let exposure = ramp(0.126, 0.471, 1.0 - n.y)
-    let seams = 0.011 * ramp(0.0, 0.073, vein.z) + 0.0031 * ramp(0.0, 0.106, chip.z)
+    // Loose ground has no joints. Banks near the water carry shingle instead.
+    let loose = ramp(1.5, 0.5, m.x) * (1.0 - max(alpine, exposure)) * (1.0 - f.world.y)
+    let bank = if loose > 0.0 && p.y < 2.3 {
+        let small = relief.sample_level(linear, st.yx * 1.43 + fine.xz * 0.019, max(0.0, log2(1464.0 * footprint)))
+        shingle(chip, small, fine, fleck, footprint)
+    } else {
+        vec4(0.0)
+    }
+    let bare = vec2(1.0) - beach(p.y, broad, fine)
+    let seams = (0.011 * ramp(0.0, 0.073, vein.z) + 0.0031 * ramp(0.0, 0.106, chip.z)) * (1.0 - loose) + bank.w * bare.x * bare.y * loose
     let geology_height = alpine * (cliff.x * 4.61 + cliff.z * 1.44) + exposure * (fine.x * 0.041 + fine.z * 0.009)
     let mineral = seams + 0.017 * fine.x + 0.0024 * fleck.y + 0.0023 * chip.z + geology_height
     let ridges = if m.x < 2.5 {
@@ -1419,38 +1389,12 @@ pub fn shade(v: Surface, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
     if f.front.w < 0.0 && p.y < 0.0 {
         discard()
     }
+    if m.x > 59.5 {
+        return vec4(develop(mite(f, m, p, d, n, v.local, sh, footprint, v.clip.xy)), 1.0)
+    }
     if vegetation {
-        return vec4(develop(atlas_color(raw, m, p, f, sh, d, v.normal.z)), 1.0)
-    }
-    if m.x > 50.5 && m.x < 52.5 {
-        return vec4(develop(cornea(f, m, p, d, n, sh)), 1.0)
-    }
-    if abs(m.x - 45.0) < 0.5 {
-        return vec4(develop(coat(f, p, d, n, m.yzw, sh, fine, fleck)), 1.0)
-    }
-    if abs(m.x - 50.0) < 0.5 {
-        let view = -d.normalize()
-        // The fine bristles follow the long axis of each segment.
-        let uv = vec2(v.local.x + 0.21 * v.local.y, v.local.z + 0.65 * v.local.y)
-        let level = max(0.0, log2(max(1.0, footprint * 315.0)))
-        let spots = rock.sample_level(linear, uv * vec2(1.44, 1.1), level)
-        let fiber = rock.sample_level(linear, vec2(uv.x * 0.42, uv.y * 2.41 + 0.031 * spots.z), level)
-        let bristles = 0.32 + 0.53 * spots.w + 0.91 * fiber.y + 0.32 * fiber.w
-        let facet_n = (n + (spots.xyz - vec3(0.5)) * 0.49 + (fiber.xyz - vec3(0.5)) * 0.29).normalize()
-        let rim = pow(1.0 - sat(abs(dot(view, facet_n))), 2.85)
-        let soft = sat(dot(facet_n, (view + vec3(0.35, 0.905, -0.32)).normalize()))
-        let point = sat(dot(facet_n, (view + vec3(-0.669, 0.493, 0.58)).normalize()))
-        let wet = vec3(0.39, 0.65, 0.75) * (0.35 * pow(soft, 15.0) + 0.73 * pow(soft, 85.0) + 0.21 * rim)
-        let amber = vec3(0.82, 0.45, 0.19) * pow(point, 43.0)
-        let eyes = vec3(0.72, 0.081, 0.014) * ramp(0.67, 1.3, m.y)
-        let base = coat(f, p, d, n, m.yzw, sh, spots, fiber)
-        let skin = m.yzw * (vec3(0.56, 0.74, 0.88) * (0.71 + 0.68 * n.y)) * f.world.y
-        let sheen = ramp(0.38, 0.82, spots.z + 0.27 * fiber.w)
-        let shell = wet * (0.08 + 0.23 * sheen) + amber * 0.091 + eyes
-        return vec4(develop(base * bristles + (skin * bristles + shell) * ramp(41.0, 7.0, d.len())), 1.0)
-    }
-    if abs(m.x - 49.0) < 0.5 {
-        return vec4(develop(fur(f, p, d, n, m.yzw, v.local, sh, rock, linear, footprint)), 1.0)
+        let fill = foliage(f, raw.w, outline, m)
+        return vec4(develop(atlas_color(raw, m, p, f, sh, d, v.normal.z)), fill)
     }
     if abs(m.x - 54.0) < 0.5 {
         if spring_delta(p).xz.len() > 9.42 + (broad.z - 0.5) * 0.78 {
@@ -1459,22 +1403,23 @@ pub fn shade(v: Surface, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
         let shallow = ramp(0.0, 1.73, m.y)
         let hue = blend(vec3(0.024, 0.238, 0.186), vec3(0.001, 0.054, 0.069), shallow)
         let bed = hue * (0.51 + 0.94 * broad.z + 0.67 * (fine.x - 0.51))
-        return vec4(develop(mist(f, bed, p, d)), 0.25)
+        return vec4(develop(mist(f, bed, p, d)), SPRING)
     }
+    let open = occlusion(f, p, n, bones)
     let cave_rock = f.world.y > 0.51 && abs(m.x - 1.0) < 0.5
     if cave_rock || abs(m.x - 53.0) < 0.5 || abs(m.x - 48.0) < 0.5 || abs(m.x - 44.0) < 0.5 || f.world.x == 1.0 && (m.x < 1.5 || m.x > 42.5) {
         let light = if abs(m.x - 44.0) < 0.5 {
             fluorite(p, m, d, facet, fine, fleck)
         } else {
-            cave_light(f, p, d, norm, m, sh, broad, fine, fleck, vein, chip)
+            cave_light(f, p, d, norm, m, sh, received(f, p, n, index, bricks, linear), broad, fine, fleck, vein, chip)
         }
-        let cracks = fracture(f, p, m, light * occlusion(f, p), fleck, fine, rock, linear, relief)
+        let cracks = fracture(f, p, m, light * open, fleck, fine, rock, linear, relief)
         // In the main world the ray can enter a dry shaft and cross sea
         // level without seeing a lake. Tag its endpoint for the water pass.
         let flooded = if f.world.x == 1.0 {
             1.0
         } else {
-            0.0
+            DRY
         }
         return vec4(develop(mist(f, cracks, p, d)), flooded)
     }
@@ -1542,11 +1487,6 @@ pub fn shade(v: Surface, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
         let blade = green * light * (0.104 + m.z * tint)
         return vec4(develop(blade), 1.0)
     }
-    if m.x > 17.5 && m.x < 18.5 {
-        let feathers = blend(vec3(0.016, 0.014, 0.012), vec3(0.319, 0.291, 0.237), m.w)
-        let light = bounce(f, n.y) + f.source.xyz * (positive(n.y) * 0.22)
-        return vec4(develop(mist(f, feathers * light, p, d)), 1.0)
-    }
     if m.x > 8.5 && m.x < 9.5 {
         if max(abs(m.z - 0.5), abs(m.w - 0.5)) < 0.486 {
             discard()
@@ -1554,16 +1494,19 @@ pub fn shade(v: Surface, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
         return vec4(0.99, 0.885, 0.61, 1.0)
     }
     let geology = broad + (cliff - broad) * alpine
-    let albedo = surface_color(m, p, n, geology, fine, fleck, grain, vein, chip, fiber)
+    let albedo = surface_color(m, p, n, geology, fine, fleck, grain, vein, chip, fiber, bank.xyz)
     let shore = 1.0 - ramp(0.012, 0.236, p.y + (fleck.x - 0.5) * 0.143)
     let frost = ramp(0.321, 0.612, albedo.z) * ramp(0.24, 0.72, n.y)
     let saturation = ramp(0.213, 0.66, fine.x * 0.647 + broad.z * 0.353 + 0.13 * n.y)
-    let damp = (0.23 + 0.77 * saturation) * weather * (1.0 - frost)
-    let wet = max(shore, damp)
+    let damp = (0.23 + 0.77 * saturation) * f.climate.y * (1.0 - frost)
+    let puddle = puddles(p, n, broad, fine) * ramp(0.42, 0.93, f.climate.y) * (1.0 - frost) * ramp(1.5, 0.5, m.x)
+    let wet = max(max(shore, damp), puddle)
     let relief_tint = 0.56 + 0.39 * fleck.z + 0.38 * fleck.y + 0.10 * chip.y
-    let lamp = lamplight(f, p)
-    let skylight = mix(0.79, 1.0, sat(sh + 0.68 * weather))
-    let ambient = bounce(f, norm.y) * skylight
+    let local = received(f, p, n, index, bricks, linear)
+    let lamp = local.xyz
+    let skylight = mix(0.79, 1.0, sat(sh + 0.68 * weather)) * local.w
+    let bolt = vec3(sin(f.bolt.z) * 0.86, 0.51, cos(f.bolt.z) * -0.86)
+    let ambient = bounce(f, norm.y) * skylight + lightning(f) * (1.32 * positive(dot(norm, bolt)))
     let diffuse = positive(dot(norm, f.sun.xyz) + frost * 0.13)
     let direct = f.source.xyz * (diffuse * sh * (1.0 - 0.31 * ramp(0.61, 0.94, f.sun.y)))
     let sunward = positive(dot(norm, vec3(sign(f.sun.x) * 0.94, 0.32, 0.0)))
@@ -1571,15 +1514,24 @@ pub fn shade(v: Surface, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
     let sky_glow = ice_light * (sunward * sunward * 1.05 * f.source.w * ramp(99.0, 259.0, p.y) * (1.0 - weather))
     let base = albedo * (ambient + direct + lamp + sky_glow) * (relief_tint * m.y * (1.0 - wet * 0.36))
     let view = -d.normalize()
+    // Standing water levels the small relief. Fresh drops dent it again.
+    let rain = ramp(0.31, 0.94, weather) * ramp(0.62, 0.9, n.y) * ramp(17.0, 6.0, d.len())
+    let drops = if rain > 0.0 {
+        raindrops(p.xz * 1.9, f.eye.w, rock, linear) * rain
+    } else {
+        vec2(0.0)
+    }
+    let film = blend(norm, vec3(0.0, 1.0, 0.0), puddle * 0.94) + vec3(drops.x, 0.0, drops.y) * (0.11 + 0.38 * wet)
+    let norm = film.normalize()
     let reflected = norm * (2.0 * dot(norm, view)) - view
     let half = (f.sun.xyz + view).normalize()
     let spec = positive(dot(half, norm))
     let grazing = pow(1.0 - sat(dot(norm, view)), 4.0)
     let lobe = pow(spec, 31.0 + wet * 128.0) * sh * ramp(0.0, 0.45, diffuse)
     let highlight = f.source.xyz * (lobe * (0.022 + wet * 0.29 + grazing * 0.064))
-    let sky = blend(atmosphere(f, reflected), vec3(0.149, 0.191, 0.216) * (0.12 + 0.88 * f.sun.w), weather)
-    let glint = sky * ramp(-0.28, 0.43, reflected.y) * (1.0 - f.world.y)
-    let gloss = glint * ((0.057 + grazing * 0.34) * wet * ramp(-0.48, -0.01, p.y))
+    let sky = blend(atmosphere(f, reflected), vec3(0.149, 0.191, 0.216) * (0.12 + 0.88 * f.sun.w), weather) + lightning(f)
+    let glint = sky * (ramp(-0.28, 0.43, reflected.y) * (1.0 - f.world.y) * local.w)
+    let gloss = glint * ((0.057 + grazing * 0.34 + puddle * (0.16 + grazing * 0.41)) * wet * ramp(-0.48, -0.01, p.y))
     let mut lit = base + highlight + gloss
     if frost > 0.0 {
         // Snow diffuses a broad sky lobe and throws a few directional glints.
@@ -1598,7 +1550,7 @@ pub fn shade(v: Surface, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
             lit = flame * (0.99 + 0.032 * sin(8.3 * f.eye.w + p.x)) + polished * 0.49
         }
     }
-    let scarred = fracture(f, p, m, lit * occlusion(f, p), fleck, fine, rock, linear, relief)
+    let scarred = fracture(f, p, m, lit * open, fleck, fine, rock, linear, relief)
     vec4(develop(mist(f, scarred, p, d)), 1.0)
 }
 
@@ -1722,6 +1674,69 @@ fn wake_normal(event: vec4, q: vec2, time: f32) -> vec2 {
     delta * (weight * sin(front * 21.0) * 0.114 / r)
 }
 
+// A fish or a landing bird sends out a widening train of close rings that
+// leaves calm water in its middle.
+fn ring_normal(ring: vec4, q: vec2, time: f32) -> vec2 {
+    let age = time - ring.z
+    let delta = q - ring.xy
+    let reach = 0.07 + 0.54 * age
+    if ring.w <= 0.0 || age > 4.2 || dot(delta, delta) > reach * reach {
+        return vec2(0.0)
+    }
+    let r = max(0.001, delta.len())
+    let band = ramp(reach, reach * 0.86, r) * ramp(reach * 0.13, reach * 0.6, r)
+    let fade = ramp(4.2, 0.6, age) / (1.0 + 0.55 * age)
+    delta * (band * fade * ring.w * sin((r - 0.54 * age) * (39.0 - 4.0 * age)) * 0.31 / r)
+}
+
+// A swimming duck draws a narrow V of short waves behind it.
+fn vee(duck: vec4, q: vec2, time: f32) -> vec2 {
+    let delta = q - duck.xy
+    if duck.w < 0.05 || dot(delta, delta) > 26.0 {
+        return vec2(0.0)
+    }
+    let dir = vec2(sin(duck.z), -cos(duck.z))
+    let astern = -dot(delta, dir)
+    let aside = delta.x * dir.y - delta.y * dir.x
+    let arm = abs(aside) - 0.09 - astern * 0.31
+    let edge = bell(abs(arm) * (15.0 - 1.7 * min(astern, 4.0))) * ramp(-0.12, 0.1, astern) * bell(astern * 0.62)
+    let inner = bell(abs(aside) * 5.4) * ramp(0.1, 0.4, astern) * bell(astern * 0.9)
+    let strength = min(1.0, duck.w * 1.9)
+    let out = vec2(dir.y, -dir.x) * sign(aside)
+    out * (edge * cos(arm * 31.0) * 0.27 * strength) - dir * (inner * sin(astern * 26.0 - time * 6.0) * 0.09 * strength)
+}
+
+// Everything that has lately touched the lake.
+fn disturbance(f: Frame, q: vec2, time: f32) -> vec2 {
+    let mut slope = wake_normal(f.wake, q, time) + wake_normal(f.trail, q, time)
+    for i in 0u32..8u32 {
+        slope += ring_normal(f.rings[i], q, time)
+    }
+    for i in 0u32..5u32 {
+        slope += vee(f.swimmers[i], q, time)
+    }
+    slope
+}
+
+// A firefly is a point of light with a soft bloom, hidden by what stands
+// in front of it.
+fn fireflies(f: Frame, view: vec3, range: f32) -> f32 {
+    let mut total = 0.0
+    for i in 0u32..10u32 {
+        let spark = f.sparks[i]
+        if spark.w <= 0.0 {
+            continue
+        }
+        let to = spark.xyz - f.eye.xyz
+        let along = dot(to, view)
+        if along > 0.0 && along < range + 0.25 {
+            let miss = (to - view * along).len()
+            total += spark.w * (0.95 * bell(miss * 26.0) + 0.13 * bell(miss * 5.6)) * bell(along * 0.05)
+        }
+    }
+    total
+}
+
 // Different positions and ages in each cell keep the impacts independent.
 // The ring dies before the next droplet reuses this patch of surface.
 fn raindrops(q: vec2, time: f32, rock: texture2d<f32>, linear: sampler) -> vec2 {
@@ -1737,39 +1752,48 @@ fn raindrops(q: vec2, time: f32, rock: texture2d<f32>, linear: sampler) -> vec2 
     delta * (sin(wave * 97.0) * weight / max(radius, 0.02))
 }
 
-// Sample moving layers in world coordinates at different distances. Clip
-// individual droplets against the first surface, including the lake plane.
+// Drops fall on nested cylinders around the eye whose axis is the path of the
+// rain, so every streak stays parallel to the wind and converges in the
+// distance. Each layer stops at the first surface, including the lake plane.
 fn precipitation(f: Frame, view: vec3, range: f32, amount: f32, rock: texture2d<f32>, linear: sampler) -> f32 {
     let north = ramp(-16.0, -57.0, f.eye.z) * ramp(-53.0, -109.0, f.eye.x)
     let snow = max(north, ramp(41.0, 71.0, f.eye.y))
     let speed = mix(8.1, 1.12, snow)
-    let slant = 0.164 + 0.08 * sin(f.eye.w * 0.67)
+    let drift = f.bolt.xy * (mix(0.9 + 4.9 * f.climate.z, 0.3 + 1.1 * f.climate.z, snow) / speed)
+    let axis = vec3(-drift.x, 1.0, -drift.y).normalize()
+    let east = vec3(axis.y, -axis.x, 0.0).normalize()
+    let south = cross(east, axis)
+    let across = vec2(dot(view, east), dot(view, south))
+    let reach = max(0.02, across.len())
+    let turn = atan2(across.y, across.x) * 0.15915494 + 0.5
+    let climb = dot(view, axis) / reach
     let mut total = 0.0
-    let mut side = vec2(0.983, -0.183)
-    for i in 0u32..4u32 {
+    for i in 0u32..8u32 {
         let k = i.to_f32()
-        let depth = 1.13 + k * (1.27 + k * 0.63)
+        let radius = 1.1 + k * (0.83 + k * 0.36)
+        let depth = radius / reach
         if range < depth {
             break
         }
-        let p = f.eye.xyz + view * depth
-        let gust = 0.112 * sin(1.76 * f.eye.w - 1.4 * p.y + k)
-        let y = p.y + f.eye.w * speed * (0.91 + 0.067 * k)
-        let x = dot(side, p.xz) + p.y * slant * side.x + gust * snow
-        let uv = vec2(x * 2.34, y * 1.61)
-        let cell = vec2(floor(uv.x), floor(uv.y))
-        let seed = rock.sample_level(linear, (cell + vec2(0.5) + k * vec2(171.0, 74.0)) / 1024.0, 0.0)
+        let fall = f.eye.y + radius * climb + f.eye.w * speed * (0.93 + 0.021 * k)
+        let sway = 0.27 * snow * sin(1.76 * f.eye.w - 1.4 * fall + k)
+        // A whole number of columns closes the cylinder without a seam.
+        let columns = floor(radius * 17.0)
+        let uv = vec2(turn * columns + sway, fall * mix(1.17, 1.61, snow))
+        let cell = floor(uv)
+        let column = cell.x - columns * floor(cell.x / columns)
+        let seed = rock.sample_level(linear, (vec2(column, cell.y) + vec2(0.5) + k * vec2(171.0, 74.0)) / 1024.0, 0.0)
         let center = vec2(fract(seed.y * 16.2), fract(seed.z * 17.8))
-        let local = uv - cell - vec2(0.067, 0.226) - center * vec2(0.866, 0.548)
+        let local = uv - cell - vec2(0.09, 0.21) - center * vec2(0.82, 0.58)
         let size = 0.61 + 0.52 * seed.w
-        let width = (0.007 + 0.004 * k + 0.023 * snow) * size
-        let height = mix(0.115 + 0.024 * k, 0.036, snow) * size
+        // Never thinner than a pixel. Distant drops fade instead of flickering.
+        let true_width = mix(0.011 + 0.0035 * k, 0.034, snow) * size
+        let width = max(true_width, 3.3 * f.pixel.y * depth)
+        let height = mix(0.155, 0.036 + 0.004 * k, snow) * size
         let mask = ramp(1.0, 0.0, (local / vec2(width, height)).len())
-        let alpha = ramp(0.19, 0.73, seed.w) * mask * ramp(depth, depth + 0.86, range)
-        total += alpha * (0.95 - 0.13 * k)
-        side = vec2(0.37 * side.x - 0.929 * side.y, 0.929 * side.x + 0.37 * side.y)
+        total += ramp(0.14, 0.53, seed.w) * mask * ramp(depth, depth + 0.86, range) * (0.95 - 0.06 * k) * (true_width / width)
     }
-    total * amount * (0.43 + 0.46 * snow)
+    total * amount * (0.59 + 0.3 * snow)
 }
 
 // Resolve thin, high-contrast edges along their local tangent. Keep
@@ -1986,7 +2010,7 @@ fn spring_surface(f: Frame, d: vec3, view: vec3, range: f32, bed: vec3, color: t
         let hit = 0.07 / max(0.0000001, 1.0 - depth.sample_level(linear, uv, 0.0).x)
         if hit <= z && hit > z - 4.0 {
             let screen = color.sample_level(linear, uv, 0.0)
-            if abs(screen.w - 0.25) > 0.16 {
+            if screen.w > 0.1 {
                 let weight = ramp(1.0, 0.86, max(abs(clip.x), abs(clip.y))) * ramp(4.0, 2.3, z - hit)
                 mirror = blend(mirror, screen.xyz, weight)
                 break
@@ -2018,8 +2042,8 @@ pub fn finish(v: Screen, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
     let scene_rgb = resolve(color, linear, uv, f.pixel.xy) * contact(f, uv, zbuffer, linear, range, grain)
     let mut c = scene_rgb
     let endpoint = color.load(pixel, 0).w
-    let lake = d.y < 0.0 && t < range && t > 0.0 && f.world.y < 0.5 && endpoint > 0.5
-    if abs(endpoint - 0.25) < 0.12 {
+    let lake = d.y < 0.0 && t < range && t > 0.0 && f.world.y < 0.5 && endpoint > 0.9
+    if endpoint < 0.1 && abs(spring_delta(f.eye.xyz + d * range).y) < 0.06 {
         c = spring_surface(f, d, view, range, c, color, zbuffer, relief, linear)
     }
     if lake {
@@ -2032,7 +2056,7 @@ pub fn finish(v: Screen, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
         let breeze = if f.world.x == 1.0 {
             0.43
         } else {
-            0.45 + 0.85 * ramp(0.25, 0.71, gust.x) + 0.51 * weather
+            0.31 + 0.85 * ramp(0.25, 0.71, gust.x) + 0.85 * f.climate.z
         }
         let long = q * vec2(0.027, 0.058) - vec2(0.002, 0.013) * time
         let crosswind = vec2(q.x - q.y * 0.35, q.y + q.x * 0.32)
@@ -2042,7 +2066,7 @@ pub fn finish(v: Screen, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
         let cove = relief.sample_level(linear, vec2(q.x + q.y * 0.74, q.y - q.x * 0.25) * vec2(0.152, 0.294) - vec2(0.0034, 0.029) * time, lod + 1.8)
         let sweep = vec2(0.006, 0.012) * sin(q.x * 1.24 - q.y * 3.81 + 2.76 * time + gust.x * 3.35)
         let slopes = (a.xy - vec2(0.5)) * 0.107 + (b.xy - vec2(0.5)) * 0.119 + (cove.xy - vec2(0.5)) * 0.105
-        let wake = wake_normal(f.wake, q, time) + wake_normal(f.trail, q, time)
+        let wake = disturbance(f, q, time)
         let drops = if rain > 0.0 && t < 24.0 {
             raindrops(q, time, rock, linear) * (rain * 0.161 * ramp(24.0, 9.0, t))
         } else {
@@ -2088,7 +2112,7 @@ pub fn finish(v: Screen, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
         } else if f.world.x == 2.0 {
             blend(vec3(0.011, 0.451, 0.482), vec3(0.004, 0.196, 0.269), ramp(0.82, 9.4, depth)) * (0.74 + 0.52 * gust.x)
         } else {
-            pool * ((0.51 + 0.65 * sh) * (0.17 + 0.83 * f.sun.w) * (0.84 + 0.39 * gust.x))
+            pool * ((0.51 + 0.65 * sh) * (0.17 + 0.83 * f.sun.w) * (0.84 + 0.39 * gust.x) + 0.42 * f.climate.w)
         }
         let body = blend(transmitted, dye, 1.0 - bell(0.362 * depth))
         let spec = positive(dot(normal, (f.sun.xyz - view).normalize()))
@@ -2124,6 +2148,9 @@ pub fn finish(v: Screen, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
         }
         c += vec3(1.0, 0.48, 0.085) * (radiance * weight)
     }
+    if f.sun.w < 0.3 {
+        c += vec3(0.71, 1.0, 0.21) * fireflies(f, view, distance)
+    }
     if f.spray_b.w != 0.0 {
         c = dust_cloud(f, f.plume_b, f.spray_b, c, view, distance, rock, linear, shade_map, valley, tap)
     }
@@ -2132,7 +2159,7 @@ pub fn finish(v: Screen, @binding(0, 0) @uniform f: Frame, @binding(0, 1) rock: 
     }
     if rain > 0.0 && distance > 1.1 && f.pixel.w > 0.0 {
         let drops = precipitation(f, view, distance, rain, rock, linear)
-        c = blend(c, vec3(0.716, 0.816, 0.916) * (0.41 + 0.59 * f.sun.w), sat(drops))
+        c = blend(c, vec3(0.716, 0.816, 0.916) * (0.41 + 0.59 * f.sun.w) + lightning(f), sat(drops))
     }
     let lens = uv - vec2(0.5)
     let vignette = 1.048 - 0.425 * dot(lens, lens)

@@ -1,0 +1,482 @@
+//! The parts furniture is built of: sawn beams, turned posts, bent rods,
+//! stones, cushions and cloth. Everything is written in the cell of its piece,
+//! from zero to one, with the back at -Z.
+
+use sandbox.catalogue.{WOOL}
+
+use crate.masonry.{CRAFT, PLAIN, Paint}
+
+use crate.mesh.{Mesh, cell, face, vertex}
+
+use crate.valley.{hash}
+
+pub const X: vec3 = vec3(1.0, 0.0, 0.0)
+
+pub const Y: vec3 = vec3(0.0, 1.0, 0.0)
+
+pub const Z: vec3 = vec3(0.0, 0.0, 1.0)
+
+const TAU: f32 = 6.2831853
+
+/// Sawn wood. `start` moves the grain along, so that a board can run on
+/// through several cells.
+pub fn wood(bright: f32, start: f32) -> Paint {
+    Paint { kind: 3.0, tint: bright, rgb: start }
+}
+
+/// Below 1.5 dark iron, about 3 brass.
+pub fn metal(tint: f32) -> Paint {
+    Paint { kind: 7.0, tint, rgb: 0.0 }
+}
+
+pub fn granite(bright: f32) -> Paint {
+    Paint { kind: 4.0, tint: bright, rgb: 0.0 }
+}
+
+pub fn rope(bright: f32) -> Paint {
+    Paint { kind: 19.0, tint: bright, rgb: 0.0 }
+}
+
+pub fn ember(bright: f32) -> Paint {
+    Paint { kind: 8.0, tint: bright, rgb: 0.0 }
+}
+
+/// One colour, 0xrrggbb.
+pub fn even(rgb: i32, bright: f32) -> Paint {
+    Paint { kind: PLAIN, tint: bright * 0.5, rgb: rgb.to_f32() }
+}
+
+/// A material of the catalogue in one of its colours.
+pub fn made(material: i32, tone: i32, bright: f32) -> Paint {
+    Paint { kind: CRAFT + material.to_f32(), tint: tone.to_f32() + bright * 0.5, rgb: 0.0 }
+}
+
+pub fn felt(tone: i32, bright: f32) -> Paint {
+    made(WOOL, tone, bright)
+}
+
+/// The same paint, lighter or darker.
+pub fn shaded(p: Paint, by: f32) -> Paint {
+    let tone = if p.kind >= CRAFT {
+        p.tint.floor()
+    } else {
+        0.0
+    }
+    Paint { tint: tone + (p.tint - tone) * by, ..p }
+}
+
+/// What the shader reads of a vertex. Wood counts from beyond the first metre
+/// across, where it has no seams.
+pub fn coat(p: Paint, shade: f32, uv: vec2) -> vec4 {
+    let q = shaded(p, shade)
+    let place = if p.kind == PLAIN {
+        vec2(p.rgb, 0.0)
+    } else {
+        uv + vec2(0.0, p.rgb)
+    }
+    vec4(q.kind, q.tint, place)
+}
+
+// Where the fibres of a part were cut from its log.
+fn grain(at: vec3) -> f32 {
+    let a = dot(at, vec3(31.4, 11.83, 47.5)).sin()
+    5.0 + 3.5 * a
+}
+
+// An end on the border of the cell meets the same part in the next one, so it
+// is neither eased nor closed.
+fn runs_on(end: vec3, axis: vec3) -> bool {
+    let t = dot(end, axis)
+    max(abs(axis.x), max(abs(axis.y), abs(axis.z))) > 0.999 && (abs(t) < 0.0001 || abs(abs(t) - 1.0) < 0.0001)
+}
+
+/// A sawn board or beam between two points. `wide` is its whole width, `deep`
+/// its thickness. Near the eye its edges are eased.
+pub fn beam(mut v: [f32], mut ids: [u32], mut m: Mesh, from: vec3, to: vec3, wide: vec3, deep: f32, p: Paint, fine: bool) {
+    let axis = (to - from).normalize()
+    let side = wide.normalize()
+    let out = cross(axis, side)
+    let half = vec2(wide.len(), deep) * 0.5
+    let ease = if fine {
+        min(0.007, min(half.x, half.y) * 0.3)
+    } else {
+        0.0
+    }
+    let open = [runs_on(from, axis), runs_on(to, axis)]
+    let ends = [from, to]
+    let dirs = [vec2(0.0, -1.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(-1.0, 0.0)]
+    let root = grain(from * (vec3(1.0) - abs(axis)) + wide)
+    let first = m.vertex
+    for j in 0usize..4usize {
+        let last = j / 2usize
+        let rim = j == 0usize || j == 3usize
+        // Both rows of an end fall together where nothing is eased.
+        if rim && (open[last] || !fine) {
+            continue
+        }
+        let way = last.to_f32() * 2.0 - 1.0
+        let inset = if rim || open[last] {
+            0.0
+        } else {
+            ease
+        }
+        let at = ends[last] - axis * (way * inset)
+        let row = m.vertex
+        for i in 0usize..9usize {
+            let d = dirs[i / 2usize % 4usize]
+            let next = dirs[(i / 2usize + if i % 2usize == 0usize {
+                3usize
+            } else {
+                1usize
+            }) % 4usize]
+            let level = half - vec2(ease)
+            let shrink = if rim {
+                ease
+            } else {
+                0.0
+            }
+            let spot = d * (half - vec2(shrink)) + next * level
+            let n = side * d.x + out * d.y
+            let normal = if rim {
+                (n + axis * way).normalize()
+            } else {
+                n
+            }
+            let point = at + side * spot.x + out * spot.y
+            let uv = vec2(root + next.x * level.x + next.y * level.y, root * 3.46 + dot(at, axis))
+            vertex(mut v, mut m, point, normal, coat(p, 1.0, uv))
+            if row > first && i < 8usize && (fine || i % 2usize == 0usize) {
+                cell(mut ids, mut m, row - 9usize + i, 9usize)
+            }
+        }
+    }
+    let rows = (m.vertex - first) / 9usize
+    for last in 0usize..2usize {
+        if open[last] {
+            continue
+        }
+        let ring = first + last * (rows - 1usize) * 9usize
+        let n = axis * (last.to_f32() * 2.0 - 1.0)
+        let base = m.vertex
+        vertex(mut v, mut m, ends[last], n, coat(p, 0.86, vec2(root, root)))
+        for i in 0usize..8usize {
+            let k = (ring + i) * 10usize
+            let point = vec3(v[k], v[k + 1usize], v[k + 2usize])
+            let away = point - ends[last]
+            vertex(mut v, mut m, point, n, coat(p, 0.86, vec2(root + dot(away, side), root + dot(away, out) * 12.0)))
+            face(mut ids, mut m, base, base + 1usize + i, base + 1usize + (i + 1usize) % 8usize)
+        }
+    }
+}
+
+/// Upright and level beams, each by its lower and its upper corner. The fibres
+/// follow the longest side and no two are quite alike in colour.
+pub fn sticks(mut v: [f32], mut ids: [u32], mut m: Mesh, list: [vec3], p: Paint, fine: bool) {
+    for i in 0usize..list.len() / 2usize {
+        let lo = list[i * 2usize]
+        let size = list[i * 2usize + 1usize] - lo
+        let mid = lo + size * 0.5
+        let along = if size.y >= size.x && size.y >= size.z {
+            Y
+        } else if size.x >= size.z {
+            X
+        } else {
+            Z
+        }
+        let rest = size * (vec3(1.0) - along)
+        let across = if rest.x >= rest.y && rest.x >= rest.z {
+            X
+        } else if rest.y >= rest.z {
+            Y
+        } else {
+            Z
+        }
+        let deep = dot(rest * (vec3(1.0) - across), vec3(1.0))
+        let half = along * (dot(size, along) * 0.5)
+        let tint = shaded(p, 0.92 + 0.16 * hash(i.to_u32() * 7u32 + 3u32))
+        beam(mut v, mut ids, mut m, mid - half, mid + half, across * dot(size, across), deep, tint, fine)
+    }
+}
+
+/// Step `i` of `n` round a circle, the quarters exact: the library takes some
+/// ten thousand times as long over a sine or cosine that is all but nought.
+pub fn dial(i: usize, n: usize) -> vec2 {
+    let turned = 4usize * i / n
+    let a = 1.5707963 * (4usize * i % n).to_f32() / n.to_f32()
+    let d = vec2(a.cos(), a.sin())
+    match turned % 4usize {
+        0usize => d,
+        1usize => vec2(-d.y, d.x),
+        2usize => -d,
+        _ => vec2(d.y, -d.x),
+    }
+}
+
+/// Turned on a lathe about `axis`. The profile tells radius, height and shade.
+pub fn lathe(mut v: [f32], mut ids: [u32], mut m: Mesh, foot: vec3, axis: vec3, profile: [vec3], p: Paint, sides: usize) {
+    let east = if abs(axis.y) > 0.7 {
+        X
+    } else {
+        Y
+    }
+    let side = cross(axis, east).normalize()
+    let ahead = cross(side, axis)
+    let root = grain(foot)
+    let first = m.vertex
+    for i in 0usize..sides + 1usize {
+        let turn = TAU * i.to_f32() / sides.to_f32()
+        let d = dial(i, sides)
+        let arm = ahead * d.x + side * d.y
+        for j in 0usize..profile.len() {
+            let ring = profile[j]
+            let slope = profile[min(j + 1usize, profile.len() - 1usize)] - profile[j.saturating_sub(1usize)]
+            let n = (arm * slope.y - axis * slope.x).normalize()
+            let uv = vec2(root + turn * 0.12, ring.y)
+            vertex(mut v, mut m, foot + arm * ring.x + axis * ring.y, n, coat(p, ring.z, uv))
+            if i < sides && j + 1usize < profile.len() {
+                cell(mut ids, mut m, first + i * profile.len() + j, profile.len())
+            }
+        }
+    }
+}
+
+/// A round rod along a path, from one radius to the other.
+pub fn rod(mut v: [f32], mut ids: [u32], mut m: Mesh, path: [vec3], thick: vec2, p: Paint, sides: usize) {
+    let first = m.vertex
+    let last = path.len() - 1usize
+    let mut run = 0.0
+    let mut side = vec3(0.0)
+    for i in 0usize..path.len() {
+        let way = (path[min(i + 1usize, last)] - path[i.saturating_sub(1usize)]).normalize()
+        // Carry the frame along, so the rod does not twist.
+        let hint = if i > 0usize {
+            side
+        } else if abs(way.y) > 0.8 {
+            X
+        } else {
+            Y
+        }
+        side = (hint - way * dot(hint, way)).normalize()
+        let up = cross(way, side)
+        if i > 0usize {
+            run += (path[i] - path[i - 1usize]).len()
+        }
+        let r = mix(thick.x, thick.y, i.to_f32() / last.to_f32())
+        for j in 0usize..sides + 1usize {
+            let d = dial(j, sides)
+            let n = side * d.x + up * d.y
+            let around = j.to_f32() / sides.to_f32()
+            let uv = if p.kind == 19.0 {
+                vec2(around, run)
+            } else {
+                vec2(5.0 + around * 0.2, run)
+            }
+            vertex(mut v, mut m, path[i] + n * r, n, coat(p, 1.0, uv))
+            if i < last && j < sides {
+                cell(mut ids, mut m, first + i * (sides + 1usize) + j, sides + 1usize)
+            }
+        }
+    }
+}
+
+/// A ring of round stuff about `axis`.
+pub fn hoop(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, axis: vec3, radius: f32, thick: f32, p: Paint, fine: bool) {
+    let steps = if fine {
+        20usize
+    } else {
+        10usize
+    }
+    let u = if abs(axis.y) > 0.7 {
+        X
+    } else {
+        Y
+    }
+    let w = cross(axis, u)
+    let mut path = [vec3(0.0); 21]
+    for i in 0usize..steps + 1usize {
+        let d = dial(i, steps)
+        path[i] = c + (u * d.x + w * d.y) * radius
+    }
+    rod(mut v, mut ids, mut m, path[0usize..steps + 1usize], vec2(thick), p, if fine {
+        6usize
+    } else {
+        4usize
+    })
+}
+
+fn swell(x: f32, power: f32) -> f32 {
+    if power == 1.0 {
+        return x
+    }
+    sign(x) * max(abs(x), 0.00001).pow(power)
+}
+
+/// A rounded body: a stone, a loaf, a cushion. `square` is 1 for a ball and
+/// near 0.3 for a block with soft edges, `rough` moves its corners.
+pub fn lump(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, half: vec3, square: f32, rough: f32, seed: u32, p: Paint, fine: bool) {
+    let rows = if fine {
+        7usize
+    } else {
+        4usize
+    }
+    let columns = if fine {
+        12usize
+    } else {
+        6usize
+    }
+    let spin = hash(seed + 5u32) * 6.0
+    let first = m.vertex
+    for j in 0usize..rows {
+        let tilt = (j.to_f32() / (rows - 1usize).to_f32() - 0.5) * 3.14159265
+        let up = dial(j, 2usize * (rows - 1usize))
+        for i in 0usize..columns + 1usize {
+            let a = TAU * i.to_f32() / columns.to_f32()
+            let round = dial(i, columns)
+            let d = vec3(up.y * round.x, -up.x, up.y * round.y)
+            let body = vec3(swell(d.x, square), swell(d.y, square), swell(d.z, square))
+            let key = seed + (j * 31usize + i % columns).to_u32() * 13u32
+            let bump = 1.0 + rough * (hash(key) - 0.5 + 0.7 * (a * 2.0 + spin + tilt * 2.0).sin())
+            let n = vec3(swell(d.x, 2.0 - square), swell(d.y, 2.0 - square), swell(d.z, 2.0 - square)) / half
+            let uv = vec2(a * half.x, tilt * half.y)
+            vertex(mut v, mut m, c + body * half * bump, n.normalize(), coat(p, 0.82 + 0.18 * d.y, uv))
+            if j + 1usize < rows && i < columns {
+                cell(mut ids, mut m, first + j * (columns + 1usize) + i, columns + 1usize)
+            }
+        }
+    }
+}
+
+/// Cloth through a grid of points, `across` of them in a row.
+pub fn sheet(mut v: [f32], mut ids: [u32], mut m: Mesh, points: [vec3], across: usize, p: Paint) {
+    let rows = points.len() / across
+    let first = m.vertex
+    let along = (points[across - 1usize] - points[0]).normalize()
+    let down = (points[(rows - 1usize) * across] - points[0]).normalize()
+    for j in 0usize..rows {
+        for i in 0usize..across {
+            let k = j * across + i
+            let u = points[j * across + min(i + 1usize, across - 1usize)] - points[j * across + i.saturating_sub(1usize)]
+            let w = points[min(j + 1usize, rows - 1usize) * across + i] - points[j.saturating_sub(1usize) * across + i]
+            let uv = vec2(dot(points[k], along), dot(points[k], down))
+            vertex(mut v, mut m, points[k], cross(w, u).normalize(), coat(p, 1.0, uv))
+            if j + 1usize < rows && i + 1usize < across {
+                cell(mut ids, mut m, first + k, across)
+            }
+        }
+    }
+}
+
+/// A flat shape in the plane of `u` and `w`: each entry is a height and the
+/// two ends of the shape at that height.
+pub fn cut_out(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, u: vec3, w: vec3, spans: [vec3], p: Paint) {
+    let n = cross(u, w).normalize()
+    let first = m.vertex
+    for i in 0usize..spans.len() {
+        let s = spans[i]
+        for j in 0usize..2usize {
+            let x = if j == 0usize {
+                s.y
+            } else {
+                s.z
+            }
+            vertex(mut v, mut m, c + w * s.x + u * x, n, coat(p, 1.0, vec2(x, s.x) * u.len()))
+        }
+        if i > 0usize {
+            cell(mut ids, mut m, first + i * 2usize - 2usize, 2usize)
+        }
+    }
+}
+
+/// A rectangle with one colour, seen from the side of `n`.
+pub fn patch(mut v: [f32], mut ids: [u32], mut m: Mesh, corner: vec3, u: vec3, w: vec3, n: vec3, p: Paint) {
+    let first = m.vertex
+    for i in 0usize..4usize {
+        let q = corner + u * (i % 2usize).to_f32() + w * (i / 2usize).to_f32()
+        let uv = vec2(dot(q, u.normalize()), dot(q, w.normalize()))
+        vertex(mut v, mut m, q, n, coat(p, 1.0, uv))
+    }
+    cell(mut ids, mut m, first, 2usize)
+}
+
+// The outline of a heart, one round in 24 steps from its cleft, about its
+// middle and within one half on each side.
+fn heart(step: usize) -> vec2 {
+    let t = dial(step, 24usize)
+    let folds = 5.0 * dial(2usize * step, 24usize).x + 2.0 * dial(3usize * step, 24usize).x + dial(4usize * step, 24usize).x
+    vec2(16.0 * t.y * t.y * t.y, 13.0 * t.x - folds + 2.0) / 32.0
+}
+
+/// A board with a heart sawn out of it. `u` and `w` reach from the middle to
+/// its edges, `size` is the width of the heart.
+pub fn pierced(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, u: vec3, w: vec3, deep: f32, size: f32, p: Paint) {
+    let n = cross(u, w).normalize()
+    let along = u.normalize()
+    let up = w.normalize()
+    let root = grain(c)
+    let first = m.vertex
+    for i in 0usize..25usize {
+        // The same share of the way round the edge, from the middle of its top.
+        let k = i.to_f32() / 3.0
+        let around = if k <= 1.0 {
+            vec2(k, 1.0)
+        } else if k <= 3.0 {
+            vec2(1.0, 2.0 - k)
+        } else if k <= 5.0 {
+            vec2(4.0 - k, -1.0)
+        } else if k <= 7.0 {
+            vec2(-1.0, k - 6.0)
+        } else {
+            vec2(k - 8.0, 1.0)
+        }
+        let h = heart(i % 24usize) * size
+        let hole = c + along * h.x + up * h.y
+        let rim = c + u * around.x + w * around.y
+        let inward = (hole - c).normalize() * -1.0
+        for j in 0usize..2usize {
+            let s = (j.to_f32() - 0.5) * deep
+            let out = n * (j.to_f32() * 2.0 - 1.0)
+            for place in [rim, hole] {
+                let away = place - c
+                vertex(mut v, mut m, place + n * s, out, coat(p, 1.0, vec2(root + dot(away, along), root * 3.46 + dot(away, up))))
+            }
+            vertex(mut v, mut m, hole + n * s, inward, coat(p, 0.7, vec2(root + s, root * 3.46)))
+        }
+        if i > 0usize {
+            let a = first + i * 6usize - 6usize
+            cell(mut ids, mut m, a, 6usize)
+            cell(mut ids, mut m, a + 3usize, 6usize)
+            face(mut ids, mut m, a + 2usize, a + 5usize, a + 8usize)
+            face(mut ids, mut m, a + 5usize, a + 11usize, a + 8usize)
+        }
+    }
+}
+
+/// Turn vertices about a line through `pivot` along `axis`.
+pub fn swing(mut v: [f32], first: usize, last: usize, pivot: vec3, axis: vec3, angle: f32) {
+    let c = angle.cos()
+    let s = angle.sin()
+    for i in first..last {
+        let k = i * 10usize
+        for j in 0usize..2usize {
+            let from = k + j * 3usize
+            let base = if j == 0usize {
+                pivot
+            } else {
+                vec3(0.0)
+            }
+            let q = vec3(v[from], v[from + 1usize], v[from + 2usize]) - base
+            let turned = q * c + cross(axis, q) * s + axis * (dot(axis, q) * (1.0 - c)) + base
+            v[from] = turned.x
+            v[from + 1usize] = turned.y
+            v[from + 2usize] = turned.z
+        }
+    }
+}
+
+/// The other hand of a thing: left and right change places.
+pub fn mirror(mut v: [f32], first: usize, last: usize) {
+    for i in first..last {
+        v[i * 10usize] = 1.0 - v[i * 10usize]
+        v[i * 10usize + 3usize] = -v[i * 10usize + 3usize]
+    }
+}

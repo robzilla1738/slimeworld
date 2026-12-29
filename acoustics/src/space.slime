@@ -1,0 +1,458 @@
+//! Where a sound is and what the place does to it. Each source reaches the
+//! two ears along its own path: later and duller with distance, later again
+//! and shadowed at the far ear, coloured by the outer ear, and muffled by
+//! rock. What it sends into the surroundings returns as the room.
+
+use crate.signal.{BLOCK, dull, ease, ramp}
+
+const SPEED: f32 = 343.0
+
+const HEAD: f32 = 0.0875
+
+/// The listener as heard, following the stage without steps.
+@copy
+pub struct Ear {
+    pub at: vec3,
+    pub front: vec2,
+    /// Height of the ground under the listener.
+    pub floor: f32,
+    pub burial: f32,
+    pub canopy: f32,
+    pub submerged: f32,
+    pub vault: f32,
+}
+
+@copy
+pub struct Source {
+    pub at: vec3,
+    /// Metres within which the source stops growing louder. Large bodies
+    /// and loud, distributed sounds carry further.
+    pub reach: f32,
+    pub gain: f32,
+    /// How much of it the surroundings pick up.
+    pub spill: f32,
+    primed: bool,
+    level: vec2,
+    lag: vec2,
+    bright: vec2,
+    cut: f32,
+    rear: f32,
+    notch: f32,
+    hall: f32,
+    far: f32,
+    air: vec2,
+    shelf: f32,
+    shade: vec2,
+    past: [f32; 128],
+    /// Last output, for fading out a voice that is cut short.
+    pub last: vec2,
+    /// Recent loudness at the ear.
+    pub heard: f32,
+}
+
+pub struct Bus {
+    pub left: [f32; 128],
+    pub right: [f32; 128],
+    pub hall_left: [f32; 128],
+    pub hall_right: [f32; 128],
+    pub valley: [f32; 128],
+}
+
+pub fn clear(mut b: Bus) {
+    for i in 0usize..BLOCK {
+        b.left[i] = 0.0
+        b.right[i] = 0.0
+        b.hall_left[i] = 0.0
+        b.hall_right[i] = 0.0
+        b.valley[i] = 0.0
+    }
+}
+
+pub fn source(at: vec3, gain: f32, reach: f32, spill: f32) -> Source {
+    Source {
+        at,
+        reach,
+        gain,
+        spill,
+        primed: false,
+        level: vec2(0.0),
+        lag: vec2(0.0),
+        bright: vec2(0.0),
+        cut: 1.0,
+        rear: 1.0,
+        notch: 3.0,
+        hall: 0.0,
+        far: 0.0,
+        air: vec2(0.0),
+        shelf: 0.0,
+        shade: vec2(0.0),
+        past: [0.0; 128],
+        last: vec2(0.0),
+        heard: 0.0,
+    }
+}
+
+pub fn attenuation(distance: f32, reach: f32) -> f32 {
+    (1.0 + reach) / (max(distance, 0.18) + reach)
+}
+
+pub fn travel(ear: Ear, at: vec3) -> f32 {
+    (at - ear.at).len() / SPEED
+}
+
+/// Rock between the source and the listener, from 0 to 1. The stage only
+/// describes the ground at the listener, so judge by angle: anything steeply
+/// below that ground is in a passage, and anything above a buried listener's
+/// roof is outside.
+fn rock(ear: Ear, at: vec3) -> f32 {
+    let away = (at.xz - ear.at.xz).len()
+    let under = ramp(0.7, 3.6, ear.floor - at.y - 0.95 * away) * (1.0 - ear.burial)
+    let over = ramp(1.8, 5.5, at.y - ear.at.y - 0.5 * away) * ear.burial * (1.0 - ear.vault)
+    max(under, over)
+}
+
+fn delayed(line: [f32], i: usize, lag: f32) -> f32 {
+    let whole = lag.trunc_i32()
+    let t = lag - whole.to_f32()
+    let k = i - whole.to_usize()
+    let a = line[k + 1usize]
+    let b = line[k]
+    let c = line[k - 1usize]
+    let d = line[k - 2usize]
+    // Hermite interpolation keeps moving sources bright and free of zipper.
+    let slope = 0.5 * (c - a)
+    let bend = a - 2.5 * b + 2.0 * c - 0.5 * d
+    b + t * (slope + t * (bend + t * (1.5 * (b - c) + 0.5 * (d - a))))
+}
+
+fn hear(line: [f32], lags: vec2, bright: vec2, level: vec2, notch: f32, corner: f32, mut shade: f32, mut out: [f32]) {
+    let step = 1.0 / out.len().to_f32()
+    let mut low = shade
+    for i in 0usize..out.len() {
+        let u = i.to_f32() * step
+        let lag = lags.x + (lags.y - lags.x) * u
+        let k = BLOCK + i
+        // The fold of the outer ear adds a faint, slightly later copy.
+        let x = 0.8 * delayed(line, k, lag) + 0.2 * delayed(line, k, lag + notch)
+        low += (x - low) * corner
+        let edge = bright.x + (bright.y - bright.x) * u
+        out[i] += (low + (x - low) * edge) * (level.x + (level.y - level.x) * u)
+    }
+    shade = low
+}
+
+/// Carry one dry block to both ears and into the room. `dry` is consumed.
+pub fn place(mut s: Source, ear: Ear, mut dry: [f32], mut bus: Bus, dt: f32) {
+    let n = dry.len()
+    let span = n.to_f32() * dt
+    let to = s.at - ear.at
+    let distance = to.len()
+    let aim = to / max(distance, 0.02)
+    // A sound inside the head has no direction.
+    let focus = ramp(0.05, 0.4, distance)
+    let side = clamp(aim.z * ear.front.x - aim.x * ear.front.y, -1.0, 1.0) * focus
+    let ahead = (aim.x * ear.front.x + aim.z * ear.front.y) * focus
+    let high = aim.y * focus
+    let wall = rock(ear, s.at)
+    let near = side * HEAD
+    let gain = s.gain * (1.0 - 0.86 * wall)
+    let left = sqrt(max(0.0, distance * distance + 2.0 * distance * near + HEAD * HEAD))
+    let right = sqrt(max(0.0, distance * distance - 2.0 * distance * near + HEAD * HEAD))
+    // Water carries sound over four times faster and past the skull, so
+    // directions blur.
+    let dry_ears = 1.0 - 0.8 * ear.submerged
+    let level = vec2(attenuation(left, s.reach), attenuation(right, s.reach)) * gain * 0.92
+    let scale = min(HEAD / (SPEED * dt), 44.0) * dry_ears
+    let angle = asin(side)
+    let lag = vec2(path(-side, -angle), path(side, angle)) * scale + vec2(2.0)
+    // Sphere shadow after Brown and Duda.
+    let bright = vec2(shadow(-side, -angle), shadow(side, angle)) * dry_ears + vec2(1.0 - dry_ears)
+    // Air swallows treble with distance, leaves more so, and rock most.
+    let thick = max(distance, 1.0) * (1.0 + 1.6 * ear.canopy)
+    let open = min(19000.0, 6100.0 * pow(100.0 / thick, 0.62))
+    let cut = dull(mix(open, 330.0, sqrt(wall)), dt)
+    let rear = 1.0 - 0.42 * ramp(0.0, 0.9, -ahead) - 0.16 * ramp(0.3, 1.0, high)
+    let notch = clamp((0.000073 - 0.000031 * high) / dt, 1.0, 10.0)
+    let spread = gain * s.spill
+    let hall = spread * mix(1.0 / (1.0 + distance * 0.04), 0.4, ear.submerged)
+    let far = spread * (1.0 - wall) / (1.0 + distance / 170.0)
+    if !s.primed {
+        s.primed = true
+        s.level = level
+        s.lag = lag
+        s.bright = bright
+        s.cut = cut
+        s.rear = rear
+        s.notch = notch
+        s.hall = hall
+        s.far = far
+    }
+    let k = ease(span, 0.016)
+    let next_level = s.level + (level - s.level) * k
+    let next_lag = s.lag + (lag - s.lag) * k
+    let next_bright = s.bright + (bright - s.bright) * k
+    s.cut += (cut - s.cut) * k
+    s.rear += (rear - s.rear) * k
+    s.notch += (notch - s.notch) * k
+    let next_hall = s.hall + (hall - s.hall) * k
+    let next_far = s.far + (far - s.far) * k
+    let mut line = [0.0; 256]
+    for i in 0usize..BLOCK {
+        line[i] = s.past[i]
+    }
+    let corner = dull(2700.0, dt)
+    let step = 1.0 / n.to_f32()
+    let toward = 0.5 + 0.35 * side
+    for i in 0usize..n {
+        s.air = vec2(s.air.x + (dry[i] - s.air.x) * s.cut, s.air.y)
+        s.air = vec2(s.air.x, s.air.y + (s.air.x - s.air.y) * s.cut)
+        s.shelf += (s.air.y - s.shelf) * corner
+        line[BLOCK + i] = s.shelf + (s.air.y - s.shelf) * s.rear
+        let u = i.to_f32() * step
+        let send = s.air.y * (s.hall + (next_hall - s.hall) * u)
+        bus.hall_left[i] += send * (1.0 - toward)
+        bus.hall_right[i] += send * toward
+        bus.valley[i] += s.air.y * (s.far + (next_far - s.far) * u)
+    }
+    let split = dull(1248.0, dt)
+    let before = vec2(bus.left[n - 1usize], bus.right[n - 1usize])
+    hear(line, vec2(s.lag.x, next_lag.x), vec2(s.bright.x, next_bright.x), vec2(s.level.x, next_level.x), s.notch, split, mut s.shade.x, mut bus.left[0usize..n])
+    hear(line, vec2(s.lag.y, next_lag.y), vec2(s.bright.y, next_bright.y), vec2(s.level.y, next_level.y), s.notch, split, mut s.shade.y, mut bus.right[0usize..n])
+    s.last = vec2(bus.left[n - 1usize], bus.right[n - 1usize]) - before
+    s.level = next_level
+    s.lag = next_lag
+    s.bright = next_bright
+    s.hall = next_hall
+    s.far = next_far
+    let mut power = 0.0
+    for i in 0usize..n {
+        power += line[BLOCK + i] * line[BLOCK + i]
+    }
+    s.heard = max(sqrt(power * step) * max(s.level.x, s.level.y), s.heard * 0.94)
+    for i in 0usize..BLOCK {
+        s.past[i] = line[n + i]
+    }
+}
+
+// Extra path around a rigid sphere, in head radii, from the nearest point.
+fn path(side: f32, angle: f32) -> f32 {
+    if side > 0.0 {
+        1.0 - side
+    } else {
+        1.0 - angle
+    }
+}
+
+fn shadow(side: f32, angle: f32) -> f32 {
+    // Zero on the source's own side and pi behind the head.
+    let turn = 1.57079633 - angle
+    1.05 + 0.95 * cos(turn * 1.2)
+}
+
+// Eight unequal paths feed each other through an orthogonal matrix, so the
+// echoes thicken without favouring a pitch. Wall losses set the decay and
+// absorption darkens it.
+const NEAR: vec4 = vec4(0.0199, 0.0273, 0.0358, 0.0507)
+
+const DEEP: vec4 = vec4(0.0234, 0.0311, 0.0421, 0.0629)
+
+/// Seconds until a ridge answers, its bearing and how much it returns.
+const RIDGES: [vec3; 6] = [vec3(0.39, 0.35, 0.8), vec3(0.72, -1.05, 0.66), vec3(1.09, 2.0, 0.58), vec3(1.53, -2.5, 0.4), vec3(2.02, 0.95, 0.33), vec3(2.56, -1.7, 0.21)]
+
+pub struct Room {
+    walls: [vec4; 4096],
+    vaults: [vec4; 4096],
+    near: vec4,
+    deep: vec4,
+    grit: [vec2; 1024],
+    dust: [vec2; 1024],
+    cursor: usize,
+    drift: f32,
+    floor: vec2,
+    ceiling: vec2,
+    valley: [f32; 131072],
+    slope: usize,
+    dusk: vec4,
+    night: vec4,
+    haze: [vec2; 2048],
+    mist: [vec2; 1024],
+    deaf: vec4,
+}
+
+fn losses(length: vec4, decay: f32) -> vec4 {
+    let k = -6.9078 / decay
+    vec4(exp(k * length.x), exp(k * length.y), exp(k * length.z), exp(k * length.w))
+}
+
+fn turn(v: vec4) -> vec4 {
+    let a = v.x + v.y
+    let b = v.x - v.y
+    let c = v.z + v.w
+    let d = v.z - v.w
+    vec4(a + c, b + d, a - c, b - d)
+}
+
+fn smear(mut line: [vec2], at: usize, x: vec2, lags: vec2, k: f32) -> vec2 {
+    let mask = line.len() - 1usize
+    let old = vec2(line[at + line.len() - lags.x.trunc_i32().to_usize() & mask].x, line[at + line.len() - lags.y.trunc_i32().to_usize() & mask].y)
+    let fed = x + old * k
+    line[at & mask] = fed
+    old - fed * k
+}
+
+/// Return what the surroundings send back. Forest, mine and vault are one
+/// set of paths with different losses, so walking between them never jumps.
+pub fn resound(mut r: Room, ear: Ear, mut bus: Bus, n: usize, dt: f32) {
+    let rock = ear.burial
+    let wood = ear.canopy * (1.0 - rock)
+    let wet = ear.submerged
+    let decay = mix(mix(mix(0.42, 1.4, wood), mix(1.35, 3.3, ear.vault), rock), 0.7, wet)
+    let loud = mix(mix(0.012 + 0.052 * wood, mix(0.15, 0.19, ear.vault), rock), 0.1, wet)
+    let shine = dull(mix(mix(3300.0, mix(4300.0, 5200.0, ear.vault), rock), 900.0, wet), dt)
+    let thin = dull(mix(290.0, 28.0, rock), dt)
+    let top = dull(mix(3600.0, 9500.0, rock), dt)
+    let unit = min(1.0 / dt, 62000.0)
+    let near_loss = losses(NEAR, decay) * 0.35355339
+    let deep_loss = losses(DEEP, decay) * 0.35355339
+    let near_lag = NEAR * unit
+    let deep_lag = DEEP * unit
+    let first = vec2(0.00671, 0.00593) * unit
+    let second = vec2(0.01091, 0.01217) * unit
+    r.drift += n.to_f32() * dt * 0.27
+    r.drift -= floor(r.drift)
+    let sway = 5.0 + 5.0 * vec2(sin(6.2831853 * r.drift), cos(6.2831853 * r.drift))
+    for i in 0usize..n {
+        let c = r.cursor
+        let x = vec2(bus.hall_left[i], bus.hall_right[i])
+        r.floor = r.floor + (x - r.floor) * thin
+        r.ceiling = r.ceiling + (x - r.floor - r.ceiling) * top
+        let send = smear(mut r.dust, c, smear(mut r.grit, c, r.ceiling, first, 0.62), second, 0.58)
+        let near = vec4(gliding(r.walls, c, near_lag.x + sway.x).x, fixed(r.walls, c, near_lag.y).y, fixed(r.walls, c, near_lag.z).z, fixed(r.walls, c, near_lag.w).w)
+        let deep = vec4(fixed(r.vaults, c, deep_lag.x).x, fixed(r.vaults, c, deep_lag.y).y, gliding(r.vaults, c, deep_lag.z + sway.y).z, fixed(r.vaults, c, deep_lag.w).w)
+        r.near = r.near + (near * near_loss - r.near) * shine
+        r.deep = r.deep + (deep * deep_loss - r.deep) * shine
+        r.walls[c] = turn(r.near + r.deep) + vec4(send.x, -send.y, send.y, send.x)
+        r.vaults[c] = turn(r.near - r.deep) + vec4(send.y, send.x, -send.x, send.y)
+        r.cursor = c + 1usize & 4095usize
+        bus.left[i] += (near.x + near.z - deep.y + deep.w) * loud
+        bus.right[i] += (near.y - near.w + deep.x + deep.z) * loud
+    }
+    let open = (1.0 - rock) * (1.0 - wet) * (1.0 - 0.55 * wood)
+    answer(mut r, ear, mut bus, n, dt, open * 0.034)
+    if wet > 0.001 {
+        // The surface reflects nearly everything. What gets in is dull.
+        let corner = dull(18000.0 * exp(-3.75 * wet), dt)
+        let share = min(1.0, wet * 6.0)
+        for i in 0usize..n {
+            let x = vec2(bus.left[i], bus.right[i])
+            let a = r.deaf.xy + (x - r.deaf.xy) * corner
+            let b = r.deaf.zw + (a - r.deaf.zw) * corner
+            r.deaf = vec4(a, b)
+            let y = x + (b * (1.0 - 0.3 * wet) - x) * share
+            bus.left[i] = y.x
+            bus.right[i] = y.y
+        }
+    }
+}
+
+fn fixed(line: [vec4], c: usize, lag: f32) -> vec4 {
+    line[c + 4096usize - lag.trunc_i32().to_usize() & 4095usize]
+}
+
+fn gliding(line: [vec4], c: usize, lag: f32) -> vec4 {
+    let whole = lag.trunc_i32()
+    let t = lag - whole.to_f32()
+    let k = c + 4096usize - whole.to_usize()
+    line[k & 4095usize] * (1.0 - t) + line[k - 1usize & 4095usize] * t
+}
+
+// Ridges answer late, one by one, from fixed bearings. Rough faces smear
+// each answer and distance leaves only its body.
+fn answer(mut r: Room, ear: Ear, mut bus: Bus, n: usize, dt: f32, level: f32) {
+    let mut lags = [0usize; 6]
+    let mut pans = [vec2(0.0); 6]
+    for k in 0usize..6usize {
+        let ridge = RIDGES[k]
+        lags[k] = min(ridge.x / dt, 131000.0).trunc_i32().to_usize()
+        let side = ridge.y.cos() * ear.front.x + ridge.y.sin() * ear.front.y
+        pans[k] = vec2(0.5 - 0.38 * side, 0.5 + 0.38 * side) * (ridge.z * level)
+    }
+    let late = dull(1700.0, dt)
+    let later = dull(820.0, dt)
+    let first = vec2(0.0233, 0.0271) / dt
+    let second = vec2(0.0089, 0.0103) / dt
+    for i in 0usize..n {
+        let c = r.slope
+        r.valley[c] = bus.valley[i]
+        let mut near = vec2(0.0)
+        let mut far = vec2(0.0)
+        for k in 0usize..3usize {
+            near = near + pans[k] * r.valley[c + 131072usize - lags[k] & 131071usize]
+            far = far + pans[k + 3usize] * r.valley[c + 131072usize - lags[k + 3usize] & 131071usize]
+        }
+        r.slope = c + 1usize & 131071usize
+        let a = r.dusk.xy + (near - r.dusk.xy) * late
+        let b = r.dusk.zw + (a - r.dusk.zw) * late
+        r.dusk = vec4(a, b)
+        let d = r.night.xy + (far - r.night.xy) * later
+        let e = r.night.zw + (d - r.night.zw) * later
+        r.night = vec4(d, e)
+        let back = smear(mut r.mist, c, smear(mut r.haze, c, b + e, first, 0.55), second, 0.5)
+        bus.left[i] += back.x
+        bus.right[i] += back.y
+    }
+}
+
+test "a sound rushing past glides between frames" {
+    let dt = 1.0 / 48000.0
+    let ear = Ear {
+        at: vec3(0.0, 1.6, 0.0),
+        front: vec2(0.0, -1.0),
+        floor: 0.0,
+        burial: 0.0,
+        canopy: 0.0,
+        submerged: 0.0,
+        vault: 0.0,
+    }
+    let mut bus = Bus {
+        left: [0.0; 128],
+        right: [0.0; 128],
+        hall_left: [0.0; 128],
+        hall_right: [0.0; 128],
+        valley: [0.0; 128],
+    }
+    let mut s = source(vec3(-8.0, 1.6, -1.5), 1.0, 1.0, 1.0)
+    let mut phase = 0.0
+    let mut a = 0.0
+    let mut b = 0.0
+    let mut loudest = 0.0
+    let mut sharpest = 0.0
+    for k in 0usize..500usize {
+        // The game only moves things once every six blocks or so.
+        if k % 6usize == 0usize {
+            s.at = vec3(-8.0 + 12.0 * k.to_f32() * 128.0 * dt, 1.6, -1.5)
+        }
+        let mut dry = [0.0; 128]
+        for i in 0usize..128usize {
+            dry[i] = sin(phase)
+            phase += 6.2831853 * 1000.0 * dt
+            if phase > 6.2831853 {
+                phase -= 6.2831853
+            }
+        }
+        clear(mut bus)
+        place(mut s, ear, mut dry[0usize..128usize], mut bus, dt)
+        for i in 0usize..128usize {
+            let x = bus.left[i]
+            if k > 1usize {
+                loudest = max(loudest, abs(x))
+                sharpest = max(sharpest, abs(x - 2.0 * b + a))
+            }
+            a = b
+            b = x
+        }
+    }
+    // A pure tone bends by at most the square of its angular step.
+    assert loudest > 0.2
+    assert sharpest < loudest * 0.0185
+}

@@ -1,0 +1,10 @@
+//! The light of lamps and fires as the ground and the pieces receive it.
+
+use crate.{Frame, lamplight}
+
+/// Lamp light at a surface, and in `w` the share of the open sky it sees.
+/// `index` names the brick of each chunk, `bricks` holds their light. Read
+/// both without automatic levels, since some callers sit inside a branch.
+pub fn received(f: Frame, p: vec3, n: vec3, index: texture2d<f32>, bricks: texture2d<f32>, linear: sampler) -> vec4 {
+    vec4(lamplight(f, p), 1.0)
+}

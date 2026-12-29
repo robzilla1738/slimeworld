@@ -1,0 +1,150 @@
+//! Doors, furniture and stations, and the goods a pack holds.
+
+use sandbox.piece.{item, open}
+
+use sandbox.catalogue.{
+    BARREL,
+    BED,
+    BENCH,
+    CAIRN,
+    CASEMENT,
+    CHAIR,
+    CHEST,
+    CHIMNEY,
+    CRATE,
+    FENCE,
+    FIELD_GATE,
+    FLOWERS,
+    FLOWER_POT,
+    FURNACE,
+    GLAZED_DOOR,
+    HANGING,
+    HEARTH,
+    LADDER,
+    LOOM,
+    MOUNTED_FISH,
+    PLANK_DOOR,
+    RACK,
+    RUG,
+    SETTLE,
+    SHELF,
+    SHUTTERS,
+    TABLE,
+    TRAPDOOR,
+    TUB,
+    WEATHERVANE,
+}
+
+use crate.masonry.{plain}
+
+use crate.mesh.{Mesh, crate_box, planter, rails, workbench}
+
+use crate.turning.{Stand, spin}
+
+pub mod joinery
+
+mod doors
+
+mod room
+
+mod works
+
+mod goods
+
+/// Set in `Stand.joins` while a leaf or a lid is on its way. The chunk then
+/// shows the frame alone.
+pub const MOVING: u32 = 0x80000000
+
+/// A door, a shutter or a lid on its way, without its frame. `turned` is how
+/// far open it is, from zero to one.
+pub fn leaf(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, turned: f32) {
+    let first = m.vertex
+    made(mut v, mut ids, mut m, s, 1u32, turned, false)
+    set_down(mut v, first, m.vertex, s)
+}
+
+// From the cell of its own to where the piece stands.
+fn set_down(mut v: [f32], first: usize, last: usize, s: Stand) {
+    for i in first..last {
+        v[i * 10usize] += s.foot.x
+        v[i * 10usize + 1usize] += s.foot.y
+        v[i * 10usize + 2usize] += s.foot.z
+    }
+    // Tables and rugs are laid out along the axes of the world.
+    if item(s.look) != TABLE && item(s.look) != RUG {
+        spin(mut v, first, last, s)
+    }
+}
+
+/// One piece of furniture. `level` is 1 near the eye and 3 far away.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, level: u32) {
+    let fine = level < 3u32
+    let c = s.foot + vec3(0.5, 0.0, 0.5)
+    let first = m.vertex
+    let id = item(s.look)
+    match id {
+        FENCE => {
+            rails(mut v, mut ids, mut m, c, s.spread, s.shade, fine, false)
+            return
+        },
+        CRATE => crate_box(mut v, mut ids, mut m, c, s.shade, fine),
+        FLOWERS => planter(mut v, mut ids, mut m, c, s.shade, s.seed, fine),
+        BENCH => workbench(mut v, mut ids, mut m, c, s.shade, fine, false),
+        PLANK_DOOR..=TUB => {
+            if level == 3u32 {
+                plain(mut v, mut ids, mut m, s.look, s.joins, s.foot, 0u32, s.shade, level)
+                return
+            }
+            let turned = if s.joins & MOVING != 0u32 {
+                -1.0
+            } else if open(s.look) {
+                1.0
+            } else {
+                0.0
+            }
+            made(mut v, mut ids, mut m, s, level, turned, true)
+            set_down(mut v, first, m.vertex, s)
+            return
+        },
+        _ => {
+            goods.mesh(mut v, mut ids, mut m, s.look)
+            return
+        },
+    }
+    spin(mut v, first, m.vertex, s)
+}
+
+// Built about the lower corner of its cell. Below zero `ajar` leaves out what
+// turns, without `still` only that is built.
+fn made(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Stand, level: u32, ajar: f32, still: bool) {
+    let fine = level == 1u32
+    match item(s.look) {
+        PLANK_DOOR => doors.door(mut v, mut ids, mut m, s, false, ajar, still, fine),
+        GLAZED_DOOR => doors.door(mut v, mut ids, mut m, s, true, ajar, still, fine),
+        FIELD_GATE => doors.gate(mut v, mut ids, mut m, s, ajar, still, fine),
+        TRAPDOOR => doors.trapdoor(mut v, mut ids, mut m, s, ajar, fine),
+        SHUTTERS => doors.shutters(mut v, mut ids, mut m, s, ajar, fine),
+        CASEMENT => doors.casement(mut v, mut ids, mut m, s, ajar, still, fine),
+        LADDER => room.ladder(mut v, mut ids, mut m, s, fine),
+        TABLE => room.table(mut v, mut ids, mut m, s, fine),
+        CHAIR => room.chair(mut v, mut ids, mut m, s, fine),
+        SETTLE => room.settle(mut v, mut ids, mut m, s, fine),
+        BED => room.bed(mut v, mut ids, mut m, s, fine),
+        SHELF => room.shelf(mut v, mut ids, mut m, s, fine),
+        CHEST => room.chest(mut v, mut ids, mut m, s, ajar, still, fine),
+        BARREL => room.barrel(mut v, mut ids, mut m, s, fine),
+        RUG => room.rug(mut v, mut ids, mut m, s, fine),
+        HANGING => room.hanging(mut v, mut ids, mut m, s, fine),
+        FLOWER_POT => room.pot(mut v, mut ids, mut m, s, fine),
+        HEARTH => works.hearth(mut v, mut ids, mut m, s, fine),
+        CHIMNEY => works.chimney(mut v, mut ids, mut m, s, level),
+        MOUNTED_FISH => room.plaque(mut v, mut ids, mut m, s, fine),
+        WEATHERVANE => room.weathervane(mut v, mut ids, mut m, s, fine),
+        CAIRN => room.cairn(mut v, mut ids, mut m, s, fine),
+        FURNACE => works.furnace(mut v, mut ids, mut m, s, fine),
+        LOOM => works.loom(mut v, mut ids, mut m, s, fine),
+        RACK => works.rack(mut v, mut ids, mut m, s, fine),
+        TUB => works.tub(mut v, mut ids, mut m, s, fine),
+        _ => {},
+    }
+}

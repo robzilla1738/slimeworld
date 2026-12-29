@@ -1,0 +1,229 @@
+//! What a survivor does besides building: the recipe kept in sight, chests
+//! that open before their page does, and doors on their way.
+
+use sandbox.{Game, Input, Tree}
+
+use sandbox.catalogue.{is, BENCH, CHEST, CRATE, FIRE, FLOWERS, FURNACE, LOOM, OPENS, RACK, TUB}
+
+use sandbox.furnish.{lift, HAND}
+
+use sandbox.game.{ground}
+
+use sandbox.growth.{grow}
+
+use sandbox.hinges.{turn, way}
+
+use sandbox.piece.{at, item, open}
+
+use sandbox.nature.{plot}
+
+use sandbox.recipes.{COUNT}
+
+use sandbox.yields.{woolly}
+
+use crate.furniture.{leaf}
+
+use crate.furniture.joinery.{felt, lump}
+
+use crate.mesh.{Mesh}
+
+use crate.moment.{Moment}
+
+use crate.pack.{reminder}
+
+use crate.pack.book.{learn, Book}
+
+use crate.paint.{rect, text, INK, WHITE}
+
+use crate.panels.{Hud, CRAFT}
+
+use crate.sound.{Sound}
+
+use crate.valley.{hash}
+
+use crate.weather.{climate}
+
+use crate.yard.{standing}
+
+/// What the hand does to a chest or a station: nothing, a lid on its way up,
+/// a page that may open now.
+const IDLE: i32 = 0
+
+const RISING: i32 = 1
+
+const ASKED: i32 = 2
+
+/// Seconds a lid rises before the page opens.
+const RISE: f32 = 0.3
+
+pub struct Shop {
+    pub book: Book,
+    pub state: i32,
+    /// The chest whose lid is up.
+    pub chest: u32,
+    pub wait: f32,
+    /// The button that places was already down.
+    pub pressing: bool,
+}
+
+const E: i32 = 69
+
+const N: i32 = 78
+
+// Whether what is aimed at opens a page and is within the reach of a hand.
+fn opens(g: Game) -> bool {
+    match g.hit {
+        CRATE | CHEST | FIRE | FLOWERS | BENCH | FURNACE | LOOM | RACK | TUB => (g.target - g.eye).len() <= HAND,
+        _ => false,
+    }
+}
+
+/// Runs once a frame before the world moves. It may take buttons away from
+/// `input`. Returns a notice, or zero.
+pub fn step(mut s: Shop, mut g: Game, h: [f32], trees: [Tree], mut input: Input, keys: [f32], now: Moment, mut sound: Sound) -> i32 {
+    turn(mut g.hinges, mut g.pieces, now.dt)
+    g.growth.rain = climate(now.time, g.realm, 0.0).storm
+    if grow(mut g.growth, now.dt) {
+        g.revision += 1
+    }
+    // The page was open since the world last moved.
+    if s.state == ASKED && !s.book.fresh {
+        lift(mut g, s.chest, false)
+        s.state = IDLE
+    }
+    s.book.fresh = true
+    learn(mut s.book, g)
+    if keys[(128 + N).to_usize()] > 0.0 {
+        s.book.pinned = 0
+    }
+    if s.state == RISING {
+        s.wait -= now.dt
+        if s.wait <= 0.0 {
+            s.state = ASKED
+        }
+    }
+    // Crouching sets a piece down against it instead.
+    let ask = input.place && !s.pressing && !input.down || keys[(128 + E).to_usize()] > 0.0 && g.hit == CHEST
+    if s.state == IDLE && ask && opens(g) {
+        s.state = ASKED
+        if g.hit == CHEST {
+            s.chest = g.object.to_u32()
+            lift(mut g, s.chest, true)
+            s.state = RISING
+            s.wait = RISE
+        }
+    }
+    s.pressing = input.place
+    if s.state != IDLE {
+        input.place = false
+    }
+    0
+}
+
+/// What its notices say. Its own numbers are 3700 to 3799.
+pub fn says(id: i32) -> str {
+    ""
+}
+
+/// Drawn over the world, below the hotbar.
+pub fn overlay(mut p: Hud, mut q: [f32], s: Shop, g: Game) {
+    if s.state == ASKED {
+        p.command = CRAFT
+    }
+    let low = p.w < 720.0 || p.h < 520.0
+    if !g.creative && !(low && p.touch) {
+        reminder(mut q, s.book, g, if low {
+            14.0
+        } else {
+            28.0
+        }, if low {
+            106.0
+        } else {
+            136.0
+        })
+    }
+    if g.hit != CRATE && opens(g) && g.progress == 0.0 && !p.touch {
+        let x = p.w * 0.5
+        let y = p.h * 0.5
+        rect(mut q, x - 70.0, y + 22.0, 140.0, 27.0, 8.0, INK, 0.74, 0.0)
+        text(mut q, x, y + 35.0, 12.0, 620, 0, WHITE, match g.hit {
+            CHEST => "E    Open chest",
+            FLOWERS => "E    See what grows",
+            _ => "E    Make things here",
+        })
+    }
+}
+
+/// Added to the meshes that are built anew each frame.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Shop, g: Game, h: [f32], time: f32) {
+    for i in 0usize..g.hinges.count {
+        let cell = g.hinges.cells[i]
+        let look = at(g.pieces, cell)
+        if !is(item(look), OPENS) {
+            continue
+        }
+        let gone = way(g.hinges, i)
+        leaf(mut v, mut ids, mut m, standing(g, h, cell, look), if open(look) {
+            gone
+        } else {
+            1.0 - gone
+        })
+    }
+    if g.realm != 1 && g.depth <= 1.0 {
+        fleece(mut v, mut ids, mut m, g, h)
+    }
+}
+
+// The wool that hangs on bushes near enough to notice.
+fn fleece(mut v: [f32], mut ids: [u32], mut m: Mesh, g: Game, h: [f32]) {
+    let origin = vec2(g.eye.x.floor(), g.eye.z.floor())
+    for i in 0usize..2401usize {
+        let grid = origin + vec2((i % 49usize).to_f32(), (i / 49usize).to_f32()) - vec2(24.0)
+        if max(abs(grid.x), abs(grid.y)) > 190.0 || !woolly(g, grid) {
+            continue
+        }
+        let seed = plot(grid)
+        let q = grid + vec2(hash(seed), hash(seed + 1u32))
+        let y = ground(h, q.x, q.y)
+        if y < 0.3 {
+            continue
+        }
+        // Small locks, a few to a twig.
+        for j in 0usize..18usize {
+            let k = seed + (j / 3usize).to_u32() * 37u32
+            let l = seed + j.to_u32() * 59u32
+            let a = 6.28 * hash(k + 1u32)
+            let twig = vec3(q.x + 0.33 * a.cos(), y + 0.22 + 0.42 * hash(k + 2u32), q.y + 0.33 * a.sin())
+            let off = vec3(hash(l + 4u32), hash(l + 5u32), hash(l + 6u32)) - vec3(0.5)
+            let size = 0.017 + 0.019 * hash(l + 7u32)
+            lump(mut v, mut ids, mut m, twig + off * vec3(0.07, 0.09, 0.07), vec3(size, size * 0.9, size), 1.0, 0.55, l, felt(0, 1.25), false)
+        }
+    }
+}
+
+/// Whether it wants a key or the wheel for itself in this frame, by its code.
+/// The game then leaves it alone. Asked only while the world is shown.
+pub fn claims(s: Shop, g: Game, key: i32) -> bool {
+    key == E && g.hit == CHEST && opens(g)
+}
+
+/// The player has come to another region: let go of everything that belongs to
+/// a place.
+pub fn leave(mut s: Shop) {
+    s.state = IDLE
+}
+
+/// Sixty-four words of the save. Whatever they hold, `restore` must cope.
+pub fn keep(s: Shop, mut words: [u32]) {
+    words[0] = s.book.pinned.to_u32()
+    for i in 0usize..s.book.seen.len() {
+        words[1usize + i] = s.book.seen[i]
+    }
+}
+
+pub fn restore(mut s: Shop, words: [u32]) {
+    s.book.pinned = min(words[0], COUNT.to_u32()).to_i32()
+    for i in 0usize..s.book.seen.len() {
+        s.book.seen[i] = words[1usize + i]
+    }
+}

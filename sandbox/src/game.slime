@@ -1,0 +1,602 @@
+//! The state of the simulation and what every other part needs of it.
+//! Distances are metres and positive yaw turns right from north (-Z).
+
+use crate.piece.{Pieces, empty as bare, corner, item, spot, NOWHERE}
+
+use crate.catalogue.{slot}
+
+use crate.holds.{Vaults, empty as vaultless}
+
+use crate.growth.{wild, Growth}
+
+use crate.hinges.{Hinges, still}
+
+use crate.lamps.{Lamps, empty as unlit}
+
+use crate.journal.{Journal, empty as unwritten}
+
+use crate.volume.{Volume, empty as calm, ground as surface}
+
+use crate.belt.{held, held_item, valid_slot}
+
+/// Highest the feet can rise, in metres above the lake.
+pub const SKY: f32 = 420.0
+
+pub const PLACED: i32 = 1
+
+pub const TAKEN: i32 = 2
+
+pub const OPENED: i32 = 3
+
+pub const SHUT: i32 = 4
+
+pub const LIT_UP: i32 = 5
+
+pub const PUT_OUT: i32 = 6
+
+pub const EYE: f32 = 1.68
+
+pub const BODY: f32 = 1.8
+
+pub const WIDTH: f32 = 0.29
+
+pub const EDGE: f32 = 191.65
+
+pub const SOIL: i32 = -1
+
+pub const TREE: i32 = -2
+
+pub const ROCK: i32 = -3
+
+pub const MAX_STOCK: i32 = 999999
+
+pub const IDLE: i32 = 0
+
+pub const WAIT_RELEASE: i32 = 3
+
+@copy
+pub struct Tree {
+    pub x: f32,
+    pub z: f32,
+    pub height: f32,
+    pub cut: bool,
+}
+
+/// The lower corner of a one-metre building cell.
+@copy
+pub struct Block {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub kind: i32,
+    /// Item, turn, state and colour, as `piece` packs them. Zero is no piece.
+    pub look: u32,
+}
+
+/// Eight sides with four vertices each, then a shared crown point.
+@copy
+pub struct Boulder {
+    pub id: i32,
+    pub center: vec3,
+    pub size: f32,
+    pub points: [vec3; 33],
+}
+
+@copy
+pub struct Input {
+    pub strafe: f32,
+    pub forward: f32,
+    pub look_x: f32,
+    pub look_y: f32,
+    pub jump: bool,
+    pub sprint: bool,
+    pub down: bool,
+    pub mine: bool,
+    pub place: bool,
+    pub fly: bool,
+    pub home: bool,
+    pub select: i32,
+    pub craft: i32,
+    /// Make as many as the pack allows.
+    pub batch: bool,
+    /// Turn the piece in the hand by a quarter, or turn it over.
+    pub turn: bool,
+    pub flip: bool,
+    /// Step to another shape of the material in the hand.
+    pub shape: i32,
+    /// Take the piece aimed at into the hand.
+    pub copy: bool,
+    pub undo: bool,
+    pub redo: bool,
+    /// The other row of the hotbar, and empty hands.
+    pub row: bool,
+    pub stow: bool,
+}
+
+pub struct Game {
+    pub region_x: i32,
+    pub region_z: i32,
+    pub cuts: Volume,
+    pub realm: i32,
+    pub depth: f32,
+    pub offset: vec2,
+    pub eye: vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub flying: bool,
+    pub gliding: bool,
+    pub swimming: bool,
+    pub grounded: bool,
+    pub creative: bool,
+    /// Crouched and moving quietly.
+    pub sneaking: bool,
+    /// How far the player can be heard, from 0 (still) to 1 (sprinting, mining).
+    pub noise: f32,
+    /// How hard the player has been working, from 0 to 1.
+    pub exertion: f32,
+    /// Surface under the last footfall, in the numbering of the `cues` package.
+    pub surface: i32,
+    /// Phase of the stride in radians. The right foot lands at 0 and the left
+    /// at pi. In the water a full turn is one stroke.
+    pub gait: f32,
+    /// The foot that landed during this tick, 1 right and -1 left.
+    pub step: i32,
+    /// Impact speed of a landing during this tick, in metres per second.
+    pub landed: f32,
+    /// Strength of a splash during this tick, from 0 to 1.
+    pub splash: f32,
+    pub velocity: vec3,
+    /// The item in the hand, always that of the hotbar slot.
+    pub selected: i32,
+    /// Two rows of nine slots, packed by `place.held`.
+    pub belt: [u32; 18],
+    /// The slot in use. Empty hands keep it in mind as `-1 - slot`.
+    pub slot: i32,
+    /// What the pack holds, by `catalogue.slot`. Loose quarters of each
+    /// material lie in `scraps`.
+    pub stock: [i32; 320],
+    pub scraps: [i32; 64],
+    pub pieces: Pieces,
+    pub vaults: Vaults,
+    pub lamps: Lamps,
+    pub hinges: Hinges,
+    pub growth: Growth,
+    pub journal: Journal,
+    pub mill_clock: f32,
+    pub rocks: [Boulder; 128],
+    pub rock_count: usize,
+    pub rock_marks: [u32; 12288],
+    pub rock_id: i32,
+    pub rock_size: f32,
+    pub target: vec3,
+    pub normal: vec3,
+    pub origin: vec3,
+    pub hit: i32,
+    pub progress: f32,
+    pub ghost: Block,
+    /// Why nothing can be set where the player looks, as a notice.
+    pub refusal: i32,
+    /// What happened to pieces during this tick.
+    pub events: [Event; 16],
+    pub event_count: usize,
+    pub sound: i32,
+    pub revision: i32,
+    pub notice: i32,
+    pub gained: i32,
+    pub quantity: i32,
+    /// What came with the main good: pairs of an item and how many.
+    pub extras: [i32; 8],
+    pub strike: bool,
+    pub impact: vec3,
+    pub impact_normal: vec3,
+    pub impact_origin: vec3,
+    pub impact_size: f32,
+    pub mined: i32,
+    pub felled: i32,
+    /// How far a long flight has built up to its highest speed.
+    pub rush: f32,
+    pub tap: f32,
+    pub jump_down: bool,
+    pub crouch: vec2,
+    pub ledge: vec2,
+    pub grade: f32,
+    pub airborne: f32,
+    pub leapt: bool,
+    pub jump_held: bool,
+    pub jump_wish: f32,
+    pub idle: f32,
+    /// The cell of the piece aimed at, or the number of a tree or a rock.
+    pub object: i32,
+    pub cooldown: f32,
+    pub action: i32,
+    pub brush: vec3,
+    pub protect_ground: bool,
+}
+
+/// One change to a piece that others show or let be heard.
+@copy
+pub struct Event {
+    pub kind: i32,
+    pub cell: u32,
+    pub look: u32,
+}
+
+pub fn empty() -> Block {
+    Block { x: 0, y: 0, z: 0, kind: 0, look: 0u32 }
+}
+
+/// A piece in its cell.
+pub fn block(cell: u32, look: u32) -> Block {
+    if cell == NOWHERE {
+        return empty()
+    }
+    let s = spot(cell)
+    Block { x: s.x, y: s.y, z: s.z, kind: item(look), look }
+}
+
+pub fn announce(mut g: Game, kind: i32, cell: u32, look: u32) {
+    if g.event_count < g.events.len() {
+        g.events[g.event_count] = Event { kind, cell, look }
+        g.event_count += 1usize
+    }
+}
+
+pub fn vertex(x: i32, z: i32) -> usize {
+    ((z + 192) * 385 + x + 192).to_usize()
+}
+
+// Each word fits exactly in one binary32 save slot, including the high bit.
+pub fn mined(g: Game, id: i32) -> bool {
+    if id < 0 || id >= 294912 {
+        return false
+    }
+    let i = id.to_usize()
+    g.rock_marks[i / 24usize] & 1u32 << (i % 24usize).to_u32() != 0u32
+}
+
+// Two continuous axes let the ground and tree line blend across the passes.
+// The central band stays open around the lake and its two islands.
+pub fn climate(p: vec2) -> vec2 {
+    let reach = max(abs(p.x), abs(p.y))
+    if reach > 192.0 {
+        let x = p.x + 64.0 * sin(p.y * 0.0091)
+        let z = p.y + 81.0 * sin(p.x * 0.0072)
+        let u = 1.45 * sin(x * 0.0041 + z * 0.0026) + 0.46 * sin(z * 0.011)
+        let v = 1.32 * sin(z * 0.0059 - x * 0.0021) + 0.61 * cos(x * 0.015)
+        let far = vec2(clamp(u, -1.0, 1.0), clamp(v, -1.0, 1.0))
+        if reach > 302.0 {
+            return far
+        }
+        let t = (reach - 192.0) / 110.0
+        return basin_climate(p) + (far - basin_climate(p)) * (t * t * (3.0 - 2.0 * t))
+    }
+    basin_climate(p)
+}
+
+fn basin_climate(p: vec2) -> vec2 {
+    let x = p.x + 7.0 * sin(p.y * 0.051) + 3.0 * sin((p.x + p.y) * 0.079)
+    let z = p.y + 9.0 * sin(p.x * 0.04) + 3.0 * sin((p.y - p.x) * 0.085)
+    let side = clamp((abs(x) - 55.0) / 47.0, 0.0, 1.0)
+    let north = clamp((-z - 4.0) / 36.0, 0.0, 1.0)
+    let south = clamp((z - 45.0) / 51.0, 0.0, 1.0)
+    vec2(sign(x) * side * side * (3.0 - 2.0 * side), south * south * (3.0 - 2.0 * south) - north * north * (3.0 - 2.0 * north))
+}
+
+pub fn biome(p: vec2) -> i32 {
+    let c = climate(p)
+    if c.x < -0.5 {
+        return if c.y < -0.5 {
+            2
+        } else {
+            1
+        }
+    }
+    if c.x > 0.5 {
+        return if c.y < -0.5 {
+            3
+        } else {
+            5
+        }
+    }
+    if c.y > 0.5 {
+        4
+    } else {
+        0
+    }
+}
+
+// Clearings in the original seeded forest, overlooking the valleys to the north.
+pub fn region_center(id: i32) -> vec2 {
+    match id {
+        1 => vec2(-118.0, 29.0),
+        2 => vec2(-157.0, -107.0),
+        3 => vec2(119.0, -49.0),
+        4 => vec2(-19.0, 132.0),
+        5 => vec2(143.0, 65.0),
+        _ => vec2(0.0),
+    }
+}
+
+/// Interpolate on the exact triangle underfoot, including along the outer seam.
+pub fn ground(h: [f32], x: f32, z: f32) -> f32 {
+    surface(h, x, z)
+}
+
+pub fn anchor(h: [f32], x: i32, z: i32) -> f32 {
+    let i = vertex(x, z)
+    max(max(h[i], h[i + 1usize]), max(h[i + 385usize], h[i + 386usize]))
+}
+
+pub fn radius(t: Tree) -> f32 {
+    max(0.12, t.height * 0.018)
+}
+
+// A candidate horizontal step must leave a gap at least as tall as the player.
+pub fn vault(p: vec2) -> f32 {
+    let x = 0.08726646 * p.x + 0.24 * sin(0.047 * p.y)
+    let z = 0.08726646 * (p.y + 24.0) + 0.32 * sin(0.073 * p.x)
+    let dome = (0.5 + 0.5 * x.cos()) * (0.5 + 0.5 * z.cos())
+    let rib = 0.52 * sin(p.x * 0.37 + p.y * 0.13) + 0.44 * sin(p.y * 0.61 - p.x * 0.34)
+    8.7 + rib + dome * (19.0 + 4.8 * sin(p.x * 0.027 - p.y * 0.042))
+}
+
+pub fn roof(g: Game, p: vec2) -> f32 {
+    if g.realm == 1 {
+        vault(p) - 0.29
+    } else {
+        SKY + BODY
+    }
+}
+
+pub fn settle(mut g: Game) {
+    g.sneaking = false
+    g.noise = 0.0
+    g.gait = 0.0
+    g.crouch = vec2(0.0)
+    g.ledge = vec2(0.0)
+    g.grade = 0.0
+    g.airborne = 0.0
+    g.leapt = false
+    g.jump_held = false
+    g.jump_wish = 0.0
+    g.idle = 1.0
+}
+
+/// Do not let held controls start another stroke after a mode or menu change.
+pub fn interrupt(mut g: Game) {
+    g.progress = 0.0
+    g.cooldown = 0.0
+    g.strike = false
+    g.action = WAIT_RELEASE
+}
+
+pub fn clear_events(mut g: Game) {
+    g.sound = 0
+    g.notice = 0
+    g.gained = 0
+    g.quantity = 0
+    g.extras = [0; 8]
+    g.event_count = 0usize
+    g.strike = false
+    g.felled = -1
+    g.mined = -1
+    g.impact_size = 0.0
+    g.step = 0
+    g.landed = 0.0
+    g.splash = 0.0
+}
+
+pub fn distance_squared(g: Game, cell: u32) -> f32 {
+    (corner(cell) + vec3(0.5) - g.eye + vec3(0.0, 0.8, 0.0)).len_sq()
+}
+
+pub fn gather(mut g: Game, material: i32, amount: i32) {
+    g.quantity = amount
+    if !g.creative {
+        let i = slot(material)
+        g.quantity = min(amount, MAX_STOCK - g.stock[i])
+        g.stock[i] += g.quantity
+    }
+    g.gained = material
+}
+
+/// Something that comes with the main good. Creative carries nothing.
+pub fn bonus(mut g: Game, material: i32, amount: i32) {
+    if material == 0 || g.creative {
+        return
+    }
+    let i = slot(material)
+    let count = min(amount, MAX_STOCK - g.stock[i])
+    g.stock[i] += count
+    for k in 0usize..4usize {
+        let own = g.extras[k * 2usize]
+        if count > 0 && (own == 0 || own == material) {
+            g.extras[k * 2usize] = material
+            g.extras[k * 2usize + 1usize] += count
+            return
+        }
+    }
+}
+
+/// How much of a good came along in this tick.
+pub fn along(g: Game, material: i32) -> i32 {
+    for k in 0usize..4usize {
+        if g.extras[k * 2usize] == material {
+            return g.extras[k * 2usize + 1usize]
+        }
+    }
+    0
+}
+
+/// The hotbar slot in the hand. Empty hands hold nothing.
+pub fn in_hand(g: Game) -> u32 {
+    if g.slot < 0 {
+        0u32
+    } else {
+        g.belt[g.slot.to_usize()]
+    }
+}
+
+/// The slot under one of the keys 1 to 9 in the row in use.
+pub fn key_slot(g: Game, digit: i32) -> i32 {
+    let at = if g.slot < 0 {
+        -1 - g.slot
+    } else {
+        g.slot
+    }
+    at / 9 * 9 + digit - 1
+}
+
+pub fn grasp(mut g: Game, slot: i32) {
+    g.slot = slot
+    g.selected = held_item(in_hand(g))
+}
+
+/// Take a thing into the hand: from its slot if the hotbar has one, else into
+/// an empty slot, in the row in use if it can be. A full hotbar gives up the
+/// slot in use. Goods that no hand can hold change nothing.
+pub fn equip(mut g: Game, id: i32) {
+    if g.selected == id || !valid_slot(held(id, 0, 0, 0)) {
+        return
+    }
+    for i in 0usize..g.belt.len() {
+        if held_item(g.belt[i]) == id {
+            grasp(mut g, i.to_i32())
+            return
+        }
+    }
+    let first = key_slot(g, 1)
+    for i in 0..18 {
+        let at = (first + i) % 18
+        if g.belt[at.to_usize()] == 0u32 {
+            grasp(mut g, at)
+            break
+        }
+    }
+    take_up(mut g, held(id, 0, 0, 0))
+}
+
+/// Put something else into the slot in use. What no hand can hold stays out,
+/// for a save with it would be refused.
+pub fn take_up(mut g: Game, slot: u32) {
+    if !valid_slot(slot) {
+        return
+    }
+    let at = if g.slot < 0 {
+        -1 - g.slot
+    } else {
+        g.slot
+    }
+    g.belt[at.to_usize()] = slot
+    grasp(mut g, at)
+}
+
+pub fn fresh() -> Game {
+    Game {
+        region_x: 0,
+        region_z: 0,
+        cuts: calm(),
+        realm: 0,
+        depth: 0.0,
+        offset: vec2(0.0),
+        eye: vec3(0.0),
+        yaw: 0.0,
+        pitch: 0.0,
+        flying: false,
+        gliding: false,
+        swimming: false,
+        grounded: false,
+        creative: false,
+        sneaking: false,
+        noise: 0.0,
+        exertion: 0.0,
+        surface: 0,
+        gait: 0.0,
+        step: 0,
+        landed: 0.0,
+        splash: 0.0,
+        velocity: vec3(0.0),
+        selected: 0,
+        belt: [0u32; 18],
+        slot: 0,
+        stock: [0; 320],
+        scraps: [0; 64],
+        pieces: bare(),
+        vaults: vaultless(),
+        lamps: unlit(),
+        hinges: still(),
+        growth: wild(),
+        journal: unwritten(),
+        mill_clock: 0.0,
+        rocks: [Boulder { id: -1, center: vec3(0.0), size: 0.0, points: [vec3(0.0); 33] }; 128],
+        rock_count: 0usize,
+        rock_marks: [0u32; 12288],
+        rock_id: -1,
+        rock_size: 0.0,
+        target: vec3(0.0),
+        normal: vec3(0.0),
+        origin: vec3(0.0),
+        hit: 0,
+        progress: 0.0,
+        ghost: empty(),
+        refusal: 0,
+        events: [Event { kind: 0, cell: 0u32, look: 0u32 }; 16],
+        event_count: 0usize,
+        sound: 0,
+        revision: 0,
+        notice: 0,
+        gained: 0,
+        quantity: 0,
+        extras: [0; 8],
+        strike: false,
+        impact: vec3(0.0),
+        impact_normal: vec3(0.0),
+        impact_origin: vec3(0.0),
+        impact_size: 0.0,
+        mined: -1,
+        felled: -1,
+        rush: 0.0,
+        tap: 0.0,
+        jump_down: false,
+        crouch: vec2(0.0),
+        ledge: vec2(0.0),
+        grade: 0.0,
+        airborne: 0.0,
+        leapt: false,
+        jump_held: false,
+        jump_wish: 0.0,
+        idle: 0.0,
+        object: 0,
+        cooldown: 0.0,
+        action: IDLE,
+        brush: vec3(0.0),
+        protect_ground: false,
+    }
+}
+
+pub fn idle() -> Input {
+    Input {
+        strafe: 0.0,
+        forward: 0.0,
+        look_x: 0.0,
+        look_y: 0.0,
+        jump: false,
+        sprint: false,
+        down: false,
+        mine: false,
+        place: false,
+        fly: false,
+        home: false,
+        select: 0,
+        craft: -1,
+        batch: false,
+        turn: false,
+        flip: false,
+        shape: 0,
+        copy: false,
+        undo: false,
+        redo: false,
+        row: false,
+        stow: false,
+    }
+}

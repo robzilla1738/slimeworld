@@ -1,0 +1,139 @@
+//! Using what is aimed at: doors swing, lamps are lit and put out.
+
+use crate.game.{announce, fresh, EYE, Game, LIT_UP, OPENED, PUT_OUT, SHUT}
+
+use crate.piece.{at, far, item, key, lit, look as compose, open, LIT, NOWHERE, OPEN}
+
+use crate.catalogue.{
+    is,
+    BRAZIER,
+    CANDLES,
+    CANDLE_RING,
+    CHEST,
+    CRYSTAL_LAMP,
+    HEARTH,
+    LANTERN,
+    OPENS,
+    PLANK_DOOR,
+}
+
+use crate.shapes.{mate}
+
+use crate.hinges.{start}
+
+use crate.build.{alter, meets_body, partner, place, room}
+
+/// How near a hand has to be to use a thing.
+pub const HAND: f32 = 2.5
+
+fn swing(mut g: Game, h: [f32], cell: u32) -> bool {
+    let look = at(g.pieces, cell)
+    let other = partner(cell, look)
+    // A door waits for whoever stands in its way.
+    if meets_body(g, h, cell, look ^ OPEN) {
+        return false
+    }
+    alter(mut g, cell, look ^ OPEN)
+    start(mut g.hinges, cell)
+    let half = at(g.pieces, other)
+    if item(half) == item(look) {
+        alter(mut g, other, half ^ OPEN)
+        start(mut g.hinges, other)
+    }
+    true
+}
+
+/// Raise or lower the lid of a chest.
+pub fn lift(mut g: Game, cell: u32, up: bool) {
+    let look = at(g.pieces, cell)
+    if item(look) == CHEST && open(look) != up {
+        alter(mut g, cell, look ^ OPEN)
+        start(mut g.hinges, cell)
+        announce(mut g, if up {
+            OPENED
+        } else {
+            SHUT
+        }, cell, look ^ OPEN)
+    }
+}
+
+/// Whether a use of this piece does something.
+pub fn usable(look: u32) -> bool {
+    let id = item(look)
+    is(id, OPENS) && id != CHEST || id == HEARTH || id == BRAZIER || id == CANDLES || id == CANDLE_RING || id == LANTERN || id == CRYSTAL_LAMP
+}
+
+/// Use the piece in a cell. False when there is nothing to use.
+pub fn touch(mut g: Game, h: [f32], cell: u32) -> bool {
+    let look = at(g.pieces, cell)
+    if !usable(look) {
+        return false
+    }
+    let id = item(look)
+    if !is(id, OPENS) {
+        alter(mut g, cell, look ^ LIT)
+        announce(mut g, if lit(look) {
+            PUT_OUT
+        } else {
+            LIT_UP
+        }, cell, look ^ LIT)
+        return true
+    }
+    if !swing(mut g, h, cell) {
+        return true
+    }
+    announce(mut g, if open(look) {
+        SHUT
+    } else {
+        OPENED
+    }, cell, look ^ OPEN)
+    // Two doors side by side with their hinges apart move together.
+    let next = mate(g.pieces, cell, look)
+    if next != NOWHERE && open(at(g.pieces, next)) == open(look) {
+        swing(mut g, h, next)
+    }
+    true
+}
+
+test "doors open in pairs, wait for a body in the way and let one through" {
+    let mut g = fresh()
+    let h = [1.0; 148225]
+    g.eye = vec3(3.5, 1.0 + EYE, 3.5)
+    let left = key(0, 1, 0)
+    let right = key(1, 1, 0)
+    // Hinges apart: they swing as one.
+    place(mut g, left, compose(PLANK_DOOR, 6, 0, 0));
+    place(mut g, right, compose(PLANK_DOOR, 2, 0, 0));
+    assert g.pieces.count == 4usize && far(at(g.pieces, key(0, 2, 0)))
+    assert room(g, h, 0.5, 0.9, 1.0, true, 0.0).ceiling < 1000.0
+    assert touch(mut g, h, left) && g.events[0].kind == OPENED
+    for x in 0..2 {
+        assert open(at(g.pieces, key(x, 1, 0))) && open(at(g.pieces, key(x, 2, 0)))
+    }
+    assert room(g, h, 1.0, 0.9, 1.0, true, 0.0).ceiling == 1000.0
+    // Reaching for the upper half does the same.
+    let mut z = 0.12
+    let mut held = false
+    while z < 1.2 {
+        g.eye = vec3(0.5, 1.0 + EYE, z)
+        if meets_body(g, h, left, at(g.pieces, left) ^ OPEN) {
+            held = true
+            assert touch(mut g, h, key(0, 2, 0)) && open(at(g.pieces, left))
+        }
+        z += 0.1
+    }
+    assert held
+    g.eye.z = 3.5
+    assert touch(mut g, h, key(0, 2, 0)) && !open(at(g.pieces, left)) && !open(at(g.pieces, right))
+}
+
+test "lamps go out and burn again, and other things have no use" {
+    let mut g = fresh()
+    let h = [1.0; 148225]
+    let lamp = key(0, 1, 0)
+    place(mut g, lamp, compose(LANTERN, 0, 0, 0) | LIT);
+    assert g.lamps.count == 1usize && touch(mut g, h, lamp) && g.lamps.count == 0usize
+    assert touch(mut g, h, lamp) && lit(at(g.pieces, lamp)) && g.lamps.count == 1usize
+    place(mut g, key(1, 1, 0), compose(4, 0, 0, 0));
+    assert !touch(mut g, h, key(1, 1, 0)) && !touch(mut g, h, key(2, 1, 0))
+}

@@ -1,0 +1,64 @@
+//! The rod in the hand, the line, the float and the fight.
+
+use sandbox.{Game, Input, Tree}
+
+use crate.mesh.{Mesh}
+
+use crate.moment.{Moment}
+
+use crate.panels.{Hud}
+
+use crate.sound.{Sound}
+
+pub struct Angler {
+    /// How many fish of each kind were landed.
+    pub landed: [u32; 16],
+}
+
+/// Runs once a frame before the world moves. It may take buttons away from
+/// `input`. Returns a notice, or zero.
+pub fn step(mut s: Angler, mut g: Game, h: [f32], trees: [Tree], mut input: Input, keys: [f32], now: Moment, mut sound: Sound) -> i32 {
+    0
+}
+
+/// What its notices say. Its own numbers are 3900 to 3999.
+pub fn says(id: i32) -> str {
+    ""
+}
+
+/// Drawn over the world, below the hotbar.
+pub fn overlay(mut p: Hud, mut q: [f32], s: Angler, g: Game) {}
+
+/// Added to the meshes that are built anew each frame.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Angler, g: Game, h: [f32], time: f32) {}
+
+/// Whether the rod is held out in front of the player, in place of the pick.
+pub fn held(s: Angler, g: Game) -> bool {
+    false
+}
+
+/// Its model, asked for in each frame in which it is held.
+pub fn hand(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Angler, g: Game, time: f32) {}
+
+/// Whether it wants a key or the wheel for itself in this frame, by its code.
+/// The game then leaves it alone. Asked only while the world is shown.
+pub fn claims(s: Angler, g: Game, key: i32) -> bool {
+    false
+}
+
+/// The player has come to another region: let go of everything that belongs to
+/// a place.
+pub fn leave(mut s: Angler) {}
+
+/// Sixty-four words of the save. Whatever they hold, `restore` must cope.
+pub fn keep(s: Angler, mut words: [u32]) {
+    for i in 0usize..16usize {
+        words[i] = s.landed[i]
+    }
+}
+
+pub fn restore(mut s: Angler, words: [u32]) {
+    for i in 0usize..16usize {
+        s.landed[i] = words[i]
+    }
+}
