@@ -1,0 +1,54 @@
+//! Small tools shared by the engine. Trigonometry in Slime is exact and slow,
+//! so per-sample code turns phasors and uses the short polynomials here.
+
+/// The engine works in slices of at most this many frames.
+pub const BLOCK: usize = 128
+
+pub fn noise(mut seed: u32) -> f32 {
+    seed = seed.wrapping_mul(1664525u32).wrapping_add(1013904223u32)
+    (seed >> 8u32).to_f32() * (1.0 / 8388608.0) - 1.0
+}
+
+/// Uniform from 0 to 1.
+pub fn chance(mut seed: u32) -> f32 {
+    0.5 + 0.5 * noise(mut seed)
+}
+
+/// A factor around one. No two events in nature are equal.
+pub fn vary(mut seed: u32, spread: f32) -> f32 {
+    1.0 + spread * noise(mut seed)
+}
+
+pub fn scramble(key: u32) -> u32 {
+    let a = (key ^ key >> 16u32).wrapping_mul(0x85ebca6bu32)
+    (a ^ a >> 13u32).wrapping_mul(0xc2b2ae35u32) | 1u32
+}
+
+pub fn wave(cycles: f32) -> f32 {
+    let phase = cycles + 0.25
+    let x = 1.57079633 * (1.0 - 4.0 * abs(phase - phase.floor() - 0.5))
+    let q = x * x
+    x * (1.0 - q * (0.16666667 - q * (0.00833333 - q * 0.00019841)))
+}
+
+pub fn ramp(a: f32, b: f32, x: f32) -> f32 {
+    let t = clamp((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Share of the way a one-pole follower covers in `dt` seconds.
+pub fn ease(dt: f32, seconds: f32) -> f32 {
+    1.0 - exp(-dt / seconds)
+}
+
+/// Coefficient of a one-pole low-pass.
+pub fn dull(hz: f32, dt: f32) -> f32 {
+    1.0 - exp(-6.2831853 * min(hz * dt, 0.45))
+}
+
+test "waves stay within one part in a thousand of a sine" {
+    for i in 0usize..200usize {
+        let x = i.to_f32() * 0.037 - 2.0
+        assert abs(wave(x) - sin(x * 6.2831853)) < 0.001
+    }
+}

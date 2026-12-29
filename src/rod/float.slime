@@ -1,0 +1,150 @@
+//! The float on the water. It rides the waves that are drawn, stands up when
+//! the lead has sunk, and says in its own way what is at the bait.
+
+use crate.rod.habitat.{surface}
+
+use crate.rod.shoal.{specimen, Fish, TAKE}
+
+use crate.rod.species.{
+    BURBOT,
+    CAVE_CHAR,
+    CHAR,
+    GRAYLING,
+    MINNOW,
+    PERCH,
+    PIKE,
+    TENCH,
+    TROUT,
+    WHITEFISH,
+}
+
+@copy
+pub struct Float {
+    pub at: vec3,
+    pub speed: vec3,
+    /// Where its tip points.
+    pub up: vec3,
+    /// How far it is under, in metres. Below zero it is lifted.
+    pub dip: f32,
+    /// Seconds on the water.
+    pub time: f32,
+    /// A short pull that dies away.
+    pub tug: f32,
+}
+
+pub fn lying(at: vec3, speed: vec3) -> Float {
+    Float { at, speed, up: vec3(0.31, 0.2, 0.93), dip: 0.0, time: 0.0, tug: 0.0 }
+}
+
+/// How a kind goes off with the bait: how deep the float is drawn, how far it
+/// lies over and how fast it goes along, after `t` seconds.
+fn sign(id: i32, t: f32) -> vec3 {
+    let full = min(1.0, t * 3.0)
+    match id {
+        MINNOW => vec3(0.014 + 0.02 * (t * 24.0).sin(), 0.1, 0.05),
+        PERCH => if t < 0.5 {
+            vec3(0.045 * abs((t * 19.0).sin()), 0.25, 0.1)
+        } else {
+            vec3(min(0.24, 0.05 + 0.5 * (t - 0.5)), 0.7, 0.45)
+        },
+        GRAYLING => vec3(0.05 + 0.012 * (t * 31.0).sin(), 0.15, 0.1),
+        TROUT => vec3(0.34 * min(1.0, t * 6.0), 0.3, 0.9),
+        CHAR => vec3(min(0.3, 0.1 * t), 0.08, 0.05),
+        // It takes the lead off the bottom: the float comes up and falls over.
+        WHITEFISH => vec3(-0.03 * full, 1.0 * min(1.0, t * 1.7), 0.04),
+        TENCH => vec3(-0.034 * min(1.0, t * 1.2), min(1.0, t * 0.9), 0.16 * min(1.0, t * 0.7)),
+        PIKE => vec3(0.03 + 0.13 * min(1.0, max(0.0, t - 0.8)), 0.55, 0.6),
+        BURBOT => vec3(0.24 * min(1.0, t * 1.1), 0.06, 0.02),
+        CAVE_CHAR => vec3(0.06 + 0.03 * (t * 13.0).sin(), 0.2, 0.12),
+        _ => vec3(min(0.4, 0.5 * t), 0.35, 0.5),
+    }
+}
+
+/// What the water, the lead and the fish do to the float.
+@copy
+pub struct Around {
+    pub rest: f32,
+    pub time: f32,
+    pub gust: f32,
+    pub wind: vec2,
+    /// The bait lies on the bed, so nothing pulls the float upright.
+    pub grounded: bool,
+    /// It is drawn along by the line at this speed.
+    pub drawn: vec2,
+}
+
+pub fn step(mut f: Float, a: Around, guest: Fish, busy: bool, dt: f32) {
+    f.time += dt
+    f.tug = max(0.0, f.tug - dt * 3.4)
+    let own = if busy && guest.mood == TAKE {
+        sign(guest.kind, guest.clock)
+    } else {
+        vec3(0.0)
+    }
+    let away = guest.face
+    // A nibble: down and up again, quicker than any wave.
+    let nod = 0.05 * f.tug * f.tug * (0.35 + 0.65 * abs((f.time * 21.0).sin()))
+    f.dip += (own.x + nod - f.dip) * min(1.0, dt * 13.0)
+    let drift = a.wind * (0.05 + 0.13 * a.gust)
+    let wish = a.drawn + away * own.z + drift
+    f.speed = vec3(f.speed.x + (wish.x - f.speed.x) * min(1.0, dt * 4.0), 0.0, f.speed.z + (wish.y - f.speed.z) * min(1.0, dt * 4.0))
+    let next = f.at + f.speed * dt
+    f.at = vec3(next.x, surface(a.rest, next.xz, a.time, a.gust) - f.dip, next.z)
+    // It stands with the slope of the wave once the lead has pulled it up.
+    let e = 0.09
+    let here = surface(a.rest, next.xz, a.time, a.gust)
+    let tilt = vec2(here - surface(a.rest, next.xz + vec2(e, 0.0), a.time, a.gust), here - surface(a.rest, next.xz + vec2(0.0, e), a.time, a.gust)) / e
+    let cocked = clamp(f.time * 1.3 - 1.4, 0.0, 1.0)
+    let way = if own.y > 0.0 {
+        away
+    } else {
+        a.drawn * 1.4 + a.wind * 0.12
+    }
+    let over = if a.grounded {
+        0.85
+    } else {
+        1.0 - cocked
+    } + own.y * 1.5 + 0.3 * f.tug
+    let lay = if way.len() > 0.001 {
+        way / way.len()
+    } else {
+        vec2(1.0, 0.0)
+    }
+    let up = vec3(tilt.x * 0.7 + lay.x * over, 1.05 - 0.55 * min(1.6, over), tilt.y * 0.7 + lay.y * over).normalize()
+    f.up = (f.up + (up - f.up) * min(1.0, dt * 6.0)).normalize()
+}
+
+test "the float rides the waves and tells the kinds apart" {
+    let mut f = lying(vec3(0.0), vec3(0.0))
+    let mut a = Around {
+        rest: 0.0,
+        time: 0.0,
+        gust: 0.4,
+        wind: vec2(1.0, 0.0),
+        grounded: false,
+        drawn: vec2(0.0),
+    }
+    let mut guest = specimen(TROUT, 1.0, vec3(0.0), 1u32)
+    for i in 0usize..300usize {
+        a.time += 1.0 / 60.0
+        step(mut f, a, guest, false, 1.0 / 60.0)
+        assert abs(f.at.y - surface(0.0, f.at.xz, a.time, 0.4)) < 0.001
+    }
+    assert f.up.y > 0.95 && f.at.x > 0.1
+    let base = f
+    let mut deep = [0.0; 11]
+    let mut flat = [0.0; 11]
+    for id in 0..11 {
+        f = base
+        guest = Fish { mood: TAKE, kind: id, ..guest }
+        for i in 0usize..80usize {
+            guest.clock = i.to_f32() / 60.0
+            step(mut f, a, guest, true, 1.0 / 60.0)
+        }
+        deep[id.to_usize()] = f.dip
+        flat[id.to_usize()] = f.up.y
+    }
+    assert deep[TROUT.to_usize()] > 0.2 && deep[BURBOT.to_usize()] > 0.18
+    assert deep[WHITEFISH.to_usize()] < -0.01 && deep[TENCH.to_usize()] < -0.01
+    assert flat[TENCH.to_usize()] < 0.6 && flat[BURBOT.to_usize()] > 0.85
+}

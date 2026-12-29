@@ -1,0 +1,440 @@
+//! The skin of fish. Its pattern is painted from two numbers, how far along
+//! the body and how far down the flank, so the bars of a perch bend with it.
+//! Wet scales answer the light one by one.
+
+use light.{Frame, sat, ramp, blend, bell, positive, atmosphere, bounce, lamplight}
+
+// The kinds, in the order of the catalogue.
+const MINNOW: f32 = 0.0
+
+const PERCH: f32 = 1.0
+
+const GRAYLING: f32 = 2.0
+
+const TROUT: f32 = 3.0
+
+const CHAR: f32 = 4.0
+
+const WHITEFISH: f32 = 5.0
+
+const TENCH: f32 = 6.0
+
+const PIKE: f32 = 7.0
+
+const BURBOT: f32 = 8.0
+
+const CAVE: f32 = 9.0
+
+const VEIL: f32 = 10.0
+
+fn random(p: vec2) -> vec3 {
+    let q = fract(vec3(p.x, p.y, p.x) * vec3(0.1031, 0.103, 0.0973))
+    let w = q + vec3(dot(q, vec3(q.y, q.z, q.x) + vec3(33.33)))
+    fract((vec3(w.x, w.x, w.y) + vec3(w.y, w.z, w.z)) * vec3(w.z, w.y, w.x))
+}
+
+fn value(p: vec2) -> f32 {
+    let i = floor(p)
+    let t = fract(p)
+    let w = t * t * (vec2(3.0) - 2.0 * t)
+    let a = mix(random(i).x, random(i + vec2(1.0, 0.0)).x, w.x)
+    let b = mix(random(i + vec2(0.0, 1.0)).x, random(i + vec2(1.0, 1.0)).x, w.x)
+    mix(a, b, w.y)
+}
+
+/// Round spots strewn over cells: how deep inside one, and how near its rim.
+fn spots(p: vec2, share: f32, size: f32) -> vec2 {
+    let i = floor(p)
+    let mut near = 9.0
+    for k in 0..4 {
+        let at = i + vec2(floor(fract(p.x) + 0.5) - 1.0 + k.to_f32() % 2.0, floor(fract(p.y) + 0.5) - 1.0 + floor(k.to_f32() * 0.5))
+        let r = random(at + vec2(17.0, 5.0))
+        if r.z < share {
+            let c = at + vec2(0.24) + r.xy * 0.52
+            let own = size * (0.62 + 0.5 * fract(r.z * 37.0))
+            near = min(near, ((p - c) * vec2(1.0, 1.12)).len() / own)
+        }
+    }
+    vec2(ramp(1.0, 0.72, near), ramp(1.95, 1.2, near))
+}
+
+/// Colours of the back, the flank and the belly, and how much of the light
+/// the flank throws back like a mirror.
+@copy
+struct Coat {
+    back: vec3,
+    flank: vec3,
+    belly: vec3,
+    silver: f32,
+    /// Rows of scales from the gills to the tail.
+    rows: f32,
+}
+
+fn coat(k: f32) -> Coat {
+    if k < 0.5 {
+        return Coat {
+            back: vec3(0.085, 0.094, 0.034),
+            flank: vec3(0.33, 0.29, 0.12),
+            belly: vec3(0.76, 0.73, 0.62),
+            silver: 0.3,
+            rows: 84.0,
+        }
+    }
+    if k < 1.5 {
+        return Coat {
+            back: vec3(0.041, 0.067, 0.02),
+            flank: vec3(0.27, 0.3, 0.064),
+            belly: vec3(0.73, 0.68, 0.5),
+            silver: 0.16,
+            rows: 58.0,
+        }
+    }
+    if k < 2.5 {
+        return Coat {
+            back: vec3(0.067, 0.081, 0.092),
+            flank: vec3(0.35, 0.34, 0.39),
+            belly: vec3(0.72, 0.7, 0.66),
+            silver: 0.46,
+            rows: 74.0,
+        }
+    }
+    if k < 3.5 {
+        return Coat {
+            back: vec3(0.077, 0.056, 0.018),
+            flank: vec3(0.39, 0.25, 0.066),
+            belly: vec3(0.79, 0.68, 0.43),
+            silver: 0.17,
+            rows: 104.0,
+        }
+    }
+    if k < 4.5 {
+        return Coat {
+            back: vec3(0.021, 0.047, 0.037),
+            flank: vec3(0.112, 0.126, 0.094),
+            belly: vec3(0.71, 0.112, 0.021),
+            silver: 0.12,
+            rows: 128.0,
+        }
+    }
+    if k < 5.5 {
+        return Coat {
+            back: vec3(0.044, 0.101, 0.117),
+            flank: vec3(0.52, 0.58, 0.61),
+            belly: vec3(0.86, 0.87, 0.85),
+            silver: 0.7,
+            rows: 74.0,
+        }
+    }
+    if k < 6.5 {
+        return Coat {
+            back: vec3(0.029, 0.034, 0.009),
+            flank: vec3(0.171, 0.139, 0.025),
+            belly: vec3(0.42, 0.29, 0.073),
+            silver: 0.1,
+            rows: 100.0,
+        }
+    }
+    if k < 7.5 {
+        return Coat {
+            back: vec3(0.038, 0.05, 0.013),
+            flank: vec3(0.119, 0.152, 0.034),
+            belly: vec3(0.78, 0.75, 0.57),
+            silver: 0.12,
+            rows: 108.0,
+        }
+    }
+    if k < 8.5 {
+        return Coat {
+            back: vec3(0.058, 0.038, 0.016),
+            flank: vec3(0.147, 0.097, 0.037),
+            belly: vec3(0.55, 0.47, 0.33),
+            silver: 0.02,
+            rows: 170.0,
+        }
+    }
+    if k < 9.5 {
+        return Coat {
+            back: vec3(0.63, 0.41, 0.36),
+            flank: vec3(0.77, 0.56, 0.5),
+            belly: vec3(0.86, 0.77, 0.73),
+            silver: 0.2,
+            rows: 120.0,
+        }
+    }
+    Coat {
+        back: vec3(0.005, 0.008, 0.016),
+        flank: vec3(0.015, 0.023, 0.041),
+        belly: vec3(0.049, 0.074, 0.103),
+        silver: 0.2,
+        rows: 116.0,
+    }
+}
+
+/// The pattern of a kind over its ground colour.
+fn painted(k: f32, c: vec3, u: f32, v: f32, belly: vec3) -> vec3 {
+    // Even cells: the body is about four times as long as its half girth.
+    let q = vec2(u * 4.2, v)
+    let mottle = value(q * 9.0) * 0.6 + value(q * 21.0 + vec2(7.0)) * 0.4
+    let behind = ramp(0.19, 0.25, u)
+    if k < 0.5 {
+        // A golden line, and dark blotches that run together under it.
+        let blotch = ramp(0.42, 0.62, value(vec2(u * 17.0, 3.0)) + 0.15 * mottle) * bell(260.0 * (v - 0.46) * (v - 0.46))
+        let gold = bell(900.0 * (v - 0.36) * (v - 0.36)) * ramp(0.12, 0.3, u)
+        return blend(blend(c, vec3(0.72, 0.51, 0.11), gold * 0.8), vec3(0.026, 0.028, 0.014), blotch * 0.84)
+    }
+    if k < 1.5 {
+        let wave = u * 7.1 - 1.27 + 0.16 * (mottle - 0.5) + 0.11 * v
+        let bar = abs(fract(wave) - 0.5) * 2.0
+        let own = random(vec2(floor(wave), 4.0)).x
+        let long = 0.62 + 0.16 * own
+        let dark = ramp(0.36, 0.66, bar + 0.32 * (1.0 - v) * ramp(0.5, 0.1, v)) * ramp(long, long - 0.24, v) * ramp(0.17, 0.25, u)
+        return blend(c, vec3(0.013, 0.021, 0.007), dark * 0.87)
+    }
+    if k < 2.5 {
+        let dots = spots(q * vec2(6.0, 9.0), 0.4, 0.17)
+        let lilac = blend(c, vec3(0.38, 0.27, 0.43), bell(38.0 * (v - 0.55) * (v - 0.55)) * 0.5)
+        let brass = blend(lilac, vec3(0.51, 0.36, 0.13), bell(1200.0 * (v - 0.78) * (v - 0.78)) * ramp(0.2, 0.3, u) * ramp(0.62, 0.5, u) * 0.7)
+        return blend(brass, vec3(0.013), dots.x * ramp(0.5, 0.36, u) * ramp(0.62, 0.45, v) * behind)
+    }
+    if k < 3.5 {
+        // Dark spots with pale rings above, red ones along the middle line.
+        let blur = q + (vec2(value(q * 11.0), value(q * 11.0 + vec2(9.0))) - vec2(0.5)) * 0.05
+        let dark = spots(blur * vec2(8.1, 10.4), 0.6, 0.26)
+        let red = spots(blur * vec2(7.3, 8.4) + vec2(3.7, 11.4), 0.34, 0.2)
+        let high = ramp(0.66, 0.5, v)
+        let low = ramp(0.3, 0.42, v) * ramp(0.72, 0.6, v) * behind
+        let halo = blend(c, vec3(0.55, 0.44, 0.24), max(dark.y * high, red.y * low) * 0.32)
+        let black = blend(halo, vec3(0.013, 0.01, 0.006), dark.x * high * 0.94)
+        return blend(black * (0.84 + 0.32 * mottle), vec3(0.5, 0.043, 0.014), red.x * low * 0.9)
+    }
+    if k < 4.5 {
+        let pale = spots(q * vec2(6.8, 8.6), 0.72, 0.19)
+        let worm = ramp(0.46, 0.58, mottle) * ramp(0.24, 0.1, v)
+        let marked = blend(c, vec3(0.78, 0.39, 0.29), pale.x * ramp(0.12, 0.26, v) * ramp(0.74, 0.62, v) * behind * 0.83)
+        return marked * (1.0 + 0.5 * worm)
+    }
+    if k < 5.5 {
+        return c * (0.94 + 0.12 * mottle)
+    }
+    if k < 6.5 {
+        return c * (0.88 + 0.24 * mottle)
+    }
+    if k < 7.5 {
+        // Rows of pale beans on the flank that close up to bars at the tail.
+        let row = v * 8.5
+        let slide = u * 15.0 + floor(row) * 0.47 + 0.6 * (mottle - 0.5)
+        let bean = ((fract(vec2(slide, row)) - vec2(0.5)) * vec2(1.0, 1.35)).len()
+        let bars = ramp(0.35, 0.75, sin(u * 62.0 + 3.0 * mottle) * 0.5 + 0.5)
+        let own = random(vec2(floor(slide), floor(row))).x
+        let pale = max(ramp(0.47, 0.27, bean) * ramp(0.1, 0.3, own), bars * ramp(0.74, 0.95, u) * 0.6)
+        let flank = ramp(0.14, 0.27, v) * ramp(0.86, 0.72, v) * ramp(0.2, 0.3, u)
+        let cheek = ramp(0.5, 0.68, value(vec2(u * 34.0, v * 8.0))) * ramp(0.26, 0.17, u) * ramp(0.85, 0.6, v) * ramp(0.2, 0.32, v)
+        return blend(c, vec3(0.52, 0.5, 0.2), max(pale * flank * 0.82, cheek * 0.55))
+    }
+    if k < 8.5 {
+        let drift = vec2(value(q * 6.0), value(q * 6.0 + vec2(4.0))) * 1.4
+        let cloud = value(q * vec2(8.0, 6.0) + drift) * 0.5 + value(q * 19.0 + drift) * 0.32 + value(q * 47.0) * 0.18
+        let marble = ramp(0.4, 0.6, cloud) * ramp(0.96, 0.74, v)
+        return blend(blend(c, vec3(0.27, 0.18, 0.075), 0.5 * ramp(0.94, 0.7, v)), vec3(0.026, 0.017, 0.008), marble * 0.78)
+    }
+    if k < 9.5 {
+        let faint = spots(q * vec2(6.4, 8.0), 0.55, 0.19)
+        // The blood shows through where the skin is thin.
+        let blood = blend(c, vec3(0.79, 0.28, 0.25), 0.42 * ramp(0.24, 0.15, u) * ramp(0.35, 0.7, v))
+        return blend(blood, vec3(0.88, 0.7, 0.64), faint.x * behind * 0.4)
+    }
+    c * (0.7 + 0.6 * mottle)
+}
+
+/// The colours of the fins of a kind: near the body and at the tips.
+fn webs(k: f32, part: f32, t: f32, q: f32) -> vec4 {
+    let low = part > 2.5
+    if k < 0.5 {
+        return vec4(0.36, 0.33, 0.2, 0.32)
+    }
+    if k < 1.5 {
+        if part < 1.5 {
+            return vec4(blend(vec3(0.075, 0.085, 0.035), vec3(0.02, 0.022, 0.012), ramp(0.68, 0.98, t)), 0.7)
+        }
+        return vec4(0.66, 0.092, 0.017, 0.72)
+    }
+    if k < 2.5 {
+        if part < 1.5 {
+            let row = fract(vec2(t * 8.0 + 0.32 * q, q * 5.0)) - vec2(0.5)
+            let eye = ramp(0.36, 0.2, row.len())
+            let sail = blend(vec3(0.075, 0.074, 0.094), vec3(0.128, 0.062, 0.112), ramp(0.5, 1.0, q))
+            return vec4(blend(blend(sail, vec3(0.33, 0.041, 0.047), eye * ramp(0.12, 0.3, q)), vec3(0.42, 0.075, 0.058), ramp(0.93, 0.98, q)), 0.82)
+        }
+        return vec4(blend(vec3(0.24, 0.22, 0.24), vec3(0.36, 0.2, 0.17), t), 0.6)
+    }
+    if k < 3.5 {
+        if part < 1.5 {
+            let dot_row = spots(vec2(t * 5.0, q * 3.2 + 2.0), 0.6, 0.24)
+            return vec4(blend(vec3(0.236, 0.157, 0.049), vec3(0.02, 0.014, 0.009), dot_row.x), 0.78)
+        }
+        if part > 3.5 {
+            return vec4(blend(vec3(0.21, 0.135, 0.04), vec3(0.65, 0.066, 0.02), ramp(0.35, 0.85, q)), 1.0)
+        }
+        return vec4(0.32, 0.196, 0.063, 0.74)
+    }
+    if k < 4.5 {
+        if low {
+            // The white leading edge by which one knows a char from above.
+            return vec4(blend(vec3(0.62, 0.098, 0.022), vec3(0.93, 0.92, 0.88), ramp(0.135, 0.075, t)), 0.86)
+        }
+        return vec4(0.057, 0.079, 0.067, 0.8)
+    }
+    if k < 5.5 {
+        return vec4(blend(vec3(0.25, 0.29, 0.3), vec3(0.078, 0.096, 0.11), ramp(0.5, 1.0, q)), 0.55)
+    }
+    if k < 6.5 {
+        return vec4(0.064, 0.056, 0.019, 0.93)
+    }
+    if k < 7.5 {
+        let blot = ramp(0.46, 0.6, value(vec2(t * 7.0, q * 4.0 + 3.0)))
+        return vec4(blend(vec3(0.36, 0.215, 0.061), vec3(0.034, 0.033, 0.014), blot * 0.85), 0.82)
+    }
+    if k < 8.5 {
+        let blot = ramp(0.42, 0.58, value(vec2(t * 23.0, q * 2.0)))
+        return vec4(blend(vec3(0.2, 0.132, 0.054), vec3(0.021, 0.014, 0.008), blot * 0.8), 0.95)
+    }
+    if k < 9.5 {
+        return vec4(0.8, 0.58, 0.54, 0.4)
+    }
+    vec4(0.021, 0.033, 0.054, 0.7)
+}
+
+/// The light of one fish. `grain` is how much of the pattern one pixel covers.
+pub fn fish(f: Frame, m: vec4, p: vec3, d: vec3, normal: vec3, sh: f32, grain: f32) -> vec3 {
+    let k = m.x - 70.0
+    let view = -d.normalize()
+    let flat = normal * sign(dot(normal, view) + 0.0001)
+    let sky = bounce(f, flat.y) * 1.12 + lamplight(f, p)
+    let sun = f.source.xyz * sh
+    let half = (f.sun.xyz + view).normalize()
+    let u = m.z
+    let v = m.w
+    if m.y > 4.5 {
+        return eye(f, k, v, flat, view, half, sky, sun)
+    }
+    // A film of water shines in the air and not under the surface.
+    let wet = ramp(-0.02, 0.03, p.y)
+    if m.y > 0.5 {
+        let web = webs(k, m.y, u, v)
+        let count = if m.y > 1.5 && m.y < 2.5 {
+            34.0
+        } else {
+            17.0
+        }
+        let near = ramp(0.05, 0.012, grain)
+        let ray = abs(fract(u * count + 0.12 * sin(v * 9.0)) - 0.5) * 2.0
+        let bone = mix(0.86, 0.68 + 0.52 * ramp(0.4, 0.86, ray), near)
+        let edge = 1.0 - 0.3 * ramp(0.72, 1.0, v)
+        let key = dot(flat, f.sun.xyz)
+        // Thin skin lets the light through from behind.
+        let through = positive(-key) * (1.0 - web.w) * 1.5 + positive(-key) * 0.16
+        let lit = web.xyz * bone * edge * (sky + sun * (0.92 * positive(key) + through))
+        let gloss = pow(positive(dot(flat, half)), 36.0) * 0.5 * wet
+        return lit + sun * gloss + sky * (0.05 * wet * pow(1.0 - sat(dot(flat, view)), 3.0))
+    }
+    let c = coat(k)
+    let jag = 0.05 * (value(vec2(u * 34.0, 1.0)) - 0.5)
+    let ground = blend(blend(c.back, c.flank, ramp(0.2, 0.47, v + jag)), c.belly, ramp(0.6, 0.84, v + jag))
+    let gill = 0.205 + 0.034 * sin(v * 3.6 + 0.2) - if k > 6.5 && k < 7.5 {
+        -0.05
+    } else {
+        0.0
+    }
+    let head = ramp(gill + 0.006, gill - 0.006, u)
+    let mut skin = painted(k, ground, u, v, c.belly)
+    skin = blend(skin, blend(skin, c.back * 1.5 + c.flank * 0.24, 0.5) * 0.94, head * ramp(0.62, 0.35, v))
+    let near = ramp(0.03, 0.006, grain)
+    // Rows of scales, each over the front of the next.
+    let fine = ramp(0.6, 0.2, grain * c.rows) * (1.0 - head)
+    let across = c.rows * 0.2
+    let row = floor(u * c.rows)
+    let q = vec2(fract(u * c.rows), fract(v * across * 1.5 + 0.5 * fract(row * 0.5) * 2.0) - 0.5)
+    let own = random(vec2(row, floor(v * across * 1.5 + 0.5 * fract(row * 0.5) * 2.0)))
+    let rim = q.x - 1.7 * q.y * q.y
+    let lap = 1.0 + fine * (0.2 * ramp(0.1, 0.55, rim) - 0.42 * ramp(0.24, 0.02, rim) + 0.16 * (own.x - 0.5))
+    // The line along the middle, by which a fish feels the water.
+    let sense = bell(16000.0 * (v - 0.47 + 0.05 * u) * (v - 0.47 + 0.05 * u)) * (1.0 - head) * ramp(0.04, 0.012, grain)
+    let mouth = lips(k, u, v)
+    let cover = bell(30000.0 * (u - gill) * (u - gill)) * ramp(0.12, 0.3, v)
+    let plate = bell(52000.0 * (u - gill * 0.74 - 0.012 * v) * (u - gill * 0.74 - 0.012 * v)) * ramp(0.3, 0.5, v) * ramp(0.86, 0.7, v)
+    let folds = (1.0 - 0.36 * sense) * (1.0 - 0.6 * cover) * (1.0 - 0.3 * plate) * (1.0 - 0.88 * mouth)
+    skin = skin * (lap * folds)
+    let tilt = (own - vec3(0.5)) * (0.3 * fine)
+    let n = (flat + tilt).normalize()
+    // Slime and water lie on it unevenly, which breaks the light in streaks.
+    let runs = vec3(value(vec2(u * 61.0, v * 23.0)), value(vec2(u * 38.0 + 5.0, v * 44.0)), value(vec2(u * 90.0, v * 15.0 + 3.0))) - vec3(0.5)
+    let film_n = (flat + runs * (0.34 * near) + tilt * 0.4).normalize()
+    let key = dot(n, f.sun.xyz)
+    let spec = positive(dot(n, half))
+    let sheen = c.silver * ramp(0.16, 0.42, v) * ramp(1.02, 0.7, v) * (1.0 - 0.4 * head)
+    let away = d.normalize() - 2.0 * dot(d.normalize(), n) * n
+    // Silver is a mirror of plates: it takes the colour of what it faces.
+    let mirror = (atmosphere(f, vec3(away.x, abs(away.y), away.z)) * (0.5 + 0.5 * away.y) + bounce(f, away.y) * 0.8) * (0.85 + 0.6 * own.y * fine)
+    let edge = pow(1.0 - sat(dot(film_n, view)), 4.0)
+    let body = skin * (sky + sun * (0.93 * sat(key * 0.94 + 0.06)))
+    let film = wet * (0.045 + 0.5 * edge)
+    let glint = sun * (sheen * 0.42 * pow(spec, 14.0) + (0.12 + 0.88 * wet) * (0.3 * pow(spec, 46.0) + 2.1 * pow(positive(dot(film_n, half)), 260.0)))
+    let lit = blend(body, mirror * (vec3(0.45) + skin * 0.9), sheen * 0.62) + mirror * film + glint
+    lit + lanterns(f, k, u, v) * (1.0 - mouth)
+}
+
+/// The slit of the mouth: how far back it runs, and where on the snout.
+fn lips(k: f32, u: f32, v: f32) -> f32 {
+    let shape = if k > 6.5 && k < 7.5 {
+        vec3(0.108, 0.47, 0.13)
+    } else if k > 7.5 && k < 8.5 {
+        vec3(0.07, 0.56, 0.05)
+    } else if k > 5.5 && k < 6.5 || k > 4.5 && k < 5.5 || k < 0.5 {
+        vec3(0.03, 0.56, 0.25)
+    } else if k > 1.5 && k < 2.5 {
+        vec3(0.038, 0.58, 0.2)
+    } else {
+        vec3(0.092, 0.54, 0.12)
+    }
+    let line = shape.y + shape.z * u / shape.x * 0.7
+    bell(2600.0 * (v - line) * (v - line)) * ramp(shape.x + 0.006, shape.x - 0.01, u)
+}
+
+/// The cold lights along the side of the fish of the Veil. They run from the
+/// gills to the tail, and brighten where the body turns.
+fn lanterns(f: Frame, k: f32, u: f32, v: f32) -> vec3 {
+    if k < 9.5 {
+        return vec3(0.0)
+    }
+    let q = vec2(u * 26.0, (v - 0.6 + 0.07 * sin(u * 5.0)) * 9.5)
+    let place = floor(q.x)
+    let r = vec2(fract(q.x) - 0.5, q.y).len()
+    let pulse = 0.55 + 0.45 * sin(f.eye.w * 2.3 - place * 0.55)
+    let on = ramp(0.2, 0.24, u) * ramp(0.99, 0.94, u)
+    let small = spots(vec2(u * 30.0, v * 8.0), 0.3, 0.12).x * ramp(0.24, 0.32, v) * ramp(0.56, 0.5, v)
+    vec3(0.13, 0.72, 1.0) * (on * (pulse * (1.7 * ramp(0.3, 0.1, r) + 0.3 * bell(7.0 * r * r)) + 0.35 * small))
+}
+
+fn eye(f: Frame, k: f32, r: f32, n: vec3, view: vec3, half: vec3, sky: vec3, sun: vec3) -> vec3 {
+    if k > 8.5 && k < 9.5 {
+        // Skin has grown over the eyes of the cave.
+        let veil = blend(vec3(0.24, 0.13, 0.15), vec3(0.74, 0.5, 0.45), ramp(0.1, 0.8, r))
+        return veil * (sky + sun * positive(dot(n, f.sun.xyz)))
+    }
+    let iris = if k > 5.5 && k < 6.5 {
+        vec3(0.62, 0.066, 0.012)
+    } else if k > 6.5 && k < 7.5 {
+        vec3(0.71, 0.5, 0.075)
+    } else if k > 9.5 {
+        vec3(0.16, 0.5, 0.62)
+    } else if k > 4.5 && k < 5.5 || k > 1.5 && k < 2.5 {
+        vec3(0.63, 0.62, 0.5)
+    } else {
+        vec3(0.56, 0.4, 0.13)
+    }
+    let ring = ramp(0.5, 0.58, r) * ramp(0.97, 0.84, r)
+    let ball = blend(vec3(0.004), iris, ring) * (0.75 + 0.5 * bell(90.0 * (r - 0.6) * (r - 0.6)))
+    let shine = pow(positive(dot(n, half)), 220.0) * 3.4
+    let edge = pow(1.0 - sat(dot(n, view)), 4.0)
+    ball * (sky + sun * (0.2 + 0.8 * positive(dot(n, f.sun.xyz)))) + sun * shine + bounce(f, 1.0) * (0.07 + 0.4 * edge)
+}

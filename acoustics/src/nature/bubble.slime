@@ -1,0 +1,64 @@
+//! Water makes most of its sound by trapping air. Every bubble rings at a
+//! pitch set by its radius and rises as it nears the surface. Rain on a lake,
+//! a lapping shore, dripping rock and hot springs share this one pool.
+
+use crate.nature.dsp.{Bus, wave}
+
+@copy
+struct Bubble {
+    wait: f32,
+    phase: f32,
+    pitch: f32,
+    rise: f32,
+    level: f32,
+    fall: f32,
+    gain: vec2,
+    echo: f32,
+}
+
+pub struct Froth {
+    bubbles: [Bubble; 40],
+    next: usize,
+}
+
+/// Release one bubble with a radius in millimetres, `wait` seconds from now.
+/// After van den Doel, "Physically based models for liquid sounds".
+pub fn release(mut f: Froth, dt: f32, wait: f32, radius: f32, rise: f32, gain: vec2, echo: f32) {
+    let loss = 130.0 / radius + 228.0 / (radius * sqrt(radius))
+    f.bubbles[f.next] = Bubble {
+        wait: wait / dt,
+        phase: 0.0,
+        pitch: min(3000.0 / radius * dt, 0.45),
+        rise: 1.0 + rise * loss * dt,
+        level: 1.0,
+        fall: 1.0 - loss * dt,
+        gain,
+        echo,
+    }
+    f.next = (f.next + 1usize) % f.bubbles.len()
+}
+
+pub fn ring(mut f: Froth, mut bus: Bus, frames: usize) {
+    for j in 0usize..f.bubbles.len() {
+        let mut b = f.bubbles[j]
+        if b.level < 0.0003 {
+            continue
+        }
+        let end = frames.to_f32()
+        if b.wait >= end {
+            f.bubbles[j].wait = b.wait - end
+            continue
+        }
+        for i in max(b.wait, 0.0).trunc_i32().to_usize()..frames {
+            let x = b.gain * (b.level * wave(b.phase))
+            b.phase = b.phase + b.pitch
+            b.pitch = min(b.pitch * b.rise, 0.45)
+            b.level *= b.fall
+            bus.dry[i] = bus.dry[i] + x
+            bus.wet[i] = bus.wet[i] + x * b.echo
+        }
+        b.phase = b.phase - b.phase.floor()
+        b.wait = 0.0
+        f.bubbles[j] = b
+    }
+}

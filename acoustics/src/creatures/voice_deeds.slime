@@ -1,0 +1,397 @@
+//! What bodies do apart from calling: teeth, claws, feathers, wet hair and
+//! torn grass. Contacts are struck as they fall due and the turbulence
+//! between them is shaped here.
+
+use cues.*
+
+use super.voice_matter.{Grit, SILENCE, bubble, strike, thud, tune}
+
+use super.voice_throat.{Beat, Throat, beat, chance, hold, note, path, some}
+
+const TURN: f32 = 6.2831855
+
+/// Lay out the strokes of a deed.
+pub fn plan(mut t: Throat) {
+    let soul = t.soul
+    let a = chance(soul, 1)
+    let b = chance(soul, 2)
+    match t.id {
+        TUSKS => {
+            for i in 0..some(soul, 3, 6, 10) {
+                note(mut t, 0.012, 0.125 + 0.035 * chance(soul, i + 4))
+            }
+        },
+        THUMP => {
+            note(mut t, 0.006, 0.15 + 0.02 * a)
+            if b > 0.0 {
+                note(mut t, 0.02, 0.17)
+            }
+        },
+        CHITTER => {
+            for i in 0..some(soul, 3, 3, 5) {
+                note(mut t, 0.09 + 0.05 * chance(soul, i + 12), 0.24 + 0.1 * chance(soul, i + 4))
+            }
+        },
+        SKITTER => note(mut t, 0.004, 1.15 + 0.3 * a),
+        BITE => note(mut t, 0.004, 0.42),
+        CHEW => {
+            note(mut t, 0.01, 0.3 + 0.05 * a)
+            for i in 0..3 {
+                note(mut t, 0.13 + 0.03 * chance(soul, i + 12), 0.34 + 0.04 * chance(soul, i + 4))
+            }
+        },
+        LAP => {
+            for i in 0..some(soul, 3, 6, 9) {
+                note(mut t, 0.02, 0.27 + 0.025 * chance(soul, i + 4))
+            }
+        },
+        SHAKE => note(mut t, 0.01, 1.35 + 0.25 * a),
+        BLOW => note(mut t, 0.002, 0.42),
+        WINGS => note(mut t, 0.004, 2.0 + 0.4 * a),
+        _ => {},
+    }
+}
+
+/// Strike whatever is due and describe the noise now.
+pub fn act(mut t: Throat, dt: f32) -> Grit {
+    let b = beat(t)
+    let due = t.age >= t.next
+    let since = t.age - t.struck
+    let soul = t.soul
+    let k = 20 + 5 * t.turn
+    let luck = chance(soul, k)
+    let other = chance(soul, k + 1)
+    let force = 1.0 + 0.3 * chance(soul, k + 2)
+    match t.id {
+        TUSKS => {
+            // Ivory whetted on ivory, then shut with a clack.
+            if due {
+                let pitch = t.deep * (1.0 + 0.1 * luck)
+                strike(mut t.matter, 0usize, 1720.0 * pitch, 0.0085, 0.42 * force, dt)
+                strike(mut t.matter, 1usize, 2870.0 * pitch, 0.006, 0.4 * force, dt)
+                strike(mut t.matter, 2usize, 4390.0 * pitch, 0.0035, 0.3 * force, dt)
+                strike(mut t.matter, 3usize, 455.0 * pitch, 0.011, 0.3 * force, dt)
+                strike(mut t.matter, 4usize, 890.0 * pitch, 0.008, 0.22 * force, dt)
+                land(mut t)
+            }
+            let whet = path(b.u, [0.0, 0.0, 0.35, 0.05, 0.85, 1.0, 1.0, 0.1])
+            Grit {
+                high: vec2(0.035 * whet + 0.16 * exp(-since / 0.004), 3300.0 * t.deep + 900.0 * b.u),
+                low: vec2(0.05 * exp(-since / 0.02), 420.0),
+                grains: vec2(220.0, 0.12 * whet),
+                ..SILENCE,
+            }
+        },
+        JAW_POP => {
+            if due && !b.last {
+                let pitch = t.deep * (1.0 + 0.16 * luck)
+                strike(mut t.matter, 0usize, 265.0 * pitch, 0.014, 0.9 * force, dt)
+                strike(mut t.matter, 1usize, 540.0 * pitch, 0.01, 0.75 * force, dt)
+                strike(mut t.matter, 2usize, 1010.0 * pitch, 0.006, 0.5 * force, dt)
+                strike(mut t.matter, 3usize, 2350.0 * pitch, 0.003, 0.3 * force, dt)
+                strike(mut t.matter, 4usize, 3700.0 * pitch, 0.002, 0.22 * force, dt)
+                land(mut t)
+            }
+            Grit {
+                high: vec2(0.2 * exp(-since / 0.005), 2100.0),
+                low: vec2(0.22 * exp(-since / 0.016), 480.0),
+                ..SILENCE,
+            }
+        },
+        THUMP => {
+            if due {
+                let pitch = t.deep * (1.0 + 0.06 * luck)
+                thud(mut t.matter, 0usize, 78.0 * pitch, 0.026, 0.8 * force, 0.0022, dt)
+                thud(mut t.matter, 1usize, 133.0 * pitch, 0.019, 0.75 * force, 0.0018, dt)
+                thud(mut t.matter, 2usize, 247.0 * pitch, 0.012, 0.6 * force, 0.0009, dt)
+                thud(mut t.matter, 3usize, 560.0 * pitch, 0.006, 0.3 * force, 0.0004, dt)
+                land(mut t)
+            }
+            Grit {
+                low: vec2(0.4 * exp(-since / 0.018), 340.0),
+                high: vec2(0.035 * exp(-since / 0.03), 2600.0),
+                ..SILENCE,
+            }
+        },
+        HISS => {
+            // Stiff bristles dragged across a file on the jaw.
+            if t.turn == 0 {
+                let pitch = t.deep * (1.0 + 0.1 * chance(soul, 5))
+                tune(mut t.matter, 0usize, 1310.0 * pitch, 0.0016, 0.3, dt)
+                tune(mut t.matter, 1usize, 2240.0 * pitch, 0.0014, 0.45, dt)
+                tune(mut t.matter, 2usize, 3480.0 * pitch, 0.0011, 0.6, dt)
+                tune(mut t.matter, 3usize, 5150.0 * pitch, 0.0009, 0.55, dt)
+                tune(mut t.matter, 4usize, 7300.0 * pitch, 0.0006, 0.42, dt)
+                t.turn = 1
+            }
+            let drag = hold(b, 0.05, 0.09) * path(b.u, [0.0, 0.55, 0.3, 0.8, 0.75, 1.0, 1.0, 0.7])
+            Grit {
+                comb: vec2(t.deep * path(b.u, [0.0, 135.0, 0.35, 260.0, 0.8, 430.0, 1.0, 340.0]), drag),
+                high: vec2(0.2 * drag, 5600.0),
+                low: vec2(0.04 * drag, 800.0),
+                grains: vec2(300.0, 0.4 * drag),
+            }
+        },
+        CHITTER => {
+            if due {
+                if b.t < b.length {
+                    let slot = (t.turn % 2).to_usize() * 4usize
+                    let climb = 1.0 + 0.16 * b.u
+                    let pitch = t.deep * climb * if t.turn % 2 == 0 {
+                        1.0
+                    } else {
+                        1.19
+                    }
+                    strike(mut t.matter, slot, 980.0 * pitch * (1.0 + 0.05 * luck), 0.0042, 0.5 * force, dt)
+                    strike(mut t.matter, slot + 1usize, 2130.0 * pitch, 0.0028, 0.55 * force, dt)
+                    strike(mut t.matter, slot + 2usize, 3960.0 * pitch * (1.0 + 0.07 * other), 0.0018, 0.45 * force, dt)
+                    strike(mut t.matter, slot + 3usize, 6400.0 * pitch, 0.001, 0.3 * force, dt)
+                    t.struck = t.age
+                    t.next = t.age + 0.036 - 0.009 * b.u + 0.006 * other
+                } else {
+                    let i = min(b.i.to_usize() + 1usize, t.count - 1usize)
+                    t.next = if b.last {
+                        1.0e9
+                    } else {
+                        t.notes[i].x
+                    }
+                }
+                t.turn += 1
+            }
+            Grit {
+                high: vec2(0.16 * exp(-since / 0.0035) + 0.012 * hold(b, 0.03, 0.05), 4600.0),
+                grains: vec2(500.0, 0.12 * hold(b, 0.03, 0.05)),
+                ..SILENCE,
+            }
+        },
+        SKITTER => {
+            // Eight legs step in two sets of four, so taps come in ripples.
+            let pace = path(b.u, [0.0, 0.8, 0.3, 1.15, 0.7, 1.0, 1.0, 0.7])
+            if due && b.u < 0.94 {
+                let leg = t.turn % 8
+                let own = 1.0 + 0.24 * chance(soul, leg + 4)
+                let slot = (t.turn % 4).to_usize()
+                let weight = force * (0.75 + 0.4 * chance(soul, leg + 12))
+                strike(mut t.matter, slot, 1150.0 * own * t.deep, 0.0034, 0.5 * weight, dt)
+                strike(mut t.matter, slot + 4usize, 3850.0 * own * t.deep * (1.0 + 0.08 * luck), 0.0021, 0.6 * weight, dt)
+                t.struck = t.age
+                t.turn += 1
+                let rest = if leg == 3 || leg == 7 {
+                    0.046
+                } else {
+                    0.019
+                }
+                t.next = t.age + rest * (1.0 + 0.45 * other) / pace
+            }
+            Grit {
+                high: vec2(0.2 * exp(-since / 0.0022) + 0.016 * hold(b, 0.05, 0.15), 5200.0),
+                low: vec2(0.11 * exp(-since / 0.009), 260.0),
+                grains: vec2(200.0, 0.2 * hold(b, 0.05, 0.1)),
+                ..SILENCE,
+            }
+        },
+        BITE => {
+            // Teeth meet, then what was between them gives way.
+            if due && t.turn < 3 {
+                let late = t.turn.to_f32()
+                if t.turn > 0 {
+                    let hit = force / (0.4 + 0.6 * late)
+                    let pitch = t.deep * (1.0 + 0.12 * luck)
+                    thud(mut t.matter, 0usize, 112.0 * pitch, 0.018, 0.5 * hit, 0.0012, dt)
+                    thud(mut t.matter, 1usize, 330.0 * pitch, 0.012, 0.6 * hit, 0.0006, dt)
+                    strike(mut t.matter, 2usize, 1180.0 * pitch, 0.005, 0.5 * hit, dt)
+                    strike(mut t.matter, 3usize, 2450.0 * pitch, 0.0035, 0.45 * hit, dt)
+                    strike(mut t.matter, 4usize, 4100.0 * pitch, 0.002, 0.3 * hit, dt)
+                    t.struck = t.age
+                }
+                t.turn += 1
+                t.next = t.age + if t.turn == 1 {
+                    0.035
+                } else {
+                    0.12 + 0.03 * luck
+                }
+            }
+            let tear = path(b.t, [0.0, 0.0, 0.035, 0.0, 0.06, 1.0, 0.16, 0.55, 0.22, 0.75, 0.4, 0.0])
+            Grit {
+                low: vec2(0.3 * exp(-since / 0.022) + 0.1 * tear, 460.0),
+                high: vec2(0.2 * exp(-since / 0.006) + 0.08 * tear + 0.02 * hold(b, 0.03, 0.36), 1900.0),
+                grains: vec2(700.0, 0.75 * tear),
+                ..SILENCE,
+            }
+        },
+        CHEW => chew(mut t, b, dt),
+        LAP => {
+            if due {
+                // The tongue lifts a column of water that closes on air.
+                let slot = (t.turn % 3).to_usize() * 2usize
+                bubble(mut t.matter, slot, 520.0 * t.deep * (1.0 + 0.25 * luck), 0.017, 0.4 * force, dt)
+                bubble(mut t.matter, slot + 1usize, 1080.0 * t.deep * (1.0 + 0.3 * other), 0.008, 0.26 * force, dt)
+                strike(mut t.matter, 6usize, 230.0 * t.deep, 0.009, 0.16 * force, dt)
+                land(mut t)
+            }
+            let slop = 0.55 + 0.45 * luck
+            Grit {
+                high: vec2(0.1 * exp(-since / 0.012) + 0.02 * path(b.u, [0.0, 0.0, 0.3, 1.0, 0.6, 0.2, 1.0, 0.0]), 2300.0),
+                low: vec2(0.08 * exp(-since / 0.035), 640.0),
+                grains: vec2(110.0, 0.3 * slop * path(b.u, [0.0, 0.3, 0.25, 1.0, 0.7, 0.3, 1.0, 0.0])),
+                ..SILENCE,
+            }
+        },
+        SHAKE => shake(mut t, b, dt),
+        BLOW => {
+            // Edge or haft into muscle: a dull body, a wet slap, and suck as
+            // it comes away.
+            if t.turn == 0 {
+                let pitch = t.deep * (1.0 + 0.1 * luck)
+                thud(mut t.matter, 0usize, 72.0 * pitch, 0.032, 0.75 * force, 0.002, dt)
+                thud(mut t.matter, 1usize, 118.0 * pitch, 0.024, 0.75, 0.0014, dt)
+                thud(mut t.matter, 2usize, 214.0 * pitch, 0.015, 0.7, 0.0009, dt)
+                thud(mut t.matter, 3usize, 505.0 * pitch, 0.008, 0.6, 0.0005, dt)
+                thud(mut t.matter, 4usize, 1180.0 * pitch, 0.004, 0.45, 0.0002, dt)
+                land(mut t)
+            }
+            let suck = path(b.t, [0.0, 0.0, 0.07, 0.0, 0.13, 1.0, 0.2, 0.7, 0.34, 0.0])
+            Grit {
+                low: vec2(0.6 * exp(-since / 0.03) + 0.1 * suck, 360.0),
+                high: vec2(0.42 * exp(-since / 0.012) + 0.05 * suck, path(b.t, [0.0, 1900.0, 0.08, 1300.0, 0.3, 620.0])),
+                grains: vec2(300.0, 0.4 * suck + 0.4 * exp(-since / 0.03)),
+                ..SILENCE,
+            }
+        },
+        WINGS => wings(mut t, b, dt),
+        SNUFFLE => Grit {
+            high: vec2(0.02 * hold(b, 0.03, 0.04), 2100.0),
+            grains: vec2(110.0, 0.4 * hold(b, 0.03, 0.04) * (0.6 + 0.4 * chance(soul, b.i + 60))),
+            ..SILENCE,
+        },
+        LAST_BREATH => {
+            // Fluid stirs in the windpipe.
+            let rattle = if b.i == 0 {
+                0.0
+            } else {
+                path(b.u, [0.0, 0.0, 0.18, 0.5, 0.4, 1.0, 0.75, 0.6, 1.0, 0.0])
+            }
+            if due && rattle > 0.2 {
+                bubble(mut t.matter, (t.turn % 6).to_usize(), 330.0 * t.deep * (1.0 + 0.4 * luck), 0.011, 0.055 * force * rattle, dt)
+                t.turn += 1
+                t.next = t.age + 0.045 * (1.0 + 0.7 * other) * (1.0 + b.u)
+            }
+            Grit { grains: vec2(40.0, 0.12 * rattle), high: vec2(0.0, 950.0), ..SILENCE }
+        },
+        RAVEN => {
+            // Mandibles knock hollow, like knuckles on a dead branch.
+            let knocks = b.last && b.length > 0.5 && b.t >= 0.0
+            if knocks && due && b.u < 0.95 {
+                let pitch = t.deep * (1.0 + 0.03 * luck)
+                strike(mut t.matter, 0usize, 610.0 * pitch, 0.011, 0.55 * force, dt)
+                strike(mut t.matter, 1usize, 1270.0 * pitch, 0.008, 0.6 * force, dt)
+                strike(mut t.matter, 2usize, 2140.0 * pitch, 0.004, 0.35 * force, dt)
+                strike(mut t.matter, 3usize, 3300.0 * pitch, 0.002, 0.2 * force, dt)
+                t.struck = t.age
+                t.turn += 1
+                t.next = t.age + 0.082 + 0.006 * other
+            }
+            Grit { high: vec2(0.12 * exp(-since / 0.004), 1700.0), ..SILENCE }
+        },
+        _ => SILENCE,
+    }
+}
+
+// Note this contact and wait for the next stroke, if there is one.
+fn land(mut t: Throat) {
+    t.struck = t.age
+    t.turn += 1
+    let i = t.turn.to_usize()
+    t.next = if i < t.count {
+        t.notes[i].x
+    } else {
+        1.0e9
+    }
+}
+
+// Grass parts strand by strand, then molars slide it sideways into pulp.
+fn chew(mut t: Throat, b: Beat, dt: f32) -> Grit {
+    if t.age >= t.next {
+        if t.turn > 0 {
+            let force = 1.0 + 0.3 * chance(t.soul, t.turn + 40)
+            thud(mut t.matter, 0usize, 196.0 * t.deep, 0.01, 0.14 * force, 0.001, dt)
+            thud(mut t.matter, 1usize, 450.0 * t.deep, 0.007, 0.12 * force, 0.0006, dt)
+            strike(mut t.matter, 2usize, 1350.0 * t.deep, 0.003, 0.05 * force, dt)
+        }
+        land(mut t)
+    }
+    if b.i == 0 {
+        let pull = path(b.u, [0.0, 0.0, 0.2, 0.35, 0.7, 1.0, 0.86, 0.9, 1.0, 0.0])
+        return Grit {
+            high: vec2(0.09 * pull, 2300.0 + 1500.0 * b.u),
+            low: vec2(0.03 * pull, 900.0),
+            grains: vec2(350.0 + 900.0 * b.u, 0.65 * pull),
+            ..SILENCE,
+        }
+    }
+    let grind = hold(b, 0.1, 0.12) * path(b.u, [0.0, 0.7, 0.35, 1.0, 0.6, 0.6, 1.0, 0.8])
+    Grit {
+        low: vec2(0.075 * grind, 560.0 + 260.0 * b.u),
+        high: vec2(0.025 * grind, 1250.0),
+        grains: vec2(900.0, 0.22 * grind),
+        ..SILENCE,
+    }
+}
+
+// The skin swings further than the bones, faster in small animals. Ears
+// crack against the skull at each reversal and the coat throws its water.
+fn shake(mut t: Throat, b: Beat, dt: f32) -> Grit {
+    let rate = 4.7 * pow(t.size, -0.66) * path(b.u, [0.0, 0.72, 0.25, 1.05, 0.7, 1.0, 1.0, 0.7])
+    let power = path(b.u, [0.0, 0.0, 0.14, 0.7, 0.35, 1.0, 0.65, 0.8, 1.0, 0.0])
+    if t.age >= t.next {
+        let side = if t.turn % 2 == 0 {
+            1.0
+        } else {
+            1.13
+        }
+        let force = power * (1.0 + 0.3 * chance(t.soul, t.turn + 40))
+        let slot = (t.turn % 2).to_usize() * 3usize
+        strike(mut t.matter, slot, 235.0 * side * t.deep, 0.009, 0.42 * force, dt)
+        strike(mut t.matter, slot + 1usize, 640.0 * side * t.deep, 0.006, 0.36 * force, dt)
+        strike(mut t.matter, slot + 2usize, 1480.0 * side * t.deep, 0.0028, 0.3 * force, dt)
+        t.struck = t.age
+        t.turn += 1
+        t.next = t.age + 0.5 / rate
+    }
+    let since = t.age - t.struck
+    // The coat is loudest midway between reversals.
+    let x = clamp(since * 2.0 * rate, 0.0, 1.0)
+    let sweep = 4.0 * x * (1.0 - x)
+    Grit {
+        low: vec2(power * (0.03 + 0.15 * sweep), 420.0),
+        high: vec2(power * (0.02 + 0.1 * sweep + 0.24 * exp(-since / 0.007)), 1250.0 + 700.0 * sweep),
+        grains: vec2(1100.0, 0.32 * power * (0.25 + 0.75 * sweep) * (1.0 - 0.5 * b.u)),
+        ..SILENCE,
+    }
+}
+
+// A heavy bird leaves the ground: stiff primaries clap, then the beat slows
+// as it finds the air and goes.
+fn wings(mut t: Throat, b: Beat, dt: f32) -> Grit {
+    let rate = 12.5 * pow(t.size, -0.5) * path(b.u, [0.0, 1.05, 0.25, 1.0, 1.0, 0.72])
+    let away = path(b.u, [0.0, 1.0, 0.2, 0.95, 0.6, 0.42, 1.0, 0.0])
+    if t.age >= t.next && b.u < 0.97 {
+        let clap = away * away * (1.0 + 0.35 * chance(t.soul, t.turn + 40))
+        thud(mut t.matter, 0usize, 124.0 * t.deep, 0.012, 0.5 * clap, 0.0014, dt)
+        thud(mut t.matter, 1usize, 295.0 * t.deep, 0.008, 0.45 * clap, 0.0007, dt)
+        strike(mut t.matter, 2usize, 760.0 * t.deep, 0.005, 0.26 * clap, dt)
+        strike(mut t.matter, 3usize, 1850.0 * t.deep, 0.0022, 0.2 * clap, dt)
+        t.struck = t.age
+        t.turn += 1
+        t.next = t.age + (1.0 + 0.07 * chance(t.soul, t.turn + 60)) / rate
+    }
+    let since = t.age - t.struck
+    let down = exp(-since * rate * 2.6)
+    let up = path(since * rate, [0.0, 0.0, 0.45, 0.0, 0.7, 1.0, 1.0, 0.1])
+    Grit {
+        low: vec2(away * (0.36 * down + 0.08 * up), 330.0),
+        high: vec2(away * (0.26 * down * down + 0.07 * up), 1700.0 + 1300.0 * up),
+        grains: vec2(420.0, 0.5 * away * down),
+        ..SILENCE,
+    }
+}

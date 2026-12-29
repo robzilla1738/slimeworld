@@ -1,0 +1,120 @@
+//! What the angler remembers: how many of each kind, the best of each and when
+//! and where it was caught, and the fish that hang on walls or wait for one.
+
+use sandbox.{biome, Game}
+
+use sandbox.belt.{held, held_item}
+
+use sandbox.catalogue.{MOUNTED_FISH}
+
+use sandbox.game.{equip, take_up, PLACED, TAKEN}
+
+use sandbox.piece.{choice, item, tone}
+
+use crate.rod.species.{size, KINDS}
+
+pub struct Book {
+    /// How many of each kind were landed.
+    pub landed: [u32; 16],
+    /// The best of each kind: grams, then the hour and the region.
+    pub best: [u32; 16],
+    /// Mounted fish that wait for a wall. Kind and size, or zero.
+    boards: [u32; 16],
+}
+
+pub fn blank() -> Book {
+    Book { landed: [0u32; 16], best: [0u32; 16], boards: [0u32; 16] }
+}
+
+/// Enter a fish. Returns whether it is the best of its kind so far.
+pub fn enter(mut b: Book, g: Game, id: i32, kg: f32, hour: f32) -> bool {
+    let k = id.to_usize()
+    b.landed[k] = b.landed[k].saturating_add(1u32)
+    let grams = max(1.0, kg * 1000.0).trunc_i32().to_u32()
+    if grams <= b.best[k] & 0x3fffu32 {
+        return false
+    }
+    let place = biome(g.eye.xz + g.offset).to_u32()
+    b.best[k] = grams | hour.trunc_i32().to_u32() << 14u32 | place << 19u32 | g.realm.to_u32() << 23u32
+    true
+}
+
+fn board(id: i32, step: i32) -> u32 {
+    512u32 | id.to_u32() | step.to_u32() << 4u32
+}
+
+fn carried(b: u32) -> u32 {
+    held(MOUNTED_FISH, (b & 15u32).to_i32(), (b >> 4u32 & 31u32).to_i32(), 0)
+}
+
+fn store(mut b: Book, own: u32) {
+    for i in 0usize..b.boards.len() {
+        if b.boards[i] == 0u32 {
+            b.boards[i] = own
+            return
+        }
+    }
+}
+
+/// Put a fish on a board and take it into the hand.
+pub fn mount(mut b: Book, mut g: Game, id: i32, kg: f32) {
+    let own = board(id, size(id, kg))
+    store(mut b, own)
+    // It has a place of its own on the belt, beside the rod.
+    equip(mut g, MOUNTED_FISH)
+    take_up(mut g, carried(own))
+}
+
+/// The pack only counts mounted fish. Follow which of them is hung up or taken
+/// down, and hold the next one when the hand is ready for it.
+pub fn follow(mut b: Book, mut g: Game) {
+    for i in 0usize..g.event_count {
+        let e = g.events[i]
+        if item(e.look) != MOUNTED_FISH || e.kind != PLACED && e.kind != TAKEN {
+            continue
+        }
+        let own = board(tone(e.look), choice(e.look))
+        if e.kind == TAKEN {
+            store(mut b, own)
+        } else {
+            for k in 0usize..b.boards.len() {
+                if b.boards[k] == own {
+                    b.boards[k] = 0u32
+                    break
+                }
+            }
+        }
+        if g.creative || held_item(g.belt[max(g.slot, 0).to_usize()]) != MOUNTED_FISH {
+            continue
+        }
+        for k in 0usize..b.boards.len() {
+            if b.boards[k] != 0u32 {
+                let next = carried(b.boards[k])
+                take_up(mut g, next)
+                break
+            }
+        }
+    }
+}
+
+/// Words 0 to 47 of the part of the save.
+pub fn keep(b: Book, mut words: [u32]) {
+    for i in 0usize..16usize {
+        words[i] = b.landed[i]
+        words[16usize + i] = b.best[i]
+        words[32usize + i] = b.boards[i]
+    }
+}
+
+pub fn restore(mut b: Book, words: [u32]) {
+    for i in 0usize..16usize {
+        b.landed[i] = words[i]
+        b.best[i] = words[16usize + i]
+        let own = words[32usize + i] & 1023u32
+        b.boards[i] = if own >= 512u32 && (own & 15u32).to_usize() < KINDS {
+            own
+        } else {
+            0u32
+        }
+    }
+}

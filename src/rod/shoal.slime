@@ -1,0 +1,879 @@
+//! The fish around the player: one school of minnows, two schools of larger
+//! fish and seven that live alone. They are drawn from the table for the water
+//! they swim in and for the hour, so the fish one sees are the fish that bite.
+//! They patrol, notice the bait, look at it, mouth it, and take it or turn
+//! away. Steps, splashes, swimmers and a clumsy cast put them to flight.
+
+use sandbox.{biome, Game}
+
+use sandbox.build.{change}
+
+use sandbox.catalogue.{PIER_POST}
+
+use sandbox.game.{fresh}
+
+use sandbox.piece.{key, look}
+
+use sandbox.volume.{GRID}
+
+use crate.rod.form.{fish as body, rest, Pose}
+
+use crate.rod.habitat.{depth, still, water}
+
+use crate.rod.species.{
+    best,
+    chance,
+    CAVE_CHAR,
+    VEIL_CHAR,
+    feeding_level,
+    home,
+    hunger,
+    kind,
+    long,
+    weigh,
+    GRAYLING,
+    KINDS,
+    MINNOW,
+    PERCH,
+    PIKE,
+    BURBOT,
+    CHAR,
+    TENCH,
+    Sky,
+    SPOON,
+    TROUT,
+    Water,
+    WHITEFISH,
+}
+
+use crate.mesh.{Mesh}
+
+use crate.valley.{hash, ramp}
+
+/// Nothing swims in this place of the list.
+const GONE: i32 = 0
+
+pub const ROAM: i32 = 1
+
+pub const COME: i32 = 2
+
+pub const LOOK: i32 = 3
+
+pub const MOUTH: i32 = 4
+
+pub const TAKE: i32 = 5
+
+pub const FLEE: i32 = 6
+
+/// On the hook. The fight moves it from now on.
+pub const HOOKED: i32 = 7
+
+@copy
+pub struct Fish {
+    pub mood: i32,
+    pub kind: i32,
+    pub kg: f32,
+    pub at: vec3,
+    /// Where it looks to, level.
+    pub face: vec2,
+    pub speed: f32,
+    pub rise: f32,
+    pub goal: vec3,
+    /// Seconds in this mood.
+    pub clock: f32,
+    /// How long it stays in it, or how often it still nibbles.
+    pub until: f32,
+    /// Seconds for which it will not look at a bait.
+    pub wary: f32,
+    pub beat: f32,
+    pub bend: f32,
+    /// How far it has faded in.
+    pub shown: f32,
+    pub seed: u32,
+}
+
+/// What the fish see of the bait.
+@copy
+pub struct Lure {
+    pub live: bool,
+    pub at: vec3,
+    pub bait: usize,
+    /// Metres below the surface.
+    pub depth: f32,
+    /// How fast it is drawn through the water.
+    pub speed: f32,
+    /// Seconds since it came to rest in the water.
+    pub time: f32,
+}
+
+/// Something that frightens fish, and how far it is felt.
+@copy
+pub struct Alarm {
+    pub at: vec3,
+    pub reach: f32,
+}
+
+/// What a fish did with the bait in this step.
+pub const TOUCHED: i32 = 1
+
+pub const TAKEN: i32 = 2
+
+pub const LET_GO: i32 = 3
+
+pub const COUNT: usize = 26
+
+/// The first of each school, and the first that lives alone.
+const SCHOOLS: [usize; 4] = [0, 9, 14, 19]
+
+pub struct Shoal {
+    pub fish: [Fish; 26],
+    /// The fish at the bait, or `COUNT`.
+    pub guest: usize,
+    /// How plentiful each kind is, from 0 to 1. Fish that are kept are missing
+    /// until others have moved in.
+    pub plenty: [f32; 16],
+    turn: usize,
+    seed: u32,
+    /// Seconds until the next fish may come by.
+    gap: f32,
+    /// Nothing swims here yet, so nobody can see it appear.
+    fresh: bool,
+}
+
+const NOBODY: Fish = Fish {
+    mood: GONE,
+    kind: 0,
+    kg: 0.0,
+    at: vec3(0.0),
+    face: vec2(0.0, 1.0),
+    speed: 0.0,
+    rise: 0.0,
+    goal: vec3(0.0),
+    clock: 0.0,
+    until: 0.0,
+    wary: 0.0,
+    beat: 0.0,
+    bend: 0.0,
+    shown: 0.0,
+    seed: 0u32,
+}
+
+pub fn empty() -> Shoal {
+    Shoal {
+        fish: [NOBODY; 26],
+        guest: COUNT,
+        plenty: [1.0; 16],
+        turn: 0usize,
+        seed: 911u32,
+        gap: 0.0,
+        fresh: true,
+    }
+}
+
+/// Another region has other fish.
+pub fn clear(mut s: Shoal) {
+    for i in 0usize..COUNT {
+        s.fish[i].mood = GONE
+    }
+    s.guest = COUNT
+    s.fresh = true
+}
+
+/// The next number between 0 and 1 of the shoal's own sequence.
+pub fn draw(mut s: Shoal) -> f32 {
+    s.seed = s.seed.wrapping_add(1u32)
+    hash(s.seed)
+}
+
+fn leader(i: usize) -> usize {
+    if i < SCHOOLS[1] {
+        SCHOOLS[0]
+    } else if i < SCHOOLS[2] {
+        SCHOOLS[1]
+    } else if i < SCHOOLS[3] {
+        SCHOOLS[2]
+    } else {
+        i
+    }
+}
+
+fn unit(v: vec2) -> vec2 {
+    let long = v.len()
+    if long > 0.0001 {
+        v / long
+    } else {
+        vec2(0.0, 1.0)
+    }
+}
+
+/// Whether a fish at `p` could appear without the player seeing it do so.
+fn hidden(g: Game, p: vec3, rest: f32) -> bool {
+    let d = p.xz - g.eye.xz
+    let ahead = vec2(g.yaw.sin(), -g.yaw.cos())
+    d.len() > 27.0 || dot(d, ahead) < 0.25 * d.len() || rest - p.y > 3.2
+}
+
+/// Put a fish into the water somewhere around the player, by the table.
+fn settle(mut s: Shoal, g: Game, h: [f32], i: usize, sky: Sky, rest: f32, anywhere: bool) {
+    let first = leader(i)
+    if first != i {
+        let lead = s.fish[first]
+        if lead.mood == GONE {
+            return
+        }
+        let a = draw(mut s) * 6.2831853
+        let p = lead.at + vec3(a.cos(), 0.3 * (draw(mut s) - 0.5), a.sin()) * (0.3 + 0.9 * draw(mut s)) * (1.0 + long(lead.kind, lead.kg))
+        if depth(h, p.xz, rest) > 0.25 {
+            join(mut s, i, lead.kind, p, 0.5)
+        }
+        return
+    }
+    let far = 5.0 + 50.0 * draw(mut s)
+    let a = draw(mut s) * 6.2831853
+    let p = g.eye.xz + vec2(a.cos(), a.sin()) * if i == 0usize {
+        far * 0.55
+    } else {
+        far
+    }
+    let w = water(g, h, p, rest)
+    if w.depth <= 0.0 {
+        return
+    }
+    let id = pick(mut s, w, sky, i)
+    if id < 0 {
+        return
+    }
+    let span = feeding_level(id, sky, w.depth)
+    let y = rest - clamp(span.x + (span.y - span.x) * draw(mut s), 0.16, max(0.17, w.depth - 0.1))
+    let at = vec3(p.x, y, p.y)
+    if anywhere || hidden(g, at, rest) {
+        join(mut s, i, id, at, 1.0)
+    }
+}
+
+/// Choose a kind for this water. The first school is always minnows, the other
+/// two are kinds that keep together.
+fn pick(mut s: Shoal, w: Water, sky: Sky, i: usize) -> i32 {
+    let mut total = 0.0
+    let mut odds = [0.0; 11]
+    for k in 0usize..KINDS {
+        let id = k.to_i32()
+        let social = id == PERCH || id == GRAYLING || id == WHITEFISH
+        let fits = if i == 0usize {
+            id == MINNOW
+        } else if i < SCHOOLS[3] {
+            social
+        } else {
+            id != MINNOW
+        }
+        if fits {
+            odds[k] = home(id, w) * (0.12 + 0.88 * hunger(id, sky)) * s.plenty[k]
+            total += odds[k]
+        }
+    }
+    if total < 0.04 || draw(mut s) > total * 3.0 {
+        return -1
+    }
+    let mut left = draw(mut s) * total
+    for k in 0usize..KINDS {
+        left -= odds[k]
+        if left <= 0.0 && odds[k] > 0.0 {
+            return k.to_i32()
+        }
+    }
+    -1
+}
+
+fn join(mut s: Shoal, i: usize, id: i32, at: vec3, share: f32) {
+    let a = draw(mut s) * 6.2831853
+    // A school is of one age, so its fish are of about one size.
+    let luck = if share < 1.0 {
+        1.0
+    } else {
+        draw(mut s)
+    }
+    let spread = draw(mut s)
+    let seed = s.seed
+    let lead = s.fish[leader(i)]
+    let kg = if share < 1.0 {
+        clamp(lead.kg * (0.72 + 0.5 * spread), kind(id).kg.x, kind(id).kg.w)
+    } else {
+        weigh(id, luck, spread)
+    }
+    s.fish[i] = Fish {
+        mood: ROAM,
+        kind: id,
+        kg,
+        at,
+        face: vec2(a.cos(), a.sin()),
+        goal: at,
+        beat: 6.0 * spread,
+        until: 60.0 + 120.0 * spread,
+        seed,
+        ..NOBODY,
+    }
+}
+
+/// Send a fish that likes what hangs there to come by. How long that takes is
+/// what the table says of the place, the hour, the bait and its depth.
+fn invite(mut s: Shoal, g: Game, h: [f32], lure: Lure, sky: Sky, rest: f32, dt: f32) {
+    if s.guest < COUNT || !lure.live || lure.time < 1.5 {
+        return
+    }
+    s.gap -= dt
+    if s.gap > 0.0 {
+        return
+    }
+    s.gap = 0.5
+    let w = water(g, h, lure.at.xz, rest)
+    let mut odds = [0.0; 11]
+    let mut total = 0.0
+    for k in 0usize..KINDS {
+        odds[k] = chance(k.to_i32(), w, sky, lure.bait, lure.depth) * s.plenty[k]
+        total += odds[k]
+    }
+    // A moving bait is seen from farther away.
+    let eager = min(total, 1.4) * if lure.speed > 0.2 {
+        0.09
+    } else {
+        0.055
+    }
+    if draw(mut s) > eager {
+        return
+    }
+    let mut left = draw(mut s) * total
+    let mut id = -1
+    for k in 0usize..KINDS {
+        left -= odds[k]
+        if left <= 0.0 && odds[k] > 0.0 && id < 0 {
+            id = k.to_i32()
+        }
+    }
+    if id < 0 {
+        return
+    }
+    // Someone of this kind close by, or else a newcomer out of the deep.
+    let mut best = COUNT
+    let mut near = 22.0
+    for i in 0usize..COUNT {
+        let f = s.fish[i]
+        let d = (f.at - lure.at).len()
+        if f.mood == ROAM && f.kind == id && f.wary <= 0.0 && d < near {
+            near = d
+            best = i
+        }
+    }
+    if best == COUNT {
+        best = newcomer(mut s, g, h, id, lure, rest)
+    }
+    if best < COUNT {
+        s.guest = best
+        turn_to(mut s, best, COME, 40.0)
+    }
+}
+
+/// Let one of the fish far away give up its place to a new one near the bait.
+fn newcomer(mut s: Shoal, g: Game, h: [f32], id: i32, lure: Lure, rest: f32) -> usize {
+    let mut spare = COUNT
+    let mut far = 0.0
+    for i in SCHOOLS[3]..COUNT {
+        let f = s.fish[i]
+        let d = if f.mood == GONE {
+            99.0
+        } else {
+            (f.at - lure.at).len()
+        }
+        if (f.mood == GONE || f.mood == ROAM && hidden(g, f.at, rest)) && d > far {
+            far = d
+            spare = i
+        }
+    }
+    if spare == COUNT {
+        return COUNT
+    }
+    for k in 0..8 {
+        let a = draw(mut s) * 6.2831853
+        let p = lure.at.xz + vec2(a.cos(), a.sin()) * (7.0 + 7.0 * draw(mut s) - 0.4 * k.to_f32())
+        let deep = depth(h, p, rest)
+        if deep < 0.3 {
+            continue
+        }
+        let y = rest - clamp(lure.depth + 0.6 * draw(mut s), 0.2, max(0.21, deep - 0.12))
+        let at = vec3(p.x, y, p.y)
+        // From the dark below, from behind, or fading in where it is murky.
+        join(mut s, spare, id, at, 1.0)
+        return spare
+    }
+    COUNT
+}
+
+fn turn_to(mut s: Shoal, i: usize, mood: i32, until: f32) {
+    s.fish[i].mood = mood
+    s.fish[i].clock = 0.0
+    s.fish[i].until = until
+}
+
+/// Put every fish that feels it to flight. Returns whether the guest fled.
+pub fn startle(mut s: Shoal, a: Alarm) -> bool {
+    let mut lost = false
+    for i in 0usize..COUNT {
+        let f = s.fish[i]
+        if f.mood == GONE || f.mood == HOOKED {
+            continue
+        }
+        let d = f.at - a.at
+        if vec3(d.x, d.y * 1.4, d.z).len() > a.reach {
+            continue
+        }
+        if i == s.guest {
+            s.guest = COUNT
+            lost = true
+        }
+        flee(mut s, i, d.xz, 55.0)
+    }
+    lost
+}
+
+fn flee(mut s: Shoal, i: usize, way: vec2, wary: f32) {
+    let turn = (draw(mut s) - 0.5) * 1.3
+    let d = unit(way)
+    let own = vec2(d.x * turn.cos() - d.y * turn.sin(), d.x * turn.sin() + d.y * turn.cos())
+    s.fish[i].goal = s.fish[i].at + vec3(own.x * 8.0, -0.8, own.y * 8.0)
+    s.fish[i].wary = wary * (0.7 + 0.6 * draw(mut s))
+    let time = 1.1 + 0.9 * draw(mut s)
+    turn_to(mut s, i, FLEE, time)
+}
+
+/// The guest leaves the bait alone, frightened or only careful.
+pub fn dismiss(mut s: Shoal, wary: f32) {
+    if s.guest < COUNT {
+        let i = s.guest
+        let away = -s.fish[i].face
+        flee(mut s, i, away, wary)
+        s.guest = COUNT
+    }
+}
+
+/// The hook holds.
+pub fn hook(mut s: Shoal) {
+    turn_to(mut s, s.guest, HOOKED, 0.0)
+}
+
+/// Out of the water, into the hand.
+pub fn take_out(mut s: Shoal, i: usize) -> Fish {
+    let f = s.fish[i]
+    s.fish[i].mood = GONE
+    s.guest = COUNT
+    f
+}
+
+/// Back into the water, slow and shaken.
+pub fn put_back(mut s: Shoal, id: i32, kg: f32, at: vec3, face: vec2) {
+    let mut place = COUNT - 1usize
+    for i in SCHOOLS[3]..COUNT {
+        if s.fish[i].mood == GONE {
+            place = i
+        }
+    }
+    s.seed = s.seed.wrapping_add(1u32)
+    s.fish[place] = Fish {
+        mood: LOOK,
+        kind: id,
+        kg,
+        at,
+        face,
+        goal: at,
+        until: 2.4,
+        wary: 240.0,
+        shown: 1.0,
+        seed: s.seed,
+        ..NOBODY,
+    }
+}
+
+/// How often a kind touches a bait before it takes it, and how long it looks.
+fn manner(id: i32) -> vec2 {
+    match id {
+        MINNOW => vec2(5.0, 0.3),
+        PERCH => vec2(2.6, 0.7),
+        GRAYLING => vec2(0.8, 0.8),
+        TROUT => vec2(0.3, 0.9),
+        CHAR => vec2(1.0, 1.8),
+        WHITEFISH => vec2(1.2, 1.4),
+        TENCH => vec2(7.0, 3.0),
+        PIKE => vec2(0.0, 2.6),
+        BURBOT => vec2(1.0, 2.2),
+        _ => vec2(2.0, 1.2),
+    }
+}
+
+/// One frame of all the fish. Returns what the guest did with the bait.
+pub fn step(mut s: Shoal, g: Game, h: [f32], lure: Lure, sky: Sky, dt: f32) -> i32 {
+    // From a bank one looks down on the lake, even when no water is below.
+    let calm = max(still(g, h, g.eye), 0.0)
+    let start = s.fresh
+    s.fresh = false
+    let turns = if start {
+        COUNT * 4usize
+    } else {
+        2usize
+    }
+    for k in 0usize..turns {
+        s.turn = (s.turn + 1usize) % COUNT
+        let i = s.turn
+        let f = s.fish[i]
+        let away = (f.at.xz - g.eye.xz).len()
+        let weary = f.mood == ROAM && (away > 68.0 || f.clock > f.until && hidden(g, f.at, calm))
+        if weary && i != s.guest {
+            s.fish[i].mood = GONE
+        }
+        if s.fish[i].mood == GONE {
+            settle(mut s, g, h, i, sky, calm, start)
+        }
+    }
+    for k in 0usize..KINDS {
+        // A tenth less for each fish that is kept, back within a day.
+        s.plenty[k] = min(1.0, s.plenty[k] + dt / 21600.0)
+    }
+    invite(mut s, g, h, lure, sky, calm, dt)
+    let mut event = 0
+    for i in 0usize..COUNT {
+        if s.fish[i].mood == GONE || s.fish[i].mood == HOOKED {
+            continue
+        }
+        s.fish[i].clock += dt
+        s.fish[i].wary = max(0.0, s.fish[i].wary - dt)
+        s.fish[i].shown = min(1.0, s.fish[i].shown + dt * 0.8)
+        let done = act(mut s, i, lure)
+        if done != 0 {
+            event = done
+        }
+        swim(mut s, h, i, calm, dt)
+    }
+    event
+}
+
+/// Decide what one fish wants. The guest works its way to the bait.
+fn act(mut s: Shoal, i: usize, lure: Lure) -> i32 {
+    let f = s.fish[i]
+    let size = long(f.kind, f.kg)
+    let to = lure.at - f.at
+    let near = to.len()
+    let guest = i == s.guest
+    if guest && !lure.live {
+        s.guest = COUNT
+        turn_to(mut s, i, ROAM, 60.0)
+        return 0
+    }
+    if f.mood == ROAM {
+        let first = leader(i)
+        if first != i && s.fish[first].mood != GONE {
+            // Keep a place of its own in the school, slowly changing.
+            let lead = s.fish[first]
+            let a = hash(f.seed) * 6.2831853 + 0.21 * f.clock
+            let far = (0.35 + 0.65 * hash(f.seed + 1u32)) * (0.35 + 1.4 * size)
+            s.fish[i].goal = lead.at + vec3(a.cos() * far, 0.24 * (a * 1.7).sin() * size, a.sin() * far) + vec3(lead.face.x, 0.0, lead.face.y) * (lead.speed * 1.2)
+        } else if (f.goal - f.at).xz.len() < 0.5 + size {
+            let a = draw(mut s) * 6.2831853
+            let far = 2.0 + (4.0 + 5.0 * size) * draw(mut s)
+            s.fish[i].goal = f.at + vec3(a.cos() * far, (draw(mut s) - 0.5) * 0.5, a.sin() * far)
+        }
+        return 0
+    }
+    if f.mood == FLEE {
+        if f.clock > f.until {
+            turn_to(mut s, i, ROAM, 90.0)
+        }
+        return 0
+    }
+    if !guest {
+        // One that was put back gets its breath and swims away.
+        if f.clock > f.until {
+            turn_to(mut s, i, ROAM, 120.0)
+        }
+        return 0
+    }
+    let mouth = lure.at - vec3(f.face.x, 0.0, f.face.y) * (size * 0.34)
+    let drawn = lure.speed > 0.25
+    if f.mood == COME {
+        s.fish[i].goal = mouth - vec3(f.face.x, 0.0, f.face.y) * if drawn {
+            0.5
+        } else {
+            0.25 + 0.4 * size
+        }
+        if f.clock > f.until || !drawn && lure.bait == SPOON && f.clock > 7.0 {
+            dismiss(mut s, 25.0)
+            return 0
+        }
+        if near < 0.75 + size * 0.7 {
+            let look = manner(f.kind).y * (0.6 + 0.8 * draw(mut s))
+            turn_to(mut s, i, LOOK, look)
+        }
+        return 0
+    }
+    if f.mood == LOOK {
+        s.fish[i].goal = mouth - vec3(f.face.x, 0.0, f.face.y) * (0.16 + 0.12 * size)
+        if f.clock < f.until {
+            return 0
+        }
+        // A bait that is pulled past asks for a quick answer. One that hangs
+        // is weighed, and now and then found wanting.
+        if draw(mut s) < 0.2 || near > 2.4 + size {
+            dismiss(mut s, 20.0)
+            return 0
+        }
+        let touches = if drawn {
+            0.0
+        } else {
+            (manner(f.kind).x * (0.5 + draw(mut s))).round()
+        }
+        turn_to(mut s, i, MOUTH, touches)
+        return 0
+    }
+    if f.mood == MOUTH {
+        s.fish[i].goal = mouth + vec3(f.face.x, 0.0, f.face.y) * (0.05 * (f.clock * 9.0).sin())
+        if f.until < 0.5 {
+            if near < 0.3 + size * 0.5 {
+                turn_to(mut s, i, TAKE, kind(f.kind).strike)
+                return TAKEN
+            }
+            return 0
+        }
+        if f.clock > 0.3 + 0.55 * hash(f.seed + f.until.trunc_i32().to_u32()) {
+            s.fish[i].clock = 0.0
+            s.fish[i].until -= 1.0
+            return TOUCHED
+        }
+        return 0
+    }
+    // It has the bait. The float shows how each kind goes off with it.
+    let away = vec2(f.face.x, f.face.y)
+    s.fish[i].goal = f.at + vec3(away.x, sink(f.kind), away.y) * 2.0
+    if f.clock > f.until {
+        dismiss(mut s, 45.0)
+        return LET_GO
+    }
+    0
+}
+
+/// Up or down with the bait in its mouth.
+fn sink(id: i32) -> f32 {
+    match id {
+        WHITEFISH | TENCH => 0.35,
+        BURBOT | CHAR => -0.5,
+        PIKE | PERCH => -0.12,
+        _ => -0.3,
+    }
+}
+
+fn pace(f: Fish, size: f32) -> f32 {
+    let way = (f.goal - f.at).len()
+    match f.mood {
+        ROAM => (0.16 + 0.42 * size) * (0.75 + 0.35 * hash(f.seed + 5u32)) + clamp(way - 1.6, 0.0, 1.0) * 0.4,
+        COME => min(0.35 + 0.7 * size + 0.35 * way, 0.9 + 1.2 * size),
+        LOOK | MOUTH => min(way * 1.6, 0.9),
+        TAKE => match f.kind {
+            TROUT | GRAYLING => 1.5,
+            PIKE => 0.75,
+            BURBOT | TENCH => 0.25,
+            _ => 0.6,
+        },
+        _ => 1.4 + 2.1 * size,
+    }
+}
+
+/// Move one fish through the water: it turns, beats its tail and keeps off the
+/// banks, the bed and the surface.
+fn swim(mut s: Shoal, h: [f32], i: usize, rest: f32, dt: f32) {
+    let mut f = s.fish[i]
+    let size = long(f.kind, f.kg)
+    let mut want = unit(f.goal.xz - f.at.xz)
+    let room = 0.12 + 0.35 * size
+    let ahead = f.at.xz + f.face * (0.5 + size)
+    if depth(h, ahead, rest) < room {
+        // Shoal water ahead: turn to the deeper side.
+        let side = vec2(-f.face.y, f.face.x)
+        let left = depth(h, ahead - side * (1.0 + size), rest)
+        let right = depth(h, ahead + side * (1.0 + size), rest)
+        want = if right > left {
+            side
+        } else {
+            -side
+        }
+        if f.mood == ROAM {
+            f.goal = f.at + vec3(want.x, 0.0, want.y) * 3.0
+        }
+    }
+    let pace = pace(f, size)
+    let cross = f.face.x * want.y - f.face.y * want.x
+    let along = dot(f.face, want)
+    let sharp = atan2(cross, along)
+    let nimble = if f.mood == FLEE {
+        9.0
+    } else {
+        2.6 + 1.4 / (0.3 + size)
+    }
+    let turn = clamp(sharp * 3.0, -nimble, nimble) * dt
+    f.face = unit(vec2(f.face.x * turn.cos() - f.face.y * turn.sin(), f.face.x * turn.sin() + f.face.y * turn.cos()))
+    f.bend += (clamp(turn / max(dt, 0.0001) * 0.28, -0.9, 0.9) - f.bend) * min(1.0, dt * 7.0)
+    let gain = if f.mood == FLEE {
+        11.0
+    } else {
+        2.2
+    }
+    f.speed += (pace - f.speed) * min(1.0, dt * gain)
+    let lift = clamp((f.goal.y - f.at.y) * 1.1, -0.45 - 0.3 * f.speed, 0.35 + 0.3 * f.speed)
+    f.rise += (lift - f.rise) * min(1.0, dt * 3.0)
+    let next = f.at + vec3(f.face.x * f.speed, f.rise, f.face.y * f.speed) * dt
+    let deep = depth(h, next.xz, rest)
+    if deep > room * 0.6 {
+        f.at = next
+    } else {
+        f.at.y = next.y
+        f.speed *= 0.6
+    }
+    let floor = rest - depth(h, f.at.xz, rest)
+    let low = floor + 0.05 + 0.1 * size
+    let high = rest - 0.035 - 0.1 * size
+    f.at.y = clamp(f.at.y, min(low, high), max(low, high))
+    f.beat = (f.beat + dt * (3.2 + 7.0 * f.speed / (0.25 + size))) % 6.2831853
+    s.fish[i] = f
+}
+
+/// The pose of a fish in the water.
+pub fn posed(f: Fish) -> Pose {
+    let size = long(f.kind, f.kg)
+    let front = vec3(f.face.x, clamp(f.rise / (0.4 + f.speed), -0.6, 0.6), f.face.y).normalize()
+    let side = cross(front, vec3(0.0, 1.0, 0.0)).normalize()
+    Pose {
+        power: 0.1 + 0.36 * ramp(0.1, 2.2, f.speed / (0.3 + size)),
+        beat: f.beat,
+        curl: -f.bend,
+        flare: ramp(1.2, 0.2, f.speed),
+        girth: stout(f),
+        ..rest(f.at, front, cross(side, front), size),
+    }
+}
+
+/// Fish of one length are not all equally fat.
+pub fn stout(f: Fish) -> f32 {
+    0.95 + 0.12 * hash(f.seed + 9u32)
+}
+
+/// Draw the fish that can be made out from the eye.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Shoal, g: Game, rest: f32) {
+    let ahead = vec3(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), -g.yaw.cos() * g.pitch.cos())
+    for i in 0usize..COUNT {
+        let f = s.fish[i]
+        if f.mood == GONE {
+            continue
+        }
+        let d = f.at - g.eye
+        let far = d.len()
+        let size = long(f.kind, f.kg)
+        // Beyond this the water has swallowed it, or it is under a pixel.
+        if far > 14.0 + 40.0 * size || dot(d, ahead) < -size || rest - f.at.y > 7.0 && g.eye.y > rest {
+            continue
+        }
+        let detail = if far < 2.2 + 5.0 * size {
+            1
+        } else {
+            0
+        }
+        let mut a = posed(f)
+        // What fades in is drawn as a growing share of its pixels.
+        a.held = 0.375 * (1.0 - f.shown)
+        body(mut v, mut ids, mut m, f.kind, a, detail)
+    }
+}
+
+/// A fish by itself, for trials.
+pub fn specimen(id: i32, kg: f32, at: vec3, seed: u32) -> Fish {
+    Fish { mood: HOOKED, kind: id, kg, at, shown: 1.0, seed, ..NOBODY }
+}
+
+/// A lake as deep as `id` likes it, with the player beside the water of its
+/// own. Returns where the bait lies, without its depth.
+fn visit(mut g: Game, mut h: [f32], id: i32, w: Water) -> vec2 {
+    let p = match id {
+        GRAYLING => vec2(20.0, -165.0),
+        PIKE => vec2(-76.0, -20.0),
+        CAVE_CHAR => vec2(-137.0, -151.0),
+        _ => vec2(20.0, -20.0),
+    }
+    g.realm = if id == VEIL_CHAR {
+        2
+    } else {
+        0
+    }
+    g.offset = vec2(0.0)
+    g.region_x = 0
+    if id == PERCH {
+        assert change(mut g, key(21, -1, -21), look(PIER_POST, 0, 0, 0), false)
+    }
+    while id == TENCH && biome(p + g.offset) != 5 {
+        g.region_x += 1
+        g.offset.x += 384.0
+    }
+    let floor = if id == CAVE_CHAR {
+        23.94 - w.depth
+    } else {
+        40.0
+    }
+    for i in 0usize..GRID {
+        h[i] = -w.depth
+        h[GRID + i] = floor
+    }
+    g.eye = vec3(p.x, if id == CAVE_CHAR {
+        25.6
+    } else {
+        1.7
+    }, p.y + 6.0)
+    p
+}
+
+test "fished for a whole day, each water gives its own kind and at its own hours" {
+    let mut h = [0.0; 444675]
+    let mut g = fresh()
+    for i in 0usize..KINDS {
+        let id = i.to_i32()
+        let (w, bait, deep) = best(id)
+        let p = visit(mut g, mut h, id, w)
+        let calm = max(still(g, h, g.eye), 0.0)
+        let lure = Lure {
+            live: true,
+            at: vec3(p.x, calm - deep, p.y),
+            bait,
+            depth: deep,
+            speed: 0.0,
+            time: 9.0,
+        }
+        let mut s = empty()
+        let mut own = [0; 12]
+        let mut all = 0
+        for n in 0usize..3600usize {
+            let part = n / 300usize
+            let event = step(mut s, g, h, lure, Sky { hour: part.to_f32() * 2.0, storm: 0.0 }, 0.2)
+            if event == TAKEN {
+                if s.fish[s.guest].kind == id {
+                    own[part] += 1
+                    all += 1
+                }
+                dismiss(mut s, 9.0)
+            }
+        }
+        // From eight at night to four, and from ten in the morning to four.
+        let night = own[10] + own[11] + own[0] + own[1] + own[2]
+        let noon = own[5] + own[6] + own[7] + own[8]
+        assert all > 3
+        match id {
+            CHAR | BURBOT | VEIL_CHAR => {
+                assert night > 3 * noon
+            },
+            MINNOW | PERCH | GRAYLING | PIKE => {
+                assert noon > 3 * night
+            },
+            _ => {},
+        }
+    }
+}

@@ -1,0 +1,71 @@
+//! The left hand, which carries what the right one alone could not. The glove
+//! that holds the rod is seen in a mirror, turned to what it carries, and its
+//! arm comes up from the left.
+
+use crate.mesh.{vertex, Mesh}
+
+use crate.rod.grip.{held, into, out, scale, Grip}
+
+use crate.valley.{ramp}
+
+/// Where the glove closes, in the frame of the hand.
+pub const FIST: vec3 = vec3(0.0, 0.115, 0.0)
+
+/// Wrist and forearm of the glove: keep them equal to `equipment` in the
+/// shaders, which bends the right sleeve to its elbow.
+const WRIST: vec3 = vec3(0.071, 0.077, 0.027)
+
+const FOREARM: vec3 = vec3(0.8452, -0.449, 0.2894)
+
+/// What the shader takes for leather, which it never bends.
+const LEATHER: f32 = 34.5
+
+/// The glove that is all there is in `m` so far, once more as a left hand with
+/// its fist seen at `to`, closed about the direction `along`.
+pub fn carry(mut v: [f32], mut ids: [u32], mut m: Mesh, g: Grip, to: vec3, along: vec3) {
+    let first = m.vertex
+    let count = m.index
+    let shaft = mirror(out(g, vec3(0.0, 1.0, 0.0)))
+    let rod = if dot(shaft, along) < 0.0 {
+        -along
+    } else {
+        along
+    }
+    let size = scale(g)
+    let wrist = to + turn(mirror(out(g, WRIST - FIST)), shaft, rod) * size
+    let arm = turn(mirror(out(g, FOREARM)), shaft, rod)
+    let elbow = (vec3(-0.36 * g.aspect, -0.7, -0.3) - wrist).normalize()
+    for i in 0usize..first {
+        let k = i * 10usize
+        let p = vec3(v[k], v[k + 1usize], v[k + 2usize])
+        let kind = v[k + 6usize]
+        let mut n = turn(mirror(out(g, vec3(v[k + 3usize], v[k + 4usize], v[k + 5usize]))), shaft, rod)
+        let mut d = turn(mirror(out(g, p - WRIST)), shaft, rod)
+        let mut data = vec4(kind, v[k + 7usize], v[k + 8usize], v[k + 9usize])
+        if kind > LEATHER {
+            let bend = (arm + (elbow - arm) * ramp(-0.008, 0.042, dot(p - WRIST, FOREARM))).normalize()
+            d = turn(d, arm, bend)
+            n = turn(n, arm, bend)
+            // Cloth is shaded by the square of this, so its sign is free to tell
+            // the shader that the sleeve is bent already.
+            data.y = -data.y
+        }
+        vertex(mut v, mut m, held(g, wrist + d * size), into(g, n), data)
+    }
+    // A mirror turns every face about.
+    for i in 0usize..count {
+        ids[count + i] = ids[i / 3usize * 3usize + 2usize - i % 3usize] + first.to_u32()
+    }
+    m.index += count
+}
+
+fn mirror(p: vec3) -> vec3 {
+    vec3(-p.x, p.y, p.z)
+}
+
+/// `v` turned as `from` has to turn to lie along `to`.
+fn turn(v: vec3, from: vec3, to: vec3) -> vec3 {
+    let axis = cross(from, to)
+    let side = cross(axis, v)
+    v + side + cross(axis, side) / max(0.01, 1.0 + dot(from, to))
+}

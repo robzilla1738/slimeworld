@@ -9,6 +9,8 @@ use crate.panels.{Hud, panel, navigate, hit, row, MUTED, TRAVEL}
 
 use crate.valley.{hash, ramp}
 
+use sandbox.piece.{corner as foot, spot}
+
 use sandbox.volume.{natural, extent, density}
 
 use crate.shaft.{marker}
@@ -120,10 +122,10 @@ fn survey(g: Game, h: [f32], mut pixels: [u32]) {
             pixels[n] = rgba(gap_color * relief)
         }
     }
-    for i in 0usize..g.count.to_usize() {
-        let b = g.blocks[i]
-        let p = (vec2(b.x.to_f32(), b.z.to_f32()) - start) * 2.0
-        if p.x >= 0.0 && p.y >= 0.0 && p.x < 383.0 && p.y < 383.0 && abs(b.y.to_f32() + 0.5 - y) < 2.5 && ground(h, b.x.to_f32() + 0.5, b.z.to_f32() + 0.5) > y {
+    for i in 0usize..g.pieces.count {
+        let b = foot(g.pieces.cells[i])
+        let p = (b.xz - start) * 2.0
+        if p.x >= 0.0 && p.y >= 0.0 && p.x < 383.0 && p.y < 383.0 && abs(b.y + 0.5 - y) < 2.5 && ground(h, b.x + 0.5, b.z + 0.5) > y {
             let k = p.y.trunc_i32().to_usize() * 384usize + p.x.trunc_i32().to_usize()
             let ink = rgba(vec3(255.0, 239.0, 186.0))
             pixels[k] = ink
@@ -160,12 +162,9 @@ pub fn relief(g: Game, h: [f32], trees: [Tree], mut pixels: [u32]) {
         pixels[k + 384usize] = rgba(ink * 0.73)
         pixels[k - 384usize] = rgba(ink * 1.11)
     }
-    for i in 0usize..g.count.to_usize() {
-        let b = g.blocks[i]
-        if b.x >= -192 && b.z >= -192 && b.x < 192 && b.z < 192 {
-            let k = ((b.z + 192) * 384 + b.x + 192).to_usize()
-            pixels[k] = rgba(vec3(255.0, 214.0, 123.0))
-        }
+    for i in 0usize..g.pieces.count {
+        let b = spot(g.pieces.cells[i])
+        pixels[((b.z + 192) * 384 + b.x + 192).to_usize()] = rgba(vec3(255.0, 214.0, 123.0))
     }
 }
 

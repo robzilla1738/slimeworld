@@ -1,0 +1,1446 @@
+//! A quiet hour at the lake: the rod in the hand, the cast, the float, the
+//! fight and the fish one holds in the end. The modules below know the fish,
+//! the line and the gear. This one knows what the player does.
+
+mod arm
+
+mod book
+
+mod counsel
+
+pub mod display
+
+mod fight
+
+mod float
+
+mod form
+
+mod gear
+
+mod grip
+
+mod habitat
+
+mod line
+
+mod shoal
+
+mod species
+
+mod words
+
+use cues.{DRAW, SPLASH, SWING}
+
+use crate.rod.arm.{carry, FIST}
+
+use crate.rod.book.{blank, enter, follow, mount, Book}
+
+use crate.rod.book.{keep as keep_book, restore as restore_book}
+
+use crate.rod.counsel.{advice}
+
+use crate.rod.fight.{
+    beaten,
+    begin,
+    step as struggle,
+    Fight,
+    Hands,
+    Tackle,
+    BROKE,
+    OFF,
+    ON,
+    POLE,
+    REEL,
+}
+
+use crate.rod.float.{lying, step as ride, Around, Float}
+
+use crate.rod.form.{fish as body, rest as straight, wrist, Pose}
+
+use crate.rod.gear.{
+    bait as lure_mesh,
+    curve,
+    float as float_mesh,
+    rings,
+    rod as rod_mesh,
+    Joint,
+    Load,
+    JOINTS,
+}
+
+use crate.rod.grip.{into, inward, out, seen, view, world, Grip, View}
+
+use crate.rod.habitat.{depth, still, surface, water}
+
+use crate.rod.line.{
+    along,
+    circle,
+    fly as soar,
+    hang,
+    lead,
+    mesh as line_mesh,
+    slack,
+    step as sway,
+    thrown,
+    trace as under,
+    Hold,
+    Line,
+    Throw,
+}
+
+use crate.rod.shoal.{
+    clear,
+    dismiss,
+    draw,
+    empty,
+    hook,
+    mesh as shoal_mesh,
+    put_back,
+    specimen,
+    startle,
+    step as live,
+    stout,
+    take_out,
+    Alarm,
+    Fish,
+    Lure,
+    Shoal,
+    COUNT,
+    FLEE,
+    LOOK,
+    MOUTH,
+    TAKE,
+    TAKEN,
+    TOUCHED,
+}
+
+use crate.rod.species.{long, Sky, BAITS, FLY, LIVE, MINNOW, PIKE, SPOON, TROUT}
+
+use crate.rod.words.{button, caught, firmness, on_hook, setting, strain, DEPTHS}
+
+use crate.rod.words.{
+    says as said,
+    BARE,
+    CAME_OFF,
+    FOR_BAIT,
+    HOW,
+    KEPT,
+    MOUNTED,
+    NO_BAIT,
+    NO_BOARDS,
+    NO_WATER,
+    PARTED,
+    SWIMS,
+    TAKE_HOLD,
+    TOO_HIGH,
+    TOO_SOON,
+}
+
+use sandbox.{Game, Input, Tree, ground}
+
+use sandbox.catalogue.{
+    shaped,
+    slot,
+    tone_name,
+    ASPEN_BOARDS,
+    BLOCK,
+    CEDAR_BOARDS,
+    MOUNTED_FISH,
+    PINE_BOARDS,
+}
+
+use sandbox.game.{fresh, gather}
+
+use crate.mesh.{Mesh}
+
+use crate.moment.{Moment}
+
+use crate.panels.{over, Hud}
+
+use crate.sound.{emit, play, Sound}
+
+use crate.stratum.{burial}
+
+use crate.valley.{ramp}
+
+use crate.weather.{climate, Climate}
+
+/// The rods, the bait and the food in the pack.
+const ASPEN_POLE: i32 = 32
+
+const REEL_ROD: i32 = 33
+
+const PORTION: i32 = 39
+
+const BAIT_ITEMS: [i32; 5] = [34, 35, 36, 37, 38]
+
+/// What the player is doing. The float hangs from the tip, the rod is drawn
+/// back, the float flies, it lies on the water, a fish is on, it swings to the
+/// hand, and it is held.
+const READY: i32 = 0
+
+const BACK: i32 = 1
+
+const FLIGHT: i32 = 2
+
+const WAIT: i32 = 3
+
+const FIGHT: i32 = 4
+
+const SWINGING: i32 = 5
+
+const HOLDING: i32 = 6
+
+/// Buttons on the glass, for touch.
+const KEEP: i32 = 4550
+
+const RETURN: i32 = 4551
+
+const MOUNT: i32 = 4552
+
+const MORE: i32 = 4553
+
+const LESS: i32 = 4554
+
+/// Metres of line between the tip and the float while nothing is cast.
+const HANG: f32 = 0.85
+
+const GRAVITY: f32 = 9.8
+
+pub struct Angler {
+    pub book: Book,
+    shoal: Shoal,
+    line: Line,
+    fight: Fight,
+    float: Float,
+    throw: Throw,
+    act: i32,
+    /// Seconds in this act.
+    clock: f32,
+    /// The rod in the hand, or zero.
+    rod: i32,
+    bait: usize,
+    bare: bool,
+    depth: i32,
+    drag: i32,
+    /// Seconds for which a setting is still shown: the depth or drag, the bait.
+    shown: vec2,
+    /// How far the rod is drawn back, from 0 to 1.
+    pull: f32,
+    /// Where the cast will land, and whether there is water.
+    target: vec3,
+    wet: bool,
+    /// The bait in the water, how far it has sunk, how fast it is drawn, and
+    /// how long it has been still.
+    lure: vec3,
+    sunk: f32,
+    drawn: f32,
+    calm: f32,
+    /// Metres of line out.
+    out: f32,
+    /// How the hand holds the rod: guard and aim.
+    pose: vec2,
+    lean: vec2,
+    grip: Grip,
+    view: View,
+    load: Load,
+    joints: [Joint; 26],
+    whip: vec2,
+    swing: vec2,
+    /// Seconds left of a strike.
+    jerk: f32,
+    crank: f32,
+    /// Rings on the water: place, time and strength.
+    rings: [vec4; 6],
+    ring: usize,
+    catch: Fish,
+    best: bool,
+    had: vec2,
+    told: i32,
+    step: i32,
+    now: Around,
+}
+
+/// Somebody who has never held a rod.
+fn novice() -> Angler {
+    let load = Load { way: vec3(0.0, -1.0, 0.0), force: 0.0, lean: vec2(0.0), whip: vec2(0.0) }
+    let nobody = specimen(MINNOW, 0.005, vec3(0.0), 0u32)
+    Angler {
+        book: blank(),
+        shoal: empty(),
+        line: slack(),
+        fight: begin(nobody, vec3(0.0)),
+        float: lying(vec3(0.0), vec3(0.0)),
+        throw: Throw { from: vec3(0.0), speed: vec3(0.0), push: vec3(0.0) },
+        act: READY,
+        clock: 0.0,
+        rod: 0,
+        bait: 0usize,
+        bare: false,
+        depth: 4,
+        drag: 2,
+        shown: vec2(0.0),
+        pull: 0.0,
+        target: vec3(0.0),
+        wet: false,
+        lure: vec3(0.0),
+        sunk: 0.0,
+        drawn: 0.0,
+        calm: 0.0,
+        out: 0.0,
+        pose: vec2(0.0),
+        lean: vec2(0.0),
+        grip: Grip { guard: 0.0, aim: 0.0, aspect: 1.6, touch: false },
+        view: view(vec3(0.0), 0.0, 0.0, 1.6),
+        load,
+        joints: curve(true, load),
+        whip: vec2(0.0),
+        swing: vec2(0.0),
+        jerk: 0.0,
+        crank: 0.0,
+        rings: [vec4(0.0); 6],
+        ring: 0usize,
+        catch: nobody,
+        best: false,
+        had: vec2(0.0),
+        told: 0,
+        step: 0,
+        now: Around {
+            rest: 0.0,
+            time: 0.0,
+            gust: 0.0,
+            wind: vec2(0.0),
+            grounded: false,
+            drawn: vec2(0.0),
+        },
+    }
+}
+
+fn flag(b: bool) -> f32 {
+    if b {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+fn to(own: f32, wish: f32, rate: f32, dt: f32) -> f32 {
+    own + (wish - own) * (1.0 - exp(-rate * dt))
+}
+
+fn enter_act(mut s: Angler, act: i32) {
+    s.act = act
+    s.clock = 0.0
+}
+
+/// Runs once a frame before the world moves. It may take buttons away from
+/// `input`. Returns a notice, or zero.
+pub fn step(mut s: Angler, mut g: Game, h: [f32], trees: [Tree], mut input: Input, keys: [f32], now: Moment, mut sound: Sound) -> i32 {
+    follow(mut s.book, mut g)
+    if g.realm == 1 {
+        // No light and no lake in the Deepvault.
+        clear(mut s.shoal)
+        return 0
+    }
+    let weather = climate(now.time, g.realm, burial(g, h))
+    s.now = Around {
+        rest: max(still(g, h, g.eye), 0.0),
+        time: now.time,
+        gust: weather.gust,
+        wind: weather.wind,
+        grounded: false,
+        drawn: vec2(0.0),
+    }
+    s.clock += now.dt
+    s.shown = vec2(max(0.0, s.shown.x - now.dt), max(0.0, s.shown.y - now.dt))
+    let mut notice = grasp(mut s, mut g, now)
+    let press = vec2(flag(input.mine) * (1.0 - s.had.x), flag(input.place) * (1.0 - s.had.y))
+    s.had = vec2(flag(input.mine), flag(input.place))
+    if s.rod != 0 {
+        turn_wheel(mut s, mut input, keys, now)
+        hold(mut s, g, keys, now)
+        let told = match s.act {
+            READY => ready(mut s, g, press),
+            BACK => back(mut s, mut g, h, input.mine, press.y > 0.0, now, mut sound),
+            FLIGHT => fly(mut s, h, now, mut sound),
+            WAIT => wait(mut s, mut g, h, weather, input, press, now, mut sound),
+            FIGHT => battle(mut s, mut g, h, input, press, now, mut sound),
+            SWINGING => lift(mut s, g, now),
+            _ => decide(mut s, mut g, h, keys, press, now, mut sound),
+        }
+        if told != 0 {
+            notice = told
+        }
+        input.mine = false
+        input.place = false
+    }
+    scare(mut s, g)
+    let lure = Lure {
+        live: s.act == WAIT && !s.bare,
+        at: s.lure,
+        bait: s.bait,
+        depth: s.sunk,
+        speed: s.drawn,
+        time: s.calm,
+    }
+    let event = live(mut s.shoal, g, h, lure, Sky { hour: now.hour, storm: weather.storm }, now.dt)
+    let answer = feel(mut s, mut g, event, now, mut sound)
+    if answer != 0 {
+        notice = answer
+    }
+    if s.rod != 0 {
+        string(mut s, now)
+    }
+    notice
+}
+
+/// Take the rod out or put it away. Who swims, glides or turns to something
+/// else loses the line, but not the fish in the hand.
+fn grasp(mut s: Angler, mut g: Game, now: Moment) -> i32 {
+    let free = !g.swimming && !g.gliding
+    let own = if free && (g.selected == ASPEN_POLE || g.selected == REEL_ROD) {
+        g.selected
+    } else {
+        0
+    }
+    if own == s.rod {
+        return 0
+    }
+    let mut notice = 0
+    if s.act == HOLDING || s.act == SWINGING {
+        notice = keep_catch(mut s, mut g)
+    } else if s.act == FIGHT || s.act == WAIT {
+        dismiss(mut s.shoal, 60.0)
+    }
+    enter_act(mut s, READY)
+    s.rod = own
+    s.pose = vec2(0.0, 0.05)
+    s.pull = 0.0
+    s.told = 0
+    if own != 0 {
+        rebait(mut s, g)
+    }
+    s.line = slack()
+    notice
+}
+
+fn owned(g: Game, bait: usize) -> i32 {
+    g.stock[slot(BAIT_ITEMS[bait])]
+}
+
+/// Hook on what is there, first of all what was there before.
+fn rebait(mut s: Angler, g: Game) {
+    s.bare = false
+    if g.creative || owned(g, s.bait) > 0 {
+        return
+    }
+    for i in 0usize..BAITS {
+        if owned(g, i) > 0 {
+            s.bait = i
+            s.shown.y = 2.0
+            return
+        }
+    }
+}
+
+/// The bait is gone from the hook and from the pack.
+fn lose_bait(mut s: Angler, mut g: Game) {
+    s.bare = true
+    let i = slot(BAIT_ITEMS[s.bait])
+    if !g.creative && g.stock[i] > 0 {
+        g.stock[i] -= 1
+    }
+}
+
+/// The wheel, or comma and period, set the depth, or the brake in a fight.
+fn turn_wheel(mut s: Angler, mut input: Input, keys: [f32], now: Moment) {
+    let mut way = input.shape
+    input.shape = 0
+    if wheel(s) && keys[11] != 0.0 {
+        way = if keys[11] > 0.0 {
+            1
+        } else {
+            -1
+        }
+    }
+    if now.cmd == MORE {
+        way = 1
+    } else if now.cmd == LESS {
+        way = -1
+    }
+    if way == 0 || s.act == HOLDING || s.act == SWINGING {
+        return
+    }
+    if s.act == FIGHT {
+        s.drag = clamp(s.drag + way, 0, 4)
+    } else {
+        s.depth = clamp(s.depth + way, 0, 9)
+    }
+    s.shown.x = 2.0
+}
+
+/// While nothing is cast the wheel still turns the hotbar, so that one can
+/// scroll past the rod.
+fn wheel(s: Angler) -> bool {
+    s.act == BACK || s.act == FLIGHT || s.act == WAIT || s.act == FIGHT
+}
+
+/// Move the hand and bend the rod by what pulls at it.
+fn hold(mut s: Angler, g: Game, keys: [f32], now: Moment) {
+    let dt = now.dt
+    s.jerk = max(0.0, s.jerk - dt)
+    let strain = s.load.force
+    let mut wish = vec2(0.0, 0.235)
+    let mut lean = vec2(0.0)
+    let mut rate = 8.0
+    match s.act {
+        BACK => {
+            wish.y = 0.235 - 0.2 * s.pull
+            lean = vec2(0.12, -0.62) * s.pull
+        },
+        FLIGHT => {
+            let snap = exp(-s.clock * 4.5)
+            wish.y = 0.25 + 0.05 * snap
+            lean = vec2(0.0, 0.42 * snap)
+            rate = 26.0
+        },
+        FIGHT => {
+            wish.y = 0.15 - 0.03 * min(1.0, strain)
+            lean = vec2(-0.35 * side_of(s, g), -0.1)
+        },
+        HOLDING => {
+            wish = vec2(1.0, 0.0)
+            rate = 7.0
+        },
+        _ => {},
+    }
+    if s.jerk > 0.0 {
+        wish.y = 0.12
+        lean.y = -0.34
+        rate = 24.0
+    }
+    let was = vec2(s.lean.x, s.lean.y + 2.2 * s.pose.y)
+    s.pose = vec2(to(s.pose.x, wish.x, rate, dt), to(s.pose.y, wish.y, rate, dt))
+    s.lean = vec2(to(s.lean.x, lean.x, rate, dt), to(s.lean.y, lean.y, rate, dt))
+    s.grip = Grip {
+        guard: s.pose.x,
+        aim: s.pose.y,
+        aspect: keys[1] / max(1.0, keys[2]),
+        touch: keys[9] > 0.0,
+    }
+    s.view = view(g.eye, g.yaw, g.pitch, s.grip.aspect)
+    // The tip lags behind the hand and swings after it.
+    if now.motion && dt > 0.0 {
+        let gone = vec2(s.lean.x, s.lean.y + 2.2 * s.pose.y) - was
+        let part = dt * 0.25
+        s.swing -= gone * 7.0
+        for i in 0usize..4usize {
+            s.swing += (s.whip * -520.0 - s.swing * 7.0) * part
+            s.whip += s.swing * part
+        }
+        s.whip = clamp(s.whip, vec2(-0.5), vec2(0.5))
+    } else {
+        s.whip = vec2(0.0)
+        s.swing = vec2(0.0)
+    }
+}
+
+/// How far the fish is to the right of where one looks, from -1 to 1.
+fn side_of(s: Angler, g: Game) -> f32 {
+    let i = s.shoal.guest
+    if i >= COUNT {
+        return 0.0
+    }
+    let d = s.shoal.fish[i].at.xz - g.eye.xz
+    clamp((g.yaw.sin() * d.y + g.yaw.cos() * d.x) / max(1.0, d.len()) * 1.4, -1.0, 1.0)
+}
+
+fn ready(mut s: Angler, g: Game, press: vec2) -> i32 {
+    if press.x > 0.0 {
+        if !g.creative && owned(g, s.bait) <= 0 {
+            rebait(mut s, g)
+            if owned(g, s.bait) <= 0 {
+                return NO_BAIT
+            }
+        }
+        s.pull = 0.0
+        enter_act(mut s, BACK)
+        return 0
+    }
+    if press.y > 0.0 {
+        for i in 1usize..BAITS {
+            let next = (s.bait + i) % BAITS
+            if g.creative || owned(g, next) > 0 {
+                s.bait = next
+                break
+            }
+        }
+        s.bare = false
+        s.shown.y = 2.0
+        return 0
+    }
+    if s.told == 0 && s.clock > 0.8 {
+        s.told = 1
+        let mut landed = 0u32
+        for i in 0usize..16usize {
+            landed = landed | s.book.landed[i]
+        }
+        if landed == 0u32 {
+            return HOW
+        }
+    }
+    0
+}
+
+/// Where the float will come down: where one looks, as far as the arm is
+/// drawn back.
+fn aim(mut s: Angler, g: Game, h: [f32]) {
+    let most = if s.rod == REEL_ROD {
+        22.0
+    } else {
+        9.0
+    }
+    let ahead = vec2(g.yaw.sin(), -g.yaw.cos())
+    let mut far = most * (0.3 + 0.7 * s.pull)
+    let fall = -g.pitch.sin()
+    if fall > 0.01 {
+        far = min(far, (g.eye.y - s.now.rest) / fall * g.pitch.cos())
+    }
+    let p = g.eye.xz + ahead * max(far, 2.8)
+    s.target = vec3(p.x, s.now.rest, p.y)
+    s.wet = depth(h, p, s.now.rest) > 0.08 && g.eye.y > s.now.rest
+}
+
+fn back(mut s: Angler, mut g: Game, h: [f32], hold: bool, cancel: bool, now: Moment, mut sound: Sound) -> i32 {
+    s.pull = min(1.0, s.pull + now.dt / 0.9)
+    aim(mut s, g, h)
+    if cancel {
+        enter_act(mut s, READY)
+        return 0
+    }
+    if hold {
+        return 0
+    }
+    if !s.wet {
+        enter_act(mut s, READY)
+        return NO_WATER
+    }
+    let tip = tip_of(s)
+    let way = s.target - tip
+    let time = 0.5 + 0.045 * way.len()
+    let speed = way / time + vec3(0.0, 0.5 * GRAVITY * time, 0.0)
+    let push = s.now.wind * (0.9 * s.now.gust)
+    s.throw = Throw { from: tip, speed, push: vec3(push.x, -GRAVITY, push.y) }
+    s.float = lying(tip, speed)
+    enter_act(mut s, FLIGHT)
+    play(mut sound, SWING)
+    0
+}
+
+fn tip_of(s: Angler) -> vec3 {
+    world(s.view, s.grip, s.joints[JOINTS - 1usize].p)
+}
+
+fn fly(mut s: Angler, h: [f32], now: Moment, mut sound: Sound) -> i32 {
+    let mut f = s.float
+    f.speed = s.throw.speed + s.throw.push * s.clock
+    f.at = thrown(s.throw, s.clock)
+    f.up = -f.speed.normalize()
+    s.float = f
+    s.lure = f.at - f.up * 0.12
+    let high = surface(s.now.rest, f.at.xz, now.time, s.now.gust)
+    if f.at.y > high && s.clock < 4.0 {
+        if f.at.y < ground(h, f.at.x, f.at.z) {
+            enter_act(mut s, READY)
+            return NO_WATER
+        }
+        return 0
+    }
+    if depth(h, f.at.xz, s.now.rest) < 0.06 {
+        enter_act(mut s, READY)
+        return NO_WATER
+    }
+    // It goes under and comes up again.
+    f.at.y = high
+    s.float = Float { dip: 0.09, ..lying(f.at, vec3(f.speed.x, 0.0, f.speed.z) * 0.12) }
+    let heavy = s.bait == SPOON
+    disturb(mut s, f.at, if heavy {
+        1.0
+    } else {
+        0.6
+    })
+    emit(mut sound, SPLASH, -1, f.at, if heavy {
+        0.3
+    } else {
+        0.16
+    }, 0.4, 0.0)
+    let reach = if heavy {
+        2.6
+    } else {
+        1.5
+    }
+    startle(mut s.shoal, Alarm { at: f.at, reach })
+    s.out = (f.at - tip_of(s)).len() * 1.012 + 0.12
+    s.lure = f.at
+    s.sunk = 0.0
+    s.calm = 0.0
+    s.drawn = 0.0
+    s.told = 0
+    s.bare = false
+    s.shown.x = 2.0
+    enter_act(mut s, WAIT)
+    0
+}
+
+/// Rings on the water.
+fn disturb(mut s: Angler, p: vec3, strength: f32) {
+    s.rings[s.ring] = vec4(p.x, p.z, s.now.time, strength)
+    s.ring = (s.ring + 1usize) % s.rings.len()
+}
+
+fn guest(s: Angler) -> Fish {
+    s.shoal.fish[min(s.shoal.guest, COUNT - 1usize)]
+}
+
+/// The float lies on the water. Left strikes, and winds in while it is held;
+/// right gives line.
+fn wait(mut s: Angler, mut g: Game, h: [f32], weather: Climate, input: Input, press: vec2, now: Moment, mut sound: Sound) -> i32 {
+    let dt = now.dt
+    let tip = tip_of(s)
+    let deep = depth(h, s.float.at.xz, s.now.rest)
+    if press.x > 0.0 {
+        let told = strike(mut s, mut g, tip, mut sound)
+        if s.act != WAIT {
+            return told
+        }
+        if told != 0 {
+            return told
+        }
+    }
+    let winding = input.mine && s.jerk <= 0.0
+    let far = (s.float.at - tip).len()
+    if winding {
+        let slackness = max(0.0, s.out - far)
+        let rate = if s.rod == REEL_ROD {
+            1.05
+        } else {
+            0.8
+        }
+        s.out -= (rate + 3.0 * slackness) * dt
+        s.crank = (s.crank + dt * 9.0) % 6.2831853
+    } else if input.place {
+        s.out = min(s.out + 0.9 * dt, 30.0)
+    }
+    // The line draws the float along once there is no slack in it.
+    let short = far - s.out
+    let toward = tip.xz - s.float.at.xz
+    let way = toward / max(toward.len(), 0.01)
+    let speed = if short > 0.0 {
+        min(short / max(dt, 0.001), 2.2)
+    } else {
+        0.0
+    }
+    s.drawn = to(s.drawn, speed, 7.0, dt)
+    if short > 0.0 {
+        s.float.at += vec3(way.x, 0.0, way.y) * min(short, 2.2 * dt)
+    }
+    let want = match s.bait {
+        FLY => 0.05,
+        SPOON => 9.0,
+        _ => DEPTHS[s.depth.to_usize()],
+    }
+    let sink = min(want, max(deep - 0.03, 0.02))
+    if s.drawn > 0.2 {
+        s.sunk = to(s.sunk, min(sink, 0.35 + 0.35 * sink), 0.5, dt)
+        s.calm = max(2.0, s.calm)
+    } else {
+        s.sunk = min(sink, s.sunk + 0.6 * dt)
+        s.calm += dt
+    }
+    s.sunk = min(s.sunk, sink)
+    let hang = s.float.at.xz - way * (0.35 * min(s.drawn, 1.0) * min(s.sunk, 2.0))
+    let still_bait = guest(s).mood != TAKE || s.shoal.guest >= COUNT
+    if still_bait {
+        s.lure = vec3(hang.x, s.now.rest - s.sunk, hang.y)
+    } else {
+        s.lure = guest(s).at
+    }
+    s.now.grounded = want > deep + 0.05 && s.sunk > deep - 0.1 && s.bait != SPOON
+    s.now.drawn = way * s.drawn
+    let bite = guest(s)
+    ride(mut s.float, s.now, bite, s.shoal.guest < COUNT, dt)
+    if deep < 0.06 || winding && (s.out < 2.4 || toward.len() < 1.2) {
+        dismiss(mut s.shoal, 20.0)
+        enter_act(mut s, READY)
+        rebait(mut s, g)
+        return 0
+    }
+    if s.clock > 60.0 && s.told == 0 && s.shoal.guest == COUNT && !s.bare {
+        s.told = 1
+        let w = water(g, h, s.float.at.xz, s.now.rest)
+        return advice(w, Sky { hour: now.hour, storm: weather.storm }, s.bait, s.sunk)
+    }
+    0
+}
+
+/// Lift the rod with a jerk. The hook holds only in a mouth that has closed.
+fn strike(mut s: Angler, mut g: Game, tip: vec3, mut sound: Sound) -> i32 {
+    s.jerk = 0.22
+    s.out -= 0.3
+    let bite = guest(s)
+    if s.shoal.guest >= COUNT {
+        return 0
+    }
+    if bite.mood == TAKE {
+        // A pike first holds the bait across its jaws and only then turns it.
+        if bite.kind == PIKE && bite.clock < 0.9 {
+            dismiss(mut s.shoal, 60.0)
+            lose_bait(mut s, mut g)
+            return TOO_SOON
+        }
+        set_hook(mut s, tip, mut sound)
+        return 0
+    }
+    let near = (bite.at - s.lure).len()
+    if bite.mood == MOUTH || bite.mood == LOOK && near < 1.0 {
+        dismiss(mut s.shoal, 60.0)
+        if draw(mut s.shoal) < 0.4 {
+            lose_bait(mut s, mut g)
+            return BARE
+        }
+        return TOO_SOON
+    }
+    0
+}
+
+fn set_hook(mut s: Angler, tip: vec3, mut sound: Sound) {
+    s.jerk = 0.25
+    hook(mut s.shoal)
+    let bite = guest(s)
+    s.fight = begin(bite, tip)
+    disturb(mut s, s.float.at, 0.7)
+    play(mut sound, DRAW)
+    enter_act(mut s, FIGHT)
+    s.told = 0
+}
+
+/// What the fish at the bait did in this frame, as the hand feels it.
+fn feel(mut s: Angler, mut g: Game, event: i32, now: Moment, mut sound: Sound) -> i32 {
+    if s.act != WAIT || event == 0 {
+        return 0
+    }
+    if event == TOUCHED {
+        s.float.tug = 1.0
+        s.swing.y += 0.6
+        return 0
+    }
+    if event == TAKEN {
+        s.swing.y += 1.1
+        disturb(mut s, s.float.at, 0.35)
+        if s.drawn > 0.25 && s.had.x > 0.0 {
+            // On a line that is being wound it hooks itself.
+            let tip = tip_of(s)
+            set_hook(mut s, tip, mut sound)
+        }
+        return 0
+    }
+    if draw(mut s.shoal) < 0.5 {
+        lose_bait(mut s, mut g)
+        return BARE
+    }
+    0
+}
+
+/// How firmly each step of the brake holds, in kilograms.
+const DRAGS: [f32; 5] = [1.1, 1.8, 2.7, 3.7, 4.8]
+
+fn tackle(s: Angler) -> Tackle {
+    if s.rod == REEL_ROD {
+        Tackle { drag: DRAGS[s.drag.to_usize()], ..REEL }
+    } else {
+        POLE
+    }
+}
+
+fn battle(mut s: Angler, mut g: Game, h: [f32], input: Input, press: vec2, now: Moment, mut sound: Sound) -> i32 {
+    let i = s.shoal.guest
+    if i >= COUNT {
+        enter_act(mut s, READY)
+        return 0
+    }
+    let gear = tackle(s)
+    let tip = tip_of(s)
+    let hands = Hands {
+        wind: input.mine && s.jerk <= 0.0,
+        loose: input.place,
+        lean: -side_of(s, g),
+    }
+    let gust = s.now.gust
+    let rest = s.now.rest
+    let end = struggle(mut s.fight, mut s.shoal.fish[i], h, tip, gear, hands, rest, now.time, gust, now.dt)
+    let f = s.shoal.fish[i]
+    s.lure = f.at
+    s.out = s.fight.out
+    let reeled = if hands.wind {
+        9.0 * (1.0 - min(1.0, s.fight.pull / gear.strength))
+    } else {
+        s.fight.slip * -14.0
+    }
+    s.crank = (s.crank + reeled * now.dt + 62.831853) % 6.2831853
+    if s.fight.burst {
+        disturb(mut s, f.at, 1.0)
+        emit(mut sound, SPLASH, -1, f.at, 0.3 + 0.12 * min(f.kg, 5.0), 0.7 + 0.1 * min(f.kg, 5.0), 0.0)
+    }
+    // A fish that thrashes close to the surface leaves rings of its own.
+    let last = s.rings[(s.ring + 5usize) % 6usize]
+    if rest - f.at.y < 0.35 + 0.5 * long(f.kind, f.kg) && f.speed > 0.4 && now.time - last.z > 0.34 {
+        disturb(mut s, f.at, 0.35 + 0.1 * min(f.kg, 5.0))
+    }
+    if end == BROKE || end == OFF {
+        disturb(mut s, f.at, 0.8)
+        dismiss(mut s.shoal, 240.0)
+        lose_bait(mut s, mut g)
+        rebait(mut s, g)
+        s.swing.y -= 7.0
+        enter_act(mut s, READY)
+        return if end == BROKE {
+            PARTED
+        } else {
+            CAME_OFF
+        }
+    }
+    let foot = g.eye.y - 1.68
+    if beaten(s.fight, f, tip, g.eye, foot, rest) {
+        if f.kg <= 2.5 || press.x > 0.0 {
+            s.catch = take_out(mut s.shoal, i)
+            disturb(mut s, f.at, 0.8)
+            emit(mut sound, SPLASH, -1, f.at, 0.24, 0.6, 0.0)
+            enter_act(mut s, SWINGING)
+            return 0
+        }
+        if s.told != 1 {
+            s.told = 1
+            return TAKE_HOLD
+        }
+    } else if s.told != 2 && f.kg > 2.5 && s.fight.breath < 0.24 && foot - rest >= 1.25 && (f.at.xz - g.eye.xz).len() < 3.6 {
+        s.told = 2
+        return TOO_HIGH
+    }
+    0
+}
+
+/// It comes out of the water and into the hand.
+fn lift(mut s: Angler, g: Game, now: Moment) -> i32 {
+    if s.clock < 0.75 {
+        return 0
+    }
+    s.best = enter(mut s.book, g, s.catch.kind, s.catch.kg, now.hour)
+    s.pull = 0.0
+    enter_act(mut s, HOLDING)
+    0
+}
+
+/// Keep it, put it back, or have it mounted.
+fn decide(mut s: Angler, mut g: Game, h: [f32], keys: [f32], press: vec2, now: Moment, mut sound: Sound) -> i32 {
+    let f = s.catch
+    if s.clock < 0.35 {
+        return 0
+    }
+    if keys[197] > 0.0 || now.cmd == KEEP {
+        return keep_catch(mut s, mut g)
+    }
+    if press.y > 0.0 || now.cmd == RETURN {
+        let p = near_water(s, g, h)
+        put_back(mut s.shoal, f.kind, f.kg, p, vec2(g.yaw.sin(), -g.yaw.cos()))
+        disturb(mut s, p, 0.6)
+        emit(mut sound, SPLASH, -1, p, 0.16, 0.5, 0.0)
+        enter_act(mut s, READY)
+        rebait(mut s, g)
+        return SWIMS
+    }
+    if press.x > 0.0 && f.kg >= 1.0 || now.cmd == MOUNT {
+        if !pay_boards(mut g) {
+            return NO_BOARDS
+        }
+        s.shoal.plenty[f.kind.to_usize()] *= 0.9
+        gather(mut g, MOUNTED_FISH, 1)
+        enter_act(mut s, READY)
+        s.rod = 0
+        mount(mut s.book, mut g, f.kind, f.kg)
+        return MOUNTED
+    }
+    0
+}
+
+/// Where the last fish came out, if that is still at hand, or else the water
+/// that is next to the player.
+fn near_water(s: Angler, g: Game, h: [f32]) -> vec3 {
+    let ahead = vec2(g.yaw.sin(), -g.yaw.cos())
+    let mut p = s.lure.xz
+    if (p - g.eye.xz).len() > 5.0 {
+        for i in 1..6 {
+            let own = g.eye.xz + ahead * (0.7 * i.to_f32())
+            if depth(h, own, s.now.rest) > 0.3 {
+                p = own
+                break
+            }
+        }
+    }
+    vec3(p.x, s.now.rest - 0.12, p.y)
+}
+
+fn keep_catch(mut s: Angler, mut g: Game) -> i32 {
+    let f = s.catch
+    s.shoal.plenty[f.kind.to_usize()] *= 0.9
+    enter_act(mut s, READY)
+    let notice = if f.kind == MINNOW {
+        gather(mut g, BAIT_ITEMS[LIVE], 1)
+        FOR_BAIT
+    } else {
+        // A portion for every 400 grams that are begun.
+        let count = clamp((f.kg / 0.4).ceil().trunc_i32(), 1, 12)
+        gather(mut g, PORTION, count)
+        KEPT + count
+    }
+    rebait(mut s, g)
+    notice
+}
+
+/// Two blocks of any boards carry a fish on a wall.
+fn pay_boards(mut g: Game) -> bool {
+    if g.creative {
+        return true
+    }
+    for m in [PINE_BOARDS, ASPEN_BOARDS, CEDAR_BOARDS] {
+        let i = slot(shaped(m, BLOCK))
+        if g.stock[i] >= 2 {
+            g.stock[i] -= 2
+            return true
+        }
+    }
+    false
+}
+
+/// Fish feel steps on the bank, hear splashes, and flee from a swimmer.
+fn scare(mut s: Angler, g: Game) {
+    let feet = g.eye - vec3(0.0, 1.5, 0.0)
+    let mut reach = 0.0
+    if g.step != s.step {
+        s.step = g.step
+        reach = 0.6 + 9.0 * g.noise
+    }
+    if g.splash > 0.0 {
+        reach = max(reach, 3.0 + 7.0 * g.splash)
+    }
+    if g.swimming {
+        reach = max(reach, 6.5)
+    }
+    if g.event_count > 0usize {
+        reach = max(reach, 6.0)
+    }
+    if reach > 0.0 && s.act != FIGHT {
+        startle(mut s.shoal, Alarm { at: feet, reach })
+    }
+}
+
+/// Lay the line from the tip to the float, or to the fish, and let it pull at
+/// the rod.
+fn string(mut s: Angler, now: Moment) {
+    s.joints = curve(s.rod == REEL_ROD, s.load)
+    let tip = tip_of(s)
+    if s.act == READY || s.act == BACK {
+        dangle(mut s, tip, now)
+    }
+    if s.act == FLIGHT {
+        soar(mut s.line, s.throw, tip, s.clock)
+    }
+    let end = match s.act {
+        FIGHT => s.shoal.fish[min(s.shoal.guest, COUNT - 1usize)].at,
+        SWINGING => swung(s),
+        _ => s.float.at,
+    }
+    let length = match s.act {
+        READY | BACK => HANG,
+        FIGHT | SWINGING => max(s.out, (end - tip).len() * 0.995),
+        _ => s.out,
+    }
+    let breeze = vec3(s.now.wind.x, 0.0, s.now.wind.y) * (0.3 + 1.6 * s.now.gust)
+    if s.act != FLIGHT {
+        sway(mut s.line, Hold {
+            tip,
+            end,
+            length,
+            wind: breeze,
+            rest: s.now.rest,
+            time: now.time,
+            gust: s.now.gust,
+            afloat: s.act == WAIT,
+        }, now.dt)
+    }
+    let bite = guest(s)
+    let force = match s.act {
+        FIGHT => s.fight.pull / tackle(s).strength,
+        SWINGING => min(0.7, 0.2 + 0.24 * s.catch.kg),
+        FLIGHT => 0.3 * exp(-6.0 * s.clock),
+        WAIT => 0.03 + 0.11 * min(1.0, s.drawn) + 0.05 * s.float.tug + if s.shoal.guest < COUNT && bite.mood == TAKE {
+            0.14 * min(1.0, 0.3 + bite.kg)
+        } else {
+            0.0
+        },
+        _ => 0.03,
+    }
+    let shake = if s.act == FIGHT && now.motion {
+        1.0 + 0.22 * s.fight.shake * (now.time * 37.0 % 6.2831853).sin()
+    } else {
+        1.0
+    }
+    let way = inward(s.view, s.grip, if s.act == FIGHT {
+        (end - tip).normalize()
+    } else {
+        lead(s.line)
+    })
+    s.load = Load {
+        way: s.load.way + (way - s.load.way) * (1.0 - exp(-18.0 * now.dt)),
+        force: to(s.load.force, force * shake, 16.0, now.dt),
+        lean: s.lean,
+        whip: s.whip,
+    }
+}
+
+/// The float swings from the tip like the weight of a clock.
+fn dangle(mut s: Angler, tip: vec3, now: Moment) {
+    let mut f = s.float
+    if s.line.at[0].y == 0.0 || (f.at - tip).len() > 3.0 {
+        f = lying(tip - vec3(0.0, HANG, 0.0), vec3(0.0))
+        hang(mut s.line, tip, HANG)
+    }
+    let push = s.now.wind * (0.8 * s.now.gust)
+    f.speed = (f.speed + vec3(push.x, -GRAVITY, push.y) * now.dt) * exp(-1.4 * now.dt)
+    let next = f.at + f.speed * now.dt
+    let d = next - tip
+    let own = tip + d * min(1.0, HANG / max(d.len(), 0.01))
+    if now.dt > 0.0 {
+        f.speed = clamp((own - f.at) / now.dt, vec3(-6.0), vec3(6.0))
+    }
+    f.at = own
+    f.up = (tip - own).normalize()
+    s.float = f
+    s.lure = own - f.up * 0.14
+}
+
+/// Where the fish is on its way from the water to the hand.
+fn swung(s: Angler) -> vec3 {
+    let t = ramp(0.0, 0.75, s.clock)
+    let hand = world(s.view, s.grip, FIST)
+    s.catch.at + (hand - s.catch.at) * t + vec3(0.0, 0.5 * (t * 3.14159265).sin(), 0.0)
+}
+
+/// What its notices say. Its own numbers are 3900 to 3999.
+pub fn says(id: i32) -> str {
+    said(id)
+}
+
+/// Drawn over the world, below the hotbar.
+pub fn overlay(mut p: Hud, mut q: [f32], s: Angler, g: Game) {
+    if s.rod == 0 {
+        return
+    }
+    let x = p.w * 0.5
+    let y = p.h * 0.5
+    if s.act == HOLDING {
+        // On a small screen the name stands over the fish, not on it.
+        let small = p.w < 720.0 || p.h < 520.0
+        let (name, base) = if small {
+            (84.0, p.h - 114.0)
+        } else {
+            (p.h - 206.0, p.h - 152.0)
+        }
+        let f = s.catch
+        caught(mut q, x, name, tone_name(MOUNTED_FISH, f.kind), f.kg, long(f.kind, f.kg), s.best)
+        choices(mut p, mut q, x, base, f.kg >= 1.0)
+        return
+    }
+    if s.shown.x > 0.0 {
+        if s.act == FIGHT {
+            firmness(mut q, x, y, s.drag)
+        } else if s.bait != FLY && s.bait != SPOON {
+            setting(mut q, x, y, s.depth)
+        }
+    }
+    if s.shown.y > 0.0 && s.act != FIGHT {
+        on_hook(mut q, x, y, s.bait, if g.creative {
+            -1
+        } else {
+            owned(g, s.bait)
+        })
+    }
+    if s.act == FIGHT {
+        strain(mut q, x, y, s.fight.pull / tackle(s).strength)
+    }
+    if p.touch && wheel(s) {
+        button(mut q, mut p, LESS, x * 2.0 - 101.0, y - 24.0, 46.0, "−")
+        button(mut q, mut p, MORE, x * 2.0 - 43.0, y - 24.0, 46.0, "+")
+    }
+}
+
+/// What can be done with the fish: by key and mouse, or by touch.
+fn choices(mut p: Hud, mut q: [f32], x: f32, y: f32, large: bool) {
+    let wide = 118.0
+    let mid = if large {
+        x - wide * 0.5 - 65.0
+    } else {
+        x - 65.0
+    }
+    let names = if p.touch {
+        ["Keep", "Put back", "Mount"]
+    } else {
+        ["E   Keep", "Right   Put back", "Left   Mount"]
+    }
+    button(mut q, mut p, KEEP, mid, y, wide, names[0])
+    button(mut q, mut p, RETURN, mid + 130.0, y, wide, names[1])
+    if large {
+        button(mut q, mut p, MOUNT, mid + 260.0, y, wide, names[2])
+    }
+}
+
+/// Added to the meshes that are built anew each frame.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Angler, g: Game, h: [f32], time: f32) {
+    if g.realm == 1 {
+        return
+    }
+    shoal_mesh(mut v, mut ids, mut m, s.shoal, g, s.now.rest)
+    if s.rod == 0 || s.act == HOLDING {
+        return
+    }
+    let tip = s.joints[JOINTS - 1usize].p
+    if s.act == BACK && s.wet {
+        let far = (s.target - g.eye).len()
+        circle(mut v, mut ids, mut m, s.target, 0.1 + 0.022 * far, time, s.now.gust)
+    }
+    let sing = if s.act == FIGHT {
+        ramp(0.5, 1.0, s.fight.pull / tackle(s).strength)
+    } else {
+        0.0
+    }
+    line_mesh(mut v, mut ids, mut m, s.line, tip, sing, time)
+    if s.act == SWINGING {
+        let f = s.catch
+        let at = swung(s)
+        let flap = Pose {
+            pivot: 0.02,
+            beat: time * 21.0 % 6.2831853,
+            power: 0.5,
+            girth: stout(f),
+            ..straight(at, vec3(0.05, 1.0, 0.0).normalize(), vec3(f.face.x, 0.0, f.face.y), long(f.kind, f.kg)),
+        }
+        body(mut v, mut ids, mut m, f.kind, flap, 2)
+        return
+    }
+    let f = s.float
+    if s.act == FIGHT {
+        // The float runs on the line above the fish.
+        let up = (s.line.at[0] - s.lure).normalize()
+        if s.bait != SPOON {
+            let over = min(DEPTHS[s.depth.to_usize()], s.fight.out * 0.7)
+            let at = s.lure + up * over
+            float_mesh(mut v, mut ids, mut m, at, up, grown(at, g))
+        }
+        return
+    }
+    if s.bait != SPOON || s.act != WAIT {
+        float_mesh(mut v, mut ids, mut m, f.at, f.up, grown(f.at, g))
+    }
+    let foot = f.at - f.up * (0.062 * grown(f.at, g))
+    if (s.lure - foot).len() > 0.02 {
+        under(mut v, mut ids, mut m, foot, s.lure)
+    }
+    if !s.bare {
+        let up = if s.act == WAIT {
+            vec3(0.0, 1.0, 0.0)
+        } else {
+            f.up
+        }
+        let ahead = vec3(s.view.front.x, 0.0, s.view.front.z)
+        lure_mesh(mut v, mut ids, mut m, s.bait, s.lure, up, cross(up, cross(ahead, up)).normalize(), time)
+    }
+}
+
+/// A quill is a few pixels high at twenty metres, but its owner knows how to
+/// read it. So it is drawn larger the farther it is.
+fn grown(p: vec3, g: Game) -> f32 {
+    max(1.0, (p - g.eye).len() * 0.2)
+}
+
+/// Whether the rod is held out in front of the player, in place of the pick.
+pub fn held(s: Angler, g: Game) -> bool {
+    s.rod != 0
+}
+
+/// How the hand holds it: up to guard and out to aim.
+pub fn pose(s: Angler) -> vec2 {
+    s.pose
+}
+
+/// Its model, asked for in each frame in which it is held.
+pub fn hand(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Angler, g: Game, time: f32) {
+    if s.act == HOLDING {
+        show(mut v, mut ids, mut m, s, time)
+        return
+    }
+    let reel = s.rod == REEL_ROD
+    rod_mesh(mut v, mut ids, mut m, reel, s.joints, s.crank)
+    if reel {
+        along(mut v, mut ids, mut m, rings(reel, s.joints))
+    }
+}
+
+/// The fish across the view, its head to the left. The right hand has it by
+/// the root of the tail, and the left one carries what is heavy.
+fn show(mut v: [f32], mut ids: [u32], mut m: Mesh, s: Angler, time: f32) {
+    let f = s.catch
+    let size = long(f.kind, f.kg)
+    let girth = stout(f)
+    // It gasps, and now and then it slaps with its tail.
+    let slap = exp(-3.0 * (s.clock % 2.7)) * ramp(9.0, 2.0, s.clock)
+    let front = into(s.grip, vec3(-0.97, 0.1, -0.2)).normalize()
+    let up = into(s.grip, vec3(0.05, 0.98, 0.2)).normalize()
+    if f.kg >= 1.0 {
+        let belly = wrist(f.kind, size, girth, 0.4)
+        let under = FIST + front * (0.44 * size) - up * (belly.y * 0.5 + 0.012)
+        carry(mut v, mut ids, mut m, s.grip, seen(s.grip, under), out(s.grip, front))
+    }
+    let a = Pose {
+        pivot: 0.86,
+        beat: time * 15.0 % 6.2831853,
+        power: 0.03 + 0.42 * slap,
+        sag: 0.16,
+        flare: 0.35 + 0.4 * (time * 3.1 % 6.2831853).sin(),
+        girth,
+        held: 200.0,
+        // A small one looks out of the fist instead of being lost in it.
+        ..straight(FIST + front * max(0.0, 0.052 - 0.15 * size), front, up, size),
+    }
+    body(mut v, mut ids, mut m, f.kind, a, 2)
+}
+
+/// Whether it wants a key or the wheel for itself in this frame, by its code.
+/// The game then leaves it alone. Asked only while the world is shown.
+pub fn claims(s: Angler, g: Game, key: i32) -> bool {
+    s.rod != 0 && (key == 11 && wheel(s) || key == 69 && (s.act == HOLDING || s.act == SWINGING))
+}
+
+/// The player has come to another region: let go of everything that belongs to
+/// a place.
+pub fn leave(mut s: Angler) {
+    clear(mut s.shoal)
+    s.rod = 0
+    enter_act(mut s, READY)
+    s.line = slack()
+    for i in 0usize..6usize {
+        s.rings[i] = vec4(0.0)
+    }
+}
+
+/// Rings from the line and the fish, laid over those that ducks draw. The
+/// frame has room for eight, so the oldest give way.
+pub fn trace(s: Angler, mut f: [f32]) {
+    for i in 0usize..6usize {
+        let own = s.rings[i]
+        if own.w <= 0.0 || s.now.time - own.z > 4.2 {
+            continue
+        }
+        let mut last = 0usize
+        for k in 1usize..8usize {
+            if f[k * 4usize + 3usize] <= 0.0 && f[last * 4usize + 3usize] > 0.0 || f[k * 4usize + 2usize] < f[last * 4usize + 2usize] {
+                last = k
+            }
+        }
+        f[last * 4usize] = own.x
+        f[last * 4usize + 1usize] = own.y
+        f[last * 4usize + 2usize] = own.z
+        f[last * 4usize + 3usize] = own.w
+    }
+}
+
+/// Sixty-four words of the save. Whatever they hold, `restore` must cope.
+pub fn keep(s: Angler, mut words: [u32]) {
+    keep_book(s.book, mut words)
+    words[48] = s.bait.to_u32() | s.depth.to_u32() << 3u32 | s.drag.to_u32() << 7u32 | 1024u32
+    // Fish that were kept are missed for a day.
+    for i in 0usize..12usize {
+        words[49usize + i] = ((1.0 - s.shoal.plenty[i]) * 1000.0 + 0.5).trunc_i32().to_u32()
+    }
+}
+
+pub fn restore(mut s: Angler, words: [u32]) {
+    s = novice()
+    restore_book(mut s.book, words)
+    let own = words[48]
+    if own & 1024u32 != 0u32 {
+        s.bait = min((own & 7u32).to_usize(), BAITS - 1usize)
+        s.depth = min((own >> 3u32 & 15u32).to_i32(), 9)
+        s.drag = min((own >> 7u32 & 7u32).to_i32(), 4)
+    }
+    for i in 0usize..12usize {
+        s.shoal.plenty[i] = 1.0 - min(words[49usize + i], 1000u32).to_f32() * 0.001
+    }
+}
+
+test "a save brings back the book and the settings, and garbage does no harm" {
+    let mut s = novice()
+    let mut g = fresh()
+    assert enter(mut s.book, g, PIKE, 7.4, 13.0)
+    assert !enter(mut s.book, g, PIKE, 3.0, 13.0)
+    s.bait = SPOON
+    s.depth = 7
+    s.drag = 4
+    s.shoal.plenty[7] = 0.9
+    let mut words = [0u32; 64]
+    keep(s, mut words)
+    let mut again = novice()
+    restore(mut again, words)
+    assert again.book.landed[7] == 2u32 && again.book.best[7] & 0x3fffu32 == 7400u32
+    assert again.bait == SPOON && again.depth == 7 && again.drag == 4
+    assert abs(again.shoal.plenty[7] - 0.9) < 0.001
+    // An old save has only zeros.
+    restore(mut again, [0u32; 64])
+    assert again.depth == 4 && again.drag == 2 && again.shoal.plenty[7] == 1.0
+    for n in 1u32..40u32 {
+        for i in 0usize..64usize {
+            words[i] = (n.wrapping_mul(2654435761u32) ^ i.to_u32().wrapping_mul(3266489917u32)).wrapping_mul(n | 1u32)
+        }
+        restore(mut again, words)
+        assert again.bait < BAITS && again.depth <= 9 && again.drag <= 4
+        assert again.shoal.plenty[3] >= 0.0 && again.shoal.plenty[3] <= 1.0
+        // Whatever was read can be written and mounted fish can be hung up.
+        keep(again, mut words)
+        follow(mut again.book, mut g)
+    }
+}
+
+test "a step on the bank, a splash and a swimmer drive fish away" {
+    let mut s = novice()
+    let mut g = fresh()
+    g.eye = vec3(0.0, 1.7, 0.0)
+    // Nothing happens, a step, a splash, a swimmer.
+    for way in 0..4 {
+        put_back(mut s.shoal, TROUT, 1.0, vec3(4.0, -1.0, 0.0), vec2(1.0, 0.0))
+        g.splash = 0.0
+        g.swimming = way == 3
+        g.noise = 0.0
+        if way == 1 {
+            g.step += 1
+            g.noise = 0.9
+        } else if way == 2 {
+            g.splash = 0.7
+        }
+        scare(mut s, g)
+        let mut fled = false
+        for i in 0usize..COUNT {
+            fled = fled || s.shoal.fish[i].mood == FLEE
+        }
+        assert fled == (way != 0)
+        clear(mut s.shoal)
+    }
+}

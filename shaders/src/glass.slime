@@ -1,0 +1,43 @@
+//! Panes and blocks of glass, laid over the finished picture: first what they
+//! hold back of the light behind them, then what they mirror.
+
+use light.{Frame, atmosphere, blend, develop, positive, ramp, sat, storm}
+
+use crate.craft.{Clad}
+
+// Whether something nearer hides the glass.
+fn covered(f: Frame, v: Clad, zbuffer: texture2d<f32>) -> bool {
+    let pixel = vec2i(v.clip.x.trunc_i32(), v.clip.y.trunc_i32())
+    v.clip.z > zbuffer.load(pixel, 0).x + 0.0000004
+}
+
+fn mirrored(f: Frame, v: Clad) -> f32 {
+    let view = (f.eye.xyz - v.point).normalize()
+    0.045 + 0.955 * pow(1.0 - sat(abs(dot(v.normal.normalize(), view))), 5.0)
+}
+
+/// The share of the light behind that comes through, multiplied in.
+@gpu(fragment)
+pub fn tint(v: Clad, @binding(0, 0) @uniform f: Frame, @binding(0, 8) zbuffer: texture2d<f32>) -> @location(0) vec4 {
+    if covered(f, v, zbuffer) {
+        discard()
+    }
+    let through = blend(vec3(1.0), v.rgb.xyz.normalize() * 1.6, 0.42) * (1.0 - mirrored(f, v))
+    vec4(min(through, vec3(1.0)), 1.0)
+}
+
+/// Sky and sun on its face, added.
+@gpu(fragment)
+pub fn gleam(v: Clad, @binding(0, 0) @uniform f: Frame, @binding(0, 8) zbuffer: texture2d<f32>) -> @location(0) vec4 {
+    if covered(f, v, zbuffer) {
+        discard()
+    }
+    let view = (f.eye.xyz - v.point).normalize()
+    let facing = v.normal.normalize()
+    let n = facing * sign(dot(facing, view))
+    let bounced = n * (2.0 * dot(n, view)) - view
+    let sky = atmosphere(f, bounced) * ramp(-0.28, 0.43, bounced.y) * (1.0 - 0.7 * storm(f))
+    let half = (f.sun.xyz + view).normalize()
+    let sun = f.source.xyz * (pow(positive(dot(half, n)), 900.0) * 3.0)
+    vec4(develop((sky + sun) * mirrored(f, v)), 1.0)
+}

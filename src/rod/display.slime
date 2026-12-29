@@ -1,0 +1,178 @@
+//! Fishing at rest: a fish on the board of a wall, and rods, baits and a
+//! portion as they lie in the pack.
+
+use crate.mesh.{cell, tube, vertex, Mesh}
+
+use crate.rod.form.{fish, rest, wrist, Pose}
+
+use crate.rod.gear.{bait, curve, paint, rod, Joint, Load, BRASS, HELD, IRON, JOINTS, PLAIN, WOOD}
+
+use crate.rod.species.{long, sized, BAITS}
+
+/// Items from the rods to the portion.
+const POLE: i32 = 32
+
+const REEL: i32 = 33
+
+const FIRST_BAIT: i32 = 34
+
+/// The fish of a board whose middle is at `c`, on a wall to the north. It is
+/// as long as it was, looks to the left and bends out of the board a little.
+pub fn trophy(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, id: i32, step: i32, near: bool) {
+    let length = long(id, sized(id, step))
+    let half = wrist(id, length, 1.0, 0.4).x
+    let a = Pose {
+        curl: 0.3,
+        flare: 0.95,
+        pivot: 0.585,
+        ..rest(c + vec3(0.0, 0.0, 0.028 + half), vec3(-1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), length),
+    }
+    fish(mut v, mut ids, mut m, id, a, if near {
+        2
+    } else {
+        1
+    })
+}
+
+/// A thing of the pack, for its picture: larger than life, turned to be told
+/// from the others at the size of a thumbnail.
+pub fn thing(mut v: [f32], mut ids: [u32], mut m: Mesh, at: vec3, item: i32) {
+    let first = m.vertex
+    if item == POLE || item == REEL {
+        angle(mut v, mut ids, mut m, item == REEL)
+        settle(mut v, first, m.vertex, at)
+    } else if item < FIRST_BAIT + BAITS.to_i32() {
+        let up = vec3(0.0, 1.0, 0.0)
+        bait(mut v, mut ids, mut m, (item - FIRST_BAIT).to_usize(), vec3(0.0), up, vec3(-0.8, 0.0, 0.6), 0.12)
+        settle(mut v, first, m.vertex, at)
+    } else {
+        fillet(mut v, mut ids, mut m)
+        settle(mut v, first, m.vertex, at)
+    }
+}
+
+/// A rod too short to fish with, but with its bend, its reel and its line.
+fn angle(mut v: [f32], mut ids: [u32], mut m: Mesh, reel: bool) {
+    let way = vec3(0.53, 0.8, -0.27).normalize()
+    let down = vec3(0.35, -0.93, 0.0)
+    let whole = curve(reel, Load { way: vec3(0.0), force: 0.0, lean: vec2(0.0), whip: vec2(0.0) })
+    let mut joints = whole
+    let mut p = vec3(0.0)
+    for i in 0usize..JOINTS {
+        let s = i.to_f32() / (JOINTS - 1usize).to_f32()
+        let own = (way + down * (0.75 * s * s)).normalize()
+        joints[i] = Joint { p, way: own }
+        p += own * 0.016
+    }
+    rod(mut v, mut ids, mut m, reel, joints, 0.8)
+    let tip = joints[JOINTS - 1usize].p
+    let line = m.vertex
+    for i in 0usize..2usize {
+        tube(mut v, mut ids, mut m, line, tip - vec3(0.0, 0.2 * i.to_f32(), 0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), vec4(PLAIN, 0.5, 0.0016, 0.0))
+    }
+    paint(mut v, line, m.vertex, 0xe6dfc6)
+}
+
+/// A cut from the side of a fish: dark skin below, red flesh with pale lines
+/// of fat above.
+fn fillet(mut v: [f32], mut ids: [u32], mut m: Mesh) {
+    for k in 0usize..2usize {
+        let skin = k == 1usize
+        let first = m.vertex
+        for i in 0usize..41usize {
+            let t = i.to_f32() / 40.0
+            let wide = 0.105 * pow(max(0.0, 1.0 - pow(abs(t * 2.0 - 1.0), 5.0)), 0.5) * (1.0 - 0.3 * t)
+            for j in 0usize..17usize {
+                let q = j.to_f32() / 8.0 - 1.0
+                let high = if skin {
+                    -0.012
+                } else {
+                    0.052 * (1.0 - 0.45 * t) * pow(max(0.0, 1.0 - q * q * q * q), 0.5)
+                }
+                let n = vec3(0.0, if skin {
+                    -1.0
+                } else {
+                    1.0
+                }, 1.3 * q * q * q).normalize()
+                // Fat runs in arrowheads between the bundles of muscle.
+                let band = (i + 2usize * if j > 8usize {
+                    j - 8usize
+                } else {
+                    8usize - j
+                }) % 5usize
+                let rgb = if skin {
+                    0x59605a
+                } else if band == 0usize || j == 8usize {
+                    0xf3c9a6
+                } else {
+                    0xe07a50
+                }
+                vertex(mut v, mut m, vec3(0.3 * t - 0.15, high, wide * q), n, vec4(PLAIN, 0.5, rgb.to_f32(), 0.0))
+                if i < 40usize && j < 16usize {
+                    cell(mut ids, mut m, first + i * 17usize + j, 17usize)
+                }
+            }
+        }
+    }
+}
+
+/// Bring what was built to the middle of its cell and to the size of one. What
+/// the hand holds has surfaces of its own, which stand here for those of the
+/// world.
+fn settle(mut v: [f32], first: usize, last: usize, at: vec3) {
+    let mut low = vec3(9.0)
+    let mut high = vec3(-9.0)
+    for i in first..last {
+        let k = i * 10usize
+        let p = vec3(v[k], v[k + 1usize], v[k + 2usize])
+        low = min(low, p)
+        high = max(high, p)
+    }
+    let size = 1.1 / (high - low).len()
+    for i in first..last {
+        let k = i * 10usize
+        let p = at + vec3(0.5) + (vec3(v[k], v[k + 1usize], v[k + 2usize]) - (low + high) * 0.5) * size
+        v[k] = p.x
+        v[k + 1usize] = p.y
+        v[k + 2usize] = p.z
+        let kind = v[k + 6usize]
+        if kind >= HELD {
+            v[k + 6usize] = kind - HELD
+        } else if kind == WOOD || kind == IRON || kind == BRASS {
+            v[k + 6usize] = PLAIN
+            v[k + 7usize] = 0.5 * min(v[k + 7usize], 1.2)
+            v[k + 8usize] = if kind == WOOD {
+                0x9a6a3c
+            } else if kind == IRON {
+                0x6d757a
+            } else {
+                0xd0a050
+            }.to_f32()
+        }
+    }
+}
+
+test "every trophy hangs within reach of its board and every thing has a mesh" {
+    let mut v = [0.0; 40000]
+    let mut ids = [0u32; 20000]
+    for id in 0..11 {
+        for step in [0, 31] {
+            let mut m = Mesh { vertex: 0usize, index: 0usize, offset: vec2(0.0), realm: 0 }
+            trophy(mut v, mut ids, mut m, vec3(0.5, 0.5, 0.0), id, step, true)
+            for i in 0usize..m.vertex {
+                // Nothing of it reaches into the wall.
+                assert v[i * 10usize + 2usize] > -0.02 && v[i * 10usize + 2usize] < 0.5
+                assert abs(v[i * 10usize + 1usize] - 0.5) < 0.35
+            }
+        }
+    }
+    for item in 32..40 {
+        let mut m = Mesh { vertex: 0usize, index: 0usize, offset: vec2(0.0), realm: 0 }
+        thing(mut v, mut ids, mut m, vec3(0.0), item)
+        assert m.index > 40usize && m.vertex < 4000usize
+        for i in 0usize..m.vertex {
+            assert v[i * 10usize + 6usize] < 200.0
+            assert (vec3(v[i * 10usize], v[i * 10usize + 1usize], v[i * 10usize + 2usize]) - vec3(0.5)).len() < 1.0
+        }
+    }
+}

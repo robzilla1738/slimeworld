@@ -1,0 +1,112 @@
+//! Where the hand is. The shader draws what the hand holds in a frame of its
+//! own; this is the same frame, so that a line can leave the tip of the rod
+//! and a caught fish can hang level.
+
+use crate.moment.{lens}
+
+use crate.valley.{ramp}
+
+/// How the hand is held: up to guard, where a shaft lies across the view, and
+/// out to aim, where it points ahead.
+@copy
+pub struct Grip {
+    pub guard: f32,
+    pub aim: f32,
+    /// Width of the view to its height.
+    pub aspect: f32,
+    pub touch: bool,
+}
+
+/// The point about which the frame turns.
+const PIVOT: vec3 = vec3(0.0, 0.1, 0.0)
+
+/// How large the hand is drawn.
+pub fn scale(g: Grip) -> f32 {
+    min(0.96, g.aspect * 0.72) * if g.touch {
+        0.895
+    } else {
+        1.0
+    }
+}
+
+/// Keep these equal to `pose` and `equipment` in the shaders.
+fn angles(g: Grip) -> vec3 {
+    let aim = ramp(0.0, 0.37, g.aim)
+    vec3(0.535, -0.047 - 0.29 * g.guard - 1.16 * aim, 0.294 + 1.01 * g.guard + 0.47 * aim)
+}
+
+fn place(g: Grip) -> vec3 {
+    let aim = ramp(0.0, 0.37, g.aim)
+    let rest = vec3(0.344 * g.aspect, -0.42, -0.781)
+    let across = vec3(0.151 * g.aspect, -0.157, -0.611)
+    let ahead = vec3(0.268 * g.aspect, -0.27, -0.891 + 0.149 * min(1.0, g.aim))
+    let raised = rest + (across - rest) * g.guard
+    raised + (ahead - raised) * aim
+}
+
+/// A direction in the frame of the hand, seen from the eye: to the right, up
+/// and back.
+pub fn out(g: Grip, v: vec3) -> vec3 {
+    let a = angles(g)
+    let x = v.x * a.x.cos() - v.z * a.x.sin()
+    let z = v.x * a.x.sin() + v.z * a.x.cos()
+    let y = v.y * a.y.cos() - z * a.y.sin()
+    let depth = v.y * a.y.sin() + z * a.y.cos()
+    vec3(a.z.cos() * x - a.z.sin() * y, a.z.sin() * x + a.z.cos() * y, depth)
+}
+
+/// The other way: from what the eye sees to the frame of the hand.
+pub fn into(g: Grip, w: vec3) -> vec3 {
+    let a = angles(g)
+    let x = a.z.cos() * w.x + a.z.sin() * w.y
+    let y = a.z.cos() * w.y - a.z.sin() * w.x
+    let height = y * a.y.cos() + w.z * a.y.sin()
+    let z = w.z * a.y.cos() - y * a.y.sin()
+    vec3(x * a.x.cos() + z * a.x.sin(), height, z * a.x.cos() - x * a.x.sin())
+}
+
+pub fn seen(g: Grip, p: vec3) -> vec3 {
+    place(g) + out(g, p - PIVOT) * scale(g)
+}
+
+/// The point of the frame of the hand that is seen at `w`.
+pub fn held(g: Grip, w: vec3) -> vec3 {
+    into(g, (w - place(g)) / scale(g)) + PIVOT
+}
+
+/// The view of the player: three axes and the lens.
+@copy
+pub struct View {
+    pub eye: vec3,
+    pub right: vec3,
+    pub up: vec3,
+    pub front: vec3,
+    pub lens: f32,
+}
+
+pub fn view(eye: vec3, yaw: f32, pitch: f32, aspect: f32) -> View {
+    let right = vec3(yaw.cos(), 0.0, yaw.sin())
+    let front = vec3(right.z * pitch.cos(), pitch.sin(), -right.x * pitch.cos())
+    View { eye, right, up: cross(right, front), front, lens: lens(aspect) }
+}
+
+/// The hand is drawn through a lens of its own. This is the place in the world
+/// that shows where a point of its frame shows.
+pub fn world(v: View, g: Grip, p: vec3) -> vec3 {
+    let s = seen(g, p)
+    let k = 1.57 / v.lens
+    v.eye + v.right * (s.x * k) + v.up * (s.y * k) - v.front * s.z
+}
+
+/// A direction of the world in the frame of the hand.
+pub fn inward(v: View, g: Grip, d: vec3) -> vec3 {
+    into(g, vec3(dot(d, v.right), dot(d, v.up), -dot(d, v.front)))
+}
+
+test "into the hand and out again is the same way" {
+    let g = Grip { guard: 0.7, aim: 0.2, aspect: 1.6, touch: false }
+    let v = vec3(0.3, -0.7, 0.4)
+    assert (into(g, out(g, v)) - v).len() < 0.0001
+    assert (held(g, seen(g, v)) - v).len() < 0.0001
+    assert abs(out(g, v).len() - v.len()) < 0.0001
+}

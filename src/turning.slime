@@ -1,0 +1,69 @@
+//! What every mesh of a thing is told about its place, and how a mesh that
+//! was built facing north is turned.
+
+use sandbox.piece.{quarter}
+
+use sandbox.shapes.{leave}
+
+use crate.mesh.{Mesh}
+
+@copy
+pub struct Stand {
+    pub look: u32,
+    /// Neighbours, by `shapes.joins`.
+    pub joins: u32,
+    /// Sides a fence reaches to: -X, +X, -Z, +Z.
+    pub spread: i32,
+    /// The lower corner of its cell, moved to what carries it.
+    pub foot: vec3,
+    /// The same for every piece ever set on this spot.
+    pub seed: u32,
+    /// Brightness of its grain, about 0.87 to 1.1.
+    pub shade: f32,
+}
+
+/// Turn the vertices from `first` to `last` about the middle of the cell. The
+/// normals of leaves, reeds and flames carry other numbers and stay.
+pub fn spin(mut v: [f32], first: usize, last: usize, s: Stand) {
+    let q = quarter(s.look)
+    if q == 0 {
+        return
+    }
+    for i in first..last {
+        let k = i * 10usize
+        let p = s.foot + leave(q, vec3(v[k], v[k + 1usize], v[k + 2usize]) - s.foot, 1.0)
+        v[k] = p.x
+        v[k + 1usize] = p.y
+        v[k + 2usize] = p.z
+        let kind = v[k + 6usize]
+        if kind > 9.5 && kind < 17.5 || kind > 36.5 && kind < 42.5 {
+            continue
+        }
+        let n = leave(q, vec3(v[k + 3usize], v[k + 4usize], v[k + 5usize]), 0.0)
+        v[k + 3usize] = n.x
+        v[k + 5usize] = n.z
+    }
+}
+
+/// Put out a light that was built burning: its flames and sparks go, and what
+/// glowed turns dark. `start` is its first index.
+pub fn snuff(mut v: [f32], mut ids: [u32], mut m: Mesh, first: usize, start: usize) {
+    for i in first..m.vertex {
+        if v[i * 10usize + 6usize] == 8.0 {
+            v[i * 10usize + 7usize] *= 0.012
+        }
+    }
+    let mut kept = start
+    let mut at = start
+    while at < m.index {
+        let kind = v[ids[at].to_usize() * 10usize + 6usize]
+        if kind < 36.5 || kind > 38.5 {
+            for i in 0usize..3usize {
+                ids[kept + i] = ids[at + i]
+            }
+            kept += 3usize
+        }
+        at += 3usize
+    }
+    m.index = kept
+}

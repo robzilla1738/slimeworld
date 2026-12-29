@@ -1,0 +1,83 @@
+//! The space everything sounds in. Trees scatter a short, dull tail. Rock
+//! holds a long dark one. Across open water the far shore answers late.
+
+use crate.nature.dsp.{Bus}
+
+use crate.nature.air.{Air}
+
+pub struct Hall {
+    near: [vec4; 8192],
+    far: [vec4; 8192],
+    cursor: usize,
+    diffuse: [vec2; 1024],
+    spread: usize,
+    damp: [vec4; 2],
+    body: vec2,
+    valley: [f32; 65536],
+    cry: usize,
+    shore: vec2,
+}
+
+const NEAR: [f32; 4] = [0.02973, 0.03709, 0.04367, 0.05311]
+
+const FAR: [f32; 4] = [0.06713, 0.07969, 0.09371, 0.11527]
+
+fn hadamard(v: vec4) -> vec4 {
+    let a = v.x + v.y
+    let b = v.x - v.y
+    let c = v.z + v.w
+    let d = v.z - v.w
+    vec4(a + c, b + d, a - c, b - d) * 0.5
+}
+
+/// Add the reverberation of `wet` to `dry`.
+pub fn resound(mut h: Hall, a: Air, mut bus: Bus, frames: usize) {
+    let rate = min(1.0 / a.dt, 65000.0)
+    let trees = a.open * a.canopy
+    let seconds = 0.45 + 0.75 * trees + 1.5 * a.veil + 3.1 * a.cave
+    let damp = min(0.9, 6.28 * a.dt * (5200.0 - 1500.0 * trees + 1400.0 * a.cave))
+    let mut lag = [0usize; 8]
+    let mut keep = [vec4(0.0); 2]
+    let hold = |t: f32| exp(-6.9 * t / seconds)
+    keep[0] = vec4(hold(NEAR[0]), hold(NEAR[1]), hold(NEAR[2]), hold(NEAR[3]))
+    keep[1] = vec4(hold(FAR[0]), hold(FAR[1]), hold(FAR[2]), hold(FAR[3]))
+    for i in 0usize..4usize {
+        lag[i] = 8192usize - (NEAR[i] * rate).trunc_i32().to_usize()
+        lag[i + 4usize] = 8192usize - (FAR[i] * rate).trunc_i32().to_usize()
+    }
+    let first = 1024usize - (0.0059 * rate).trunc_i32().to_usize()
+    let second = 1024usize - (0.0097 * rate).trunc_i32().to_usize()
+    let left = 65536usize - (0.607 * rate).trunc_i32().to_usize()
+    let right = 65536usize - (0.733 * rate).trunc_i32().to_usize()
+    let answer = 0.2 * a.open * a.shore + 0.55 * a.veil
+    let dull = min(0.9, 6.28 * a.dt * 1500.0)
+    let floor = 6.28 * a.dt * (190.0 - 60.0 * a.cave)
+    let level = 0.42
+    for i in 0usize..frames {
+        h.body = h.body + (bus.wet[i] - h.body) * floor
+        let source = bus.wet[i] - h.body
+        h.valley[h.cry] = source.x + source.y
+        let across = vec2(h.valley[(h.cry + left) % 65536usize], h.valley[(h.cry + right) % 65536usize])
+        h.cry = (h.cry + 1usize) % 65536usize
+        h.shore = h.shore + (across - h.shore) * dull
+        let send = source + h.shore * answer
+        let d = h.spread
+        let held = vec2(h.diffuse[(d + first) % 1024usize].x, h.diffuse[(d + second) % 1024usize].y)
+        let fed = send - held * 0.58
+        h.diffuse[d] = fed
+        h.spread = (d + 1usize) % 1024usize
+        let smear = held + fed * 0.58
+        let c = h.cursor
+        let p = vec4(h.near[(c + lag[0]) % 8192usize].x, h.near[(c + lag[1]) % 8192usize].y, h.near[(c + lag[2]) % 8192usize].z, h.near[(c + lag[3]) % 8192usize].w)
+        let q = vec4(h.far[(c + lag[4]) % 8192usize].x, h.far[(c + lag[5]) % 8192usize].y, h.far[(c + lag[6]) % 8192usize].z, h.far[(c + lag[7]) % 8192usize].w)
+        h.damp[0] = h.damp[0] + (p - h.damp[0]) * damp
+        h.damp[1] = h.damp[1] + (q - h.damp[1]) * damp
+        let e = hadamard(h.damp[0] * keep[0])
+        let f = hadamard(h.damp[1] * keep[1])
+        h.near[c] = vec4(smear.x, smear.y, -smear.x, smear.y) + (e + f) * 0.70710678
+        h.far[c] = vec4(smear.y, -smear.x, smear.x, smear.y) + (e - f) * 0.70710678
+        h.cursor = (c + 1usize) % 8192usize
+        let tail = vec2(p.x + p.z + q.y - q.w, p.y - p.w + q.x + q.z)
+        bus.dry[i] = bus.dry[i] + tail * level
+    }
+}

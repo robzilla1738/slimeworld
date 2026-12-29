@@ -1,0 +1,182 @@
+//! What the rod says. It speaks seldom, and never while something bites.
+
+use crate.paint.{arc, phrase, rect, text, GOLD, INK, WHITE}
+
+use crate.panels.{hit, Hud}
+
+pub const HOW: i32 = 3900
+
+pub const NO_BAIT: i32 = 3901
+
+pub const NO_WATER: i32 = 3902
+
+pub const TOO_SOON: i32 = 3903
+
+pub const LET_GO: i32 = 3904
+
+pub const BARE: i32 = 3905
+
+pub const PARTED: i32 = 3906
+
+pub const CAME_OFF: i32 = 3907
+
+pub const TAKE_HOLD: i32 = 3908
+
+pub const TOO_HIGH: i32 = 3909
+
+/// Why nothing bites: seven lines from here on.
+pub const DEEPER: i32 = 3910
+
+pub const SHALLOWER: i32 = 3911
+
+pub const DUSK: i32 = 3912
+
+pub const DAWN: i32 = 3913
+
+pub const DAY: i32 = 3914
+
+pub const NIGHT: i32 = 3915
+
+pub const OTHER_BAIT: i32 = 3916
+
+pub const ELSEWHERE: i32 = 3917
+
+pub const SWIMS: i32 = 3920
+
+pub const FOR_BAIT: i32 = 3921
+
+pub const NO_BOARDS: i32 = 3922
+
+pub const MOUNTED: i32 = 3923
+
+/// This and the number of portions.
+pub const KEPT: i32 = 3930
+
+pub fn says(id: i32) -> str {
+    match id {
+        HOW => "Hold, and let go to cast",
+        NO_BAIT => "No bait. Worms are in dug earth, grubs in felled trees",
+        NO_WATER => "No water there",
+        TOO_SOON => "Too soon",
+        LET_GO => "It let go",
+        BARE => "The hook is bare. Wind in",
+        PARTED => "The line parted",
+        CAME_OFF => "It came off",
+        TAKE_HOLD => "It is tired. Take hold of it",
+        TOO_HIGH => "Too heavy to lift. Lead it to a low bank",
+        DEEPER => "Quiet here. Deeper may be better",
+        SHALLOWER => "Quiet here. Less deep may be better",
+        DUSK => "Quiet now. At dusk it may be better",
+        DAWN => "Quiet now. At dawn it may be better",
+        DAY => "Quiet now. By day it may be better",
+        NIGHT => "Quiet now. After dark it may be better",
+        OTHER_BAIT => "They come and turn away. Try another bait",
+        ELSEWHERE => "Little lives here. Try another water",
+        SWIMS => "It steadies itself and swims away",
+        FOR_BAIT => "A live minnow, to fish for larger ones",
+        NO_BOARDS => "To mount it takes two blocks of boards",
+        MOUNTED => "On its board, ready for a wall",
+        3931 => "Kept · 1 portion",
+        3932 => "Kept · 2 portions",
+        3933 => "Kept · 3 portions",
+        3934 => "Kept · 4 portions",
+        3935 => "Kept · 5 portions",
+        3936 => "Kept · 6 portions",
+        3937 => "Kept · 7 portions",
+        3938 => "Kept · 8 portions",
+        3939 => "Kept · 9 portions",
+        3940 => "Kept · 10 portions",
+        3941 => "Kept · 11 portions",
+        _ => "Kept · 12 portions",
+    }
+}
+
+const DIGITS: [str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+/// The digit of a whole number at a power of ten. Nothing for a leading zero.
+fn digit(n: i32, power: i32, always: bool) -> str {
+    if n < power && !always {
+        ""
+    } else {
+        DIGITS[(n / power % 10).to_usize()]
+    }
+}
+
+/// The ten depths at which a bait can hang.
+pub const DEPTHS: [f32; 10] = [0.3, 0.6, 1.0, 1.5, 2.2, 3.2, 4.6, 6.6, 9.5, 13.5]
+
+const DEPTH_NAMES: [str; 10] = ["0.3 m", "0.6 m", "1 m", "1.5 m", "2.2 m", "3.2 m", "4.6 m", "6.6 m", "9.5 m", "13.5 m"]
+
+/// Beside the crosshair: how deep the bait hangs, how firm the reel holds and
+/// what is on the hook, each for a moment after it was changed.
+pub fn setting(mut q: [f32], x: f32, y: f32, depth: i32) {
+    phrase(mut q, x + 28.0, y - 10.0, 14.0, -1, WHITE, ["Depth ", DEPTH_NAMES[depth.to_usize()]])
+}
+
+pub fn firmness(mut q: [f32], x: f32, y: f32, drag: i32) {
+    phrase(mut q, x + 28.0, y - 10.0, 14.0, -1, WHITE, ["Reel ", ["loose", "light", "even", "firm", "tight"][drag.to_usize()]])
+}
+
+pub fn on_hook(mut q: [f32], x: f32, y: f32, bait: usize, count: i32) {
+    let name = ["Worm", "Grub", "Tied fly", "Live minnow", "Spoon"][bait]
+    if count < 0 {
+        phrase(mut q, x + 28.0, y + 10.0, 14.0, -1, WHITE, [name])
+    } else {
+        phrase(mut q, x + 28.0, y + 10.0, 14.0, -1, WHITE, [name, " · ", digit(count, 100, false), digit(count, 10, false), digit(count, 1, true)])
+    }
+}
+
+/// A thin mark under the crosshair that fills with the pull on the line.
+pub fn strain(mut q: [f32], x: f32, y: f32, part: f32) {
+    if part < 0.04 {
+        return
+    }
+    let half = 0.384 * min(1.0, part)
+    let ink = if part > 0.9 {
+        0xffaa84
+    } else if part > 0.7 {
+        GOLD
+    } else {
+        WHITE
+    }
+    arc(mut q, x, y, 22.0, 1.5, WHITE, 0.3, 1.1868, 1.9548)
+    arc(mut q, x, y, 22.0, 1.5, ink, if part > 0.7 {
+        0.9
+    } else {
+        0.8
+    }, 1.5708 - half, 1.5708 + half)
+}
+
+/// A button on the glass.
+pub fn button(mut q: [f32], mut p: Hud, id: i32, x: f32, y: f32, w: f32, label: str) {
+    let lit = hit(mut p, id, x - w * 0.5, y - 20.0, w, 40.0)
+    rect(mut q, x - w * 0.5, y - 17.0, w, 34.0, 10.0, INK, if lit {
+        0.9
+    } else {
+        0.62
+    }, 0.0)
+    text(mut q, x, y, 13.0, 620, 0, WHITE, label)
+}
+
+/// The fish in the hand: its name, its weight and its length.
+pub fn caught(mut q: [f32], x: f32, y: f32, name: str, kg: f32, long: f32, best: bool) {
+    text(mut q, x, y, 21.0, 650, 0, WHITE, name)
+    let grams = (kg * 1000.0 + 0.5).trunc_i32()
+    let cm = (long * 100.0 + 0.5).trunc_i32()
+    let ink = if best {
+        GOLD
+    } else {
+        WHITE
+    }
+    let tail = if best {
+        " cm · your best"
+    } else {
+        " cm"
+    }
+    let far = [digit(cm, 100, false), digit(cm, 10, false), digit(cm, 1, true)]
+    if grams < 100 {
+        phrase(mut q, x, y + 23.0, 14.0, 0, ink, [digit(grams, 10, false), digit(grams, 1, true), " g · ", far[0], far[1], far[2], tail])
+    } else {
+        phrase(mut q, x, y + 23.0, 14.0, 0, ink, [digit(grams, 10000, false), digit(grams, 1000, true), ".", digit(grams, 100, true), digit(grams, 10, true), " kg · ", far[0], far[1], far[2], tail])
+    }
+}

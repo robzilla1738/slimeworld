@@ -1,0 +1,303 @@
+//! The line: a chain of points that resists only being stretched. It flies
+//! behind the float in a curve, falls slowly because the air holds it, lies on
+//! the water with the waves and draws straight when something pulls.
+
+use crate.mesh.{Mesh, vertex, cell}
+
+use crate.rod.habitat.{surface}
+
+pub const POINTS: usize = 26
+
+pub struct Line {
+    pub at: [vec3; 26],
+    before: [vec3; 26],
+}
+
+/// The surface of a line in the world, and of one that is given in the frame
+/// of the hand.
+const THREAD: f32 = 90.0
+
+const TIP: f32 = 91.0
+
+pub fn slack() -> Line {
+    Line { at: [vec3(0.0); 26], before: [vec3(0.0); 26] }
+}
+
+/// Let the line hang down from the tip of the rod.
+pub fn hang(mut l: Line, tip: vec3, length: f32) {
+    for i in 0usize..POINTS {
+        let p = tip - vec3(0.0, length * i.to_f32() / (POINTS - 1usize).to_f32(), 0.0)
+        l.at[i] = p
+        l.before[i] = p
+    }
+}
+
+/// The throw of a float: from where, how fast, and what bends its way.
+@copy
+pub struct Throw {
+    pub from: vec3,
+    pub speed: vec3,
+    pub push: vec3,
+}
+
+/// Where a thrown float is after `t` seconds.
+pub fn thrown(a: Throw, t: f32) -> vec3 {
+    a.from + a.speed * t + a.push * (0.5 * t * t)
+}
+
+/// While the float flies, the line follows it through the air: each part lies
+/// where the float has been, and has fallen a little since.
+pub fn fly(mut l: Line, a: Throw, tip: vec3, t: f32) {
+    for i in 0usize..POINTS {
+        let u = i.to_f32() / (POINTS - 1usize).to_f32()
+        let age = t * (1.0 - u)
+        let near = (1.0 - u) * (1.0 - u)
+        let p = thrown(a, t * u) + (tip - a.from) * near - vec3(0.0, 1.3 * age * age / (1.0 + 0.5 * age) * u, 0.0)
+        l.at[i] = p
+        l.before[i] = p
+    }
+}
+
+/// What the line moves through and what holds its ends.
+@copy
+pub struct Hold {
+    pub tip: vec3,
+    pub end: vec3,
+    /// Metres of line between them.
+    pub length: f32,
+    pub wind: vec3,
+    /// Height of the still water, and the clock and wind that raise the waves.
+    pub rest: f32,
+    pub time: f32,
+    pub gust: f32,
+    /// The end floats. If not, it is in the air or under water.
+    pub afloat: bool,
+}
+
+/// Move the line. Both ends are given, for the rod and the float have more
+/// weight than it has.
+pub fn step(mut l: Line, k: Hold, dt: f32) {
+    let last = POINTS - 1usize
+    let link = k.length / last.to_f32()
+    let part = dt * 0.5
+    let taut = (k.end - k.tip).len() > k.length
+    // A thread falls at three metres a second and goes with the wind.
+    let air = exp(-part * 3.2)
+    for round in 0usize..2usize {
+        l.at[0] = k.tip
+        l.at[last] = k.end
+        for i in 1usize..last {
+            let own = l.at[i]
+            let mut v = (own - l.before[i]) / max(part, 0.0001)
+            let high = surface(k.rest, own.xz, k.time, k.gust) + 0.004
+            if k.afloat && own.y <= high + 0.012 {
+                v = v * exp(-part * 9.0)
+                v.y = min(v.y, 0.0)
+            } else {
+                v = k.wind + (v - k.wind) * air - vec3(0.0, 9.6 * part, 0.0)
+            }
+            l.before[i] = own
+            l.at[i] = own + v * part
+        }
+        for pass in 0usize..16usize {
+            for i in 0usize..last {
+                // Every other pass runs back, so that both ends pull alike.
+                let a = if pass % 2usize == 0usize {
+                    i
+                } else {
+                    last - 1usize - i
+                }
+                let d = l.at[a + 1usize] - l.at[a]
+                let long = d.len()
+                if long <= link {
+                    continue
+                }
+                let fix = d * ((long - link) / long)
+                if a == 0usize {
+                    l.at[1] -= fix
+                } else if a + 1usize == last {
+                    l.at[a] += fix
+                } else {
+                    l.at[a] += fix * 0.5
+                    l.at[a + 1usize] -= fix * 0.5
+                }
+            }
+            l.at[last] = k.end
+        }
+        if taut {
+            // Drawn tight, every point lies on the straight way.
+            for i in 1usize..last {
+                let own = k.tip + (k.end - k.tip) * (i.to_f32() / last.to_f32())
+                l.at[i] += (own - l.at[i]) * 0.3
+            }
+        } else if k.afloat {
+            for i in 1usize..last {
+                let high = surface(k.rest, l.at[i].xz, k.time, k.gust) + 0.004
+                if l.at[i].y < high {
+                    l.at[i].y = high
+                }
+            }
+        }
+    }
+}
+
+/// The way the line leaves the tip of the rod.
+pub fn lead(l: Line) -> vec3 {
+    let d = l.at[1] - l.at[0]
+    if d.len_sq() < 0.000001 {
+        vec3(0.0, -1.0, 0.0)
+    } else {
+        d.normalize()
+    }
+}
+
+fn pair(mut v: [f32], mut ids: [u32], mut m: Mesh, p: vec3, way: vec3, kind: f32, light: f32, join: bool) {
+    vertex(mut v, mut m, p, way, vec4(kind, light, -1.0, 0.0003))
+    vertex(mut v, mut m, p, way, vec4(kind, light, 1.0, 0.0003))
+    if join {
+        let first = m.vertex - 4usize
+        cell(mut ids, mut m, first, 2usize)
+    }
+}
+
+/// The line in the air and on the water. `tip` is the tip of the rod in the
+/// frame of the hand. `sing` is how much it trembles with the pull on it.
+pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, l: Line, tip: vec3, sing: f32, time: f32) {
+    let last = POINTS - 1usize
+    for i in 0usize..last {
+        let a = l.at[i.saturating_sub(1usize)]
+        let b = l.at[i]
+        let c = l.at[i + 1usize]
+        let d = l.at[min(i + 2usize, last)]
+        // Three points to a link, on a curve through all of them.
+        for j in 0usize..3usize {
+            let t = j.to_f32() / 3.0
+            let p = (b * 2.0 + (c - a) * t + (a * 2.0 - b * 5.0 + c * 4.0 - d) * (t * t) + (b * 3.0 - a - c * 3.0 + d) * (t * t * t)) * 0.5
+            let way = (c - a + (a * 2.0 - b * 5.0 + c * 4.0 - d) * (2.0 * t) + (b * 3.0 - a - c * 3.0 + d) * (3.0 * t * t)) * 0.5
+            let along = if way.len_sq() < 0.0000001 {
+                vec3(0.0, 1.0, 0.0)
+            } else {
+                way.normalize()
+            }
+            if i == 0usize && j == 0usize {
+                pair(mut v, mut ids, mut m, tip, vec3(0.0, 1.0, 0.0), TIP, 1.0, false)
+                continue
+            }
+            let place = (i.to_f32() + t) / last.to_f32()
+            let beat = sing * 0.012 * (place * 3.14159265).sin() * (time * 160.0 % 6.2831853 + place * 40.0).sin()
+            pair(mut v, mut ids, mut m, p + vec3(0.0, beat, 0.0), along, THREAD, 1.0, true)
+        }
+    }
+    pair(mut v, mut ids, mut m, l.at[last], vec3(0.0, 1.0, 0.0), THREAD, 1.0, true)
+}
+
+/// A thin ring that lies on the waves.
+pub fn circle(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, radius: f32, time: f32, gust: f32) {
+    for i in 0usize..33usize {
+        let a = i.to_f32() * 0.19634954
+        let p = c.xz + vec2(a.cos(), a.sin()) * radius
+        let at = vec3(p.x, surface(c.y, p, time, gust) + 0.012, p.y)
+        pair(mut v, mut ids, mut m, at, vec3(-a.sin(), 0.0, a.cos()), THREAD, 1.3, i > 0usize)
+    }
+}
+
+/// A straight piece of line under water, dimmer the deeper it goes.
+pub fn trace(mut v: [f32], mut ids: [u32], mut m: Mesh, from: vec3, to: vec3) {
+    let way = (to - from).normalize()
+    for i in 0usize..4usize {
+        let t = i.to_f32() / 3.0
+        pair(mut v, mut ids, mut m, from + (to - from) * t, way, THREAD, 0.8 - 0.4 * t, i > 0usize)
+    }
+}
+
+/// The line along the rod, from the reel through the rings to the tip.
+pub fn along(mut v: [f32], mut ids: [u32], mut m: Mesh, points: [vec3]) {
+    for i in 0usize..points.len() {
+        let a = points[i.saturating_sub(1usize)]
+        let b = points[min(i + 1usize, points.len() - 1usize)]
+        pair(mut v, mut ids, mut m, points[i], (b - a).normalize(), TIP, 0.9, i > 0usize)
+    }
+}
+
+test "in the air the line hangs from the tip to the float in one clean bow" {
+    let mut l = slack()
+    let a = Throw {
+        from: vec3(0.0, 3.0, 0.0),
+        speed: vec3(0.0, 6.0, -16.0),
+        push: vec3(0.5, -9.8, 0.0),
+    }
+    let tip = vec3(0.2, 2.6, -0.8)
+    fly(mut l, a, tip, 1.1)
+    assert (l.at[0] - tip).len() < 0.001
+    assert (l.at[POINTS - 1usize] - thrown(a, 1.1)).len() < 0.001
+    for i in 2usize..POINTS {
+        assert l.at[i].z < l.at[i - 1usize].z
+    }
+    assert span(l) < (l.at[POINTS - 1usize] - tip).len() * 1.15
+}
+
+fn span(l: Line) -> f32 {
+    let mut long = 0.0
+    for i in 1usize..POINTS {
+        long += (l.at[i] - l.at[i - 1usize]).len()
+    }
+    long
+}
+
+test "a slack line sags to the water and lies on it, a tight one is straight" {
+    let mut l = slack()
+    let tip = vec3(0.0, 3.0, 0.0)
+    let end = vec3(0.0, 0.0, -10.0)
+    hang(mut l, tip, 1.0)
+    let mut k = Hold {
+        tip,
+        end,
+        length: 11.4,
+        wind: vec3(0.0),
+        rest: 0.0,
+        time: 0.0,
+        gust: 0.0,
+        afloat: true,
+    }
+    for i in 0usize..600usize {
+        k.time = i.to_f32() / 60.0
+        step(mut l, k, 1.0 / 60.0)
+    }
+    let mut lying = 0
+    for i in 1usize..POINTS - 1usize {
+        assert l.at[i].y > -0.02 && l.at[i].y < 3.0
+        if l.at[i].y < 0.03 {
+            lying += 1
+        }
+    }
+    assert lying > 6 && lying < 23
+    assert span(l) < 11.9
+    k.length = 0.98 * (end - tip).len()
+    for i in 0usize..120usize {
+        step(mut l, k, 1.0 / 60.0)
+    }
+    for i in 0usize..POINTS {
+        let t = i.to_f32() / 25.0
+        assert abs(l.at[i].y - 3.0 * (1.0 - t)) < 0.12 && abs(l.at[i].x) < 0.05
+    }
+}
+
+test "wind carries a slack line to its side" {
+    let mut l = slack()
+    let tip = vec3(0.0, 3.0, 0.0)
+    hang(mut l, tip, 1.0)
+    let k = Hold {
+        tip,
+        end: vec3(0.0, 1.5, -10.0),
+        length: 11.4,
+        wind: vec3(3.0, 0.0, 0.0),
+        rest: -9.0,
+        time: 0.0,
+        gust: 0.5,
+        afloat: false,
+    }
+    for i in 0usize..400usize {
+        step(mut l, k, 1.0 / 60.0)
+    }
+    assert l.at[13].x > 0.4
+}

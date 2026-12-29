@@ -1,0 +1,193 @@
+//! Beneath the ground and beyond the sky: dripping rock, slow cave air and
+//! the odd shift of settling stone, and the hot springs of the Veil.
+
+use crate.nature.dsp.{Bus, Filter, tune, pass, noise, chance, between, wave, ramp, drift, strikes}
+
+use crate.nature.air.{Air, pan}
+
+use crate.nature.bubble.{Froth, release}
+
+use crate.nature.tap.{Patter, Contact, strike}
+
+/// A place where water gathers and falls. Each keeps its own slow time.
+@copy
+struct Drip {
+    toward: vec2,
+    distance: f32,
+    period: f32,
+    wait: f32,
+    radius: f32,
+}
+
+@copy
+struct Vent {
+    toward: vec2,
+    wait: f32,
+    left: i32,
+    size: f32,
+    steam: Filter,
+    hiss: f32,
+}
+
+pub struct Deep {
+    pub seed: u32,
+    drips: [Drip; 6],
+    draught: [Filter; 2],
+    breath: vec2,
+    slide: Filter,
+    slip: f32,
+    ago: f32,
+    vents: [Vent; 3],
+    hum: Filter,
+}
+
+fn compass(mut seed: u32) -> vec2 {
+    let turn = chance(mut seed)
+    vec2(wave(turn), wave(turn + 0.25))
+}
+
+pub fn settle(mut d: Deep, a: Air, mut froth: Froth, mut patter: Patter, mut bus: Bus, frames: usize) {
+    if a.cave > 0.001 {
+        rock(mut d, a, mut froth, mut patter, mut bus, frames)
+    }
+    if a.veil > 0.001 {
+        springs(mut d, a, mut froth, mut patter, mut bus, frames)
+    }
+}
+
+fn rock(mut d: Deep, a: Air, mut froth: Froth, mut patter: Patter, mut bus: Bus, frames: usize) {
+    let level = a.cave * a.cave * (1.0 - a.under)
+    for i in 0usize..d.drips.len() {
+        let mut p = d.drips[i]
+        p.wait -= a.span
+        if p.wait <= 0.0 {
+            if p.period == 0.0 {
+                p.toward = compass(mut d.seed)
+                p.distance = between(2.5, 26.0, mut d.seed)
+                p.period = between(1.3, 7.5, mut d.seed)
+                p.radius = between(1.3, 4.8, mut d.seed)
+            } else {
+                fall(p, a, level, mut d.seed, mut froth, mut patter)
+            }
+            p.wait = p.period * between(0.93, 1.08, mut d.seed)
+            // Now and then a seep runs dry and another opens.
+            if chance(mut d.seed) < 0.02 {
+                p.period = 0.0
+                p.wait = between(4.0, 20.0, mut d.seed)
+            }
+        }
+        d.drips[i] = p
+    }
+    drift(mut d.breath.x, 0.21, a.span, mut d.seed)
+    drift(mut d.breath.y, 0.33, a.span, mut d.seed)
+    let low = tune(58.0 + 5.0 * d.breath.x, 2.6, a.dt)
+    let high = tune(131.0 + 17.0 * d.breath.y, 1.5, a.dt)
+    let air = vec2(0.03, 0.009) * level
+    let swell = vec2(1.0) + d.breath * 0.36
+    if strikes(0.013 * a.cave, a.span, mut d.seed) {
+        collapse(mut d, a, level, mut patter)
+    }
+    d.ago += a.span
+    let falling = ramp(0.0, 0.5, d.ago) * ramp(4.2, 0.7, d.ago) * d.slip * level
+    let mass = tune(66.0, 0.9, a.dt)
+    for i in 0usize..frames {
+        let x = noise(mut d.seed)
+        let y = pass(mut d.draught[0], low, x).y * air.x * max(0.1, swell.x)
+        let z = pass(mut d.draught[1], high, x).y * air.y * max(0.1, swell.y)
+        let r = pass(mut d.slide, mass, x).x * falling
+        bus.dry[i] = bus.dry[i] + vec2(y + 0.7 * z + r, 0.8 * y + z + r)
+        bus.wet[i] = bus.wet[i] + vec2(0.3 * z + 0.5 * r, 0.3 * y + 0.5 * r)
+    }
+}
+
+// The drop taps the pool, and a moment later the air it dragged under rings.
+fn fall(p: Drip, a: Air, level: f32, mut seed: u32, mut froth: Froth, mut patter: Patter) {
+    let force = level * between(0.55, 1.0, mut seed) * (3.2 / (p.distance + 1.6))
+    let side = pan(a, p.toward, 0.85) * (0.075 * force)
+    let echo = 0.5 + 0.16 * p.distance
+    strike(mut patter, a.dt, Contact {
+        wait: 0.0,
+        hz: between(1500.0, 3300.0, mut seed),
+        q: 1.3,
+        soft: 0.0011,
+        gain: side * 0.7,
+        echo,
+    })
+    let radius = p.radius * between(0.88, 1.12, mut seed)
+    release(mut froth, a.dt, 0.011, radius, between(0.05, 0.15, mut seed), side, echo)
+    if chance(mut seed) < 0.55 {
+        release(mut froth, a.dt, between(0.05, 0.14, mut seed), 0.55 * radius, 0.12, side * 0.4, echo)
+    }
+}
+
+// Far off, a slab shifts and a few pebbles find their way down.
+fn collapse(mut d: Deep, a: Air, level: f32, mut patter: Patter) {
+    d.ago = 0.0
+    d.slip = between(0.05, 0.2, mut d.seed)
+    let side = pan(a, compass(mut d.seed), 0.8)
+    let mut wait = between(0.1, 0.5, mut d.seed)
+    for _ in 0usize..5usize + (chance(mut d.seed) * 8.0).trunc_i32().to_usize() {
+        strike(mut patter, a.dt, Contact {
+            wait,
+            hz: between(620.0, 2400.0, mut d.seed),
+            q: between(4.0, 10.0, mut d.seed),
+            soft: between(0.0007, 0.002, mut d.seed),
+            gain: side * (level * d.slip * between(0.06, 0.34, mut d.seed)),
+            echo: 2.4,
+        })
+        wait += between(0.03, 0.46, mut d.seed)
+    }
+}
+
+fn springs(mut d: Deep, a: Air, mut froth: Froth, mut patter: Patter, mut bus: Bus, frames: usize) {
+    let level = a.veil * a.ground * (1.0 - a.under)
+    let slope = 1.0 / frames.to_f32()
+    for i in 0usize..d.vents.len() {
+        let mut v = d.vents[i]
+        if v.size == 0.0 {
+            v.toward = compass(mut d.seed)
+            v.size = between(0.45, 1.0, mut d.seed)
+            v.wait = between(0.5, 6.0, mut d.seed)
+        }
+        v.wait -= a.span
+        if v.wait <= 0.0 {
+            // Gas climbs in strings of a few fat bubbles, then builds again.
+            if v.left <= 0 {
+                v.left = 2 + (chance(mut d.seed) * 9.0).trunc_i32()
+            }
+            v.left -= 1
+            let radius = v.size * between(6.0, 21.0, mut d.seed)
+            let side = pan(a, v.toward, 0.8) * (level * v.size * between(0.012, 0.034, mut d.seed))
+            release(mut froth, a.dt, 0.0, radius, between(0.2, 0.75, mut d.seed), side, 0.5)
+            release(mut froth, a.dt, between(0.015, 0.07, mut d.seed), radius * 0.36, 0.3, side * 0.42, 0.5)
+            strike(mut patter, a.dt, Contact {
+                wait: 0.01,
+                hz: between(330.0, 720.0, mut d.seed),
+                q: 1.0,
+                soft: 0.006,
+                gain: side * 0.4,
+                echo: 0.4,
+            })
+            v.wait = if v.left > 0 {
+                between(0.07, 0.42, mut d.seed)
+            } else {
+                between(1.6, 7.5, mut d.seed)
+            }
+        }
+        // Steam breathes through the crust between them.
+        let target = level * v.size * (0.0042 + 0.0032 * wave(a.hour * (2.6 + i.to_f32()) * 3.0 + i.to_f32() * 0.37))
+        let step = (target - v.hiss) * slope
+        let tone = tune(1350.0 + 500.0 * v.size, 0.7, a.dt)
+        let side = pan(a, v.toward, 0.8)
+        for k in 0usize..frames {
+            v.hiss += step
+            bus.dry[k] = bus.dry[k] + side * (v.hiss * pass(mut v.steam, tone, noise(mut d.seed)).y)
+        }
+        d.vents[i] = v
+    }
+    let tone = tune(47.0, 2.0, a.dt)
+    for i in 0usize..frames {
+        let y = pass(mut d.hum, tone, noise(mut d.seed)).y * (0.016 * level)
+        bus.dry[i] = bus.dry[i] + vec2(y)
+    }
+}

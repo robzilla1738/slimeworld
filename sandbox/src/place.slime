@@ -1,0 +1,129 @@
+//! From the piece in the hand and the face aimed at to the piece that would
+//! stand there.
+
+use crate.game.{anchor, block, empty, ground, in_hand, Block, Game}
+
+use crate.piece.{at, beside, far, flipped, item, key, look as compose, quarter, spot, step, NOWHERE}
+
+use crate.belt.{held_choice, held_item, held_spin, held_tone, joined}
+
+use crate.catalogue.{
+    is,
+    material_of,
+    placeable,
+    shape_of,
+    CANDLES,
+    CARRIES,
+    CHIMNEY,
+    CRATE,
+    EAVE,
+    FURNACE,
+    HEARTH,
+    PAVING,
+    ROOF,
+    SLAB,
+}
+
+use crate.shapes.{pose}
+
+// Nothing is built against a lantern or a flower box, as ever.
+fn frail(look: u32) -> bool {
+    let id = item(look)
+    material_of(id) < 0 && id != CRATE && id != CHIMNEY && id != HEARTH && id != FURNACE && id < 96 && !is(id, CARRIES)
+}
+
+fn toward(cell: u32, normal: vec3) -> u32 {
+    if normal.y != 0.0 {
+        return beside(cell, 0, sign(normal.y).trunc_i32(), 0)
+    }
+    if abs(normal.x) > abs(normal.z) {
+        beside(cell, sign(normal.x).trunc_i32(), 0, 0)
+    } else {
+        beside(cell, 0, 0, sign(normal.z).trunc_i32())
+    }
+}
+
+// The next course of a roof lies a step up and back, or down and forward.
+fn course(cell: u32, look: u32, shape: i32, height: f32) -> u32 {
+    let s = step(quarter(look))
+    let up = height > if shape == ROOF {
+        0.5
+    } else if far(look) {
+        0.75
+    } else {
+        0.25
+    }
+    let climbs = shape == ROOF || far(look) == up
+    let rise = if !climbs {
+        0
+    } else if up {
+        1
+    } else {
+        -1
+    }
+    let way = if up {
+        1
+    } else {
+        -1
+    }
+    beside(cell, s.x * way, rise, s.z * way)
+}
+
+/// The piece that would be set on the ground at a point.
+pub fn on_ground(g: Game, h: [f32], p: vec3, normal: vec3, carved: bool, ray: vec3) -> Block {
+    let slot = in_hand(g)
+    let id = held_item(slot)
+    let x = p.x.floor().trunc_i32()
+    let z = p.z.floor().trunc_i32()
+    let base = if carved {
+        p.y + min(0.0, normal.y) + 0.0001
+    } else if material_of(id) < 0 {
+        ground(h, x.to_f32() + 0.5, z.to_f32() + 0.5)
+    } else if shape_of(id) == PAVING {
+        // Low pieces lie on the ground, not in it.
+        (anchor(h, x, z) - 0.15).ceil()
+    } else if shape_of(id) == SLAB {
+        (anchor(h, x, z) - 0.53).ceil()
+    } else {
+        anchor(h, x, z)
+    }
+    let cell = key(x, base.floor().trunc_i32(), z)
+    settle(g, cell, slot, normal, 0.0, ray)
+}
+
+/// The piece that would be set against another one.
+pub fn on_piece(g: Game, cell: u32, look: u32, foot: vec3, p: vec3, normal: vec3, ray: vec3) -> Block {
+    let slot = in_hand(g)
+    let id = held_item(slot)
+    if frail(look) && material_of(id) >= 0 {
+        return empty()
+    }
+    let more = joined(look, slot)
+    if more != 0u32 && (id == CANDLES || (normal.y > 0.5) != flipped(look) && abs(normal.y) > 0.5) {
+        return block(cell, more)
+    }
+    let shape = shape_of(id)
+    if (shape == ROOF || shape == EAVE) && shape_of(item(look)) == shape && normal.y > 0.3 && normal.y < 0.99 {
+        let next = course(cell, look, shape, p.y - foot.y)
+        // A low roof takes turns: low half, high half, then a cell higher.
+        let half = shape == EAVE && next != NOWHERE && if spot(next).y == spot(cell).y {
+            !far(look)
+        } else {
+            spot(next).y < spot(cell).y
+        }
+        return block(next, compose(id, quarter(look), if half {
+            4
+        } else {
+            0
+        }, held_tone(slot)))
+    }
+    settle(g, toward(cell, normal), slot, normal, p.y - p.y.floor(), ray)
+}
+
+fn settle(g: Game, cell: u32, slot: u32, normal: vec3, height: f32, ray: vec3) -> Block {
+    let id = held_item(slot)
+    if cell == NOWHERE || !placeable(id) {
+        return empty()
+    }
+    block(cell, pose(g.pieces, cell, id, held_tone(slot), held_choice(slot), normal, height, ray, held_spin(slot)))
+}

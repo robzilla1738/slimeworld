@@ -1,0 +1,69 @@
+//! What a patient angler would think after a quiet minute. It asks the same
+//! table that sends the fish, so what it says is true.
+
+use crate.rod.species.{chance, Sky, Water, BAITS, GRUB, KINDS, LIVE, SPOON}
+
+use crate.rod.words.{DAWN, DAY, DEEPER, DEPTHS, DUSK, ELSEWHERE, NIGHT, OTHER_BAIT, SHALLOWER}
+
+/// How much would come here, over all kinds.
+fn life(w: Water, sky: Sky, bait: usize, depth: f32) -> f32 {
+    let mut total = 0.0
+    for k in 0usize..KINDS {
+        total += chance(k.to_i32(), w, sky, bait, depth)
+    }
+    total
+}
+
+/// The best of the depths that one can set, and how much would come there.
+fn best_depth(w: Water, sky: Sky, bait: usize) -> vec2 {
+    let mut best = vec2(DEPTHS[0], 0.0)
+    for i in 0usize..DEPTHS.len() {
+        let own = life(w, sky, bait, DEPTHS[i])
+        if DEPTHS[i] < w.depth && own > best.y {
+            best = vec2(DEPTHS[i], own)
+        }
+    }
+    best
+}
+
+/// The change that would help most, or zero when patience is enough. To turn
+/// a wheel is cheaper than to change the bait, and that than to wait.
+pub fn advice(w: Water, sky: Sky, bait: usize, depth: f32) -> i32 {
+    let own = life(w, sky, bait, depth)
+    if own > 0.5 {
+        return 0
+    }
+    let level = best_depth(w, sky, bait)
+    if level.y > max(own * 1.6, 0.25) {
+        return if level.x > depth {
+            DEEPER
+        } else {
+            SHALLOWER
+        }
+    }
+    for i in 0usize..BAITS {
+        if i != SPOON && best_depth(w, sky, i).y > max(own * 2.0, 0.4) {
+            return OTHER_BAIT
+        }
+    }
+    let mut best = max(own * 1.5, 0.2)
+    let mut told = ELSEWHERE
+    let hours = [5.5, 13.0, 18.8, 23.5]
+    for i in 0usize..4usize {
+        let other = best_depth(w, Sky { hour: hours[i], ..sky }, bait).y
+        if other > best {
+            best = other
+            told = [DAWN, DAY, DUSK, NIGHT][i]
+        }
+    }
+    told
+}
+
+test "advice names the change that helps" {
+    let lake = Water { depth: 14.0, weed: 0.0, lap: 0.0, cover: 0.0, fen: 0.0, own: 0 }
+    assert advice(lake, Sky { hour: 23.5, storm: 0.0 }, GRUB, 13.0) == SHALLOWER
+    assert advice(lake, Sky { hour: 6.0, storm: 0.0 }, GRUB, 0.3) == DEEPER
+    assert advice(lake, Sky { hour: 13.0, storm: 0.0 }, GRUB, 0.3) == DAWN
+    let pool = Water { depth: 0.25, ..lake }
+    assert advice(pool, Sky { hour: 13.0, storm: 0.0 }, LIVE, 0.2) == ELSEWHERE
+}

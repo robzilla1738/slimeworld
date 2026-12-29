@@ -1,0 +1,749 @@
+//! The bodies of eleven fish. One skin runs from the lips to the root of the
+//! tail over nine stations, and every fin is a fan of rays that stands on it.
+//! The same fish swims, hangs heavy in the hand and lies on a board.
+
+use crate.mesh.{Mesh, vertex, cell}
+
+use crate.rod.species.{
+    MINNOW,
+    PERCH,
+    GRAYLING,
+    TROUT,
+    CHAR,
+    WHITEFISH,
+    TENCH,
+    PIKE,
+    BURBOT,
+    CAVE_CHAR,
+    VEIL_CHAR,
+}
+
+/// The surface of a kind is this number and its own.
+pub const SKIN: f32 = 70.0
+
+/// What a vertex belongs to, as the shader reads it from the tint.
+const BODY: f32 = 0.0
+
+const BACK_FIN: f32 = 1.0
+
+const TAIL: f32 = 2.0
+
+const LOW_FIN: f32 = 3.0
+
+const FAT_FIN: f32 = 4.0
+
+const EYE: f32 = 5.0
+
+/// How a fish lies in space, and how it moves.
+@copy
+pub struct Pose {
+    /// Where the point at `pivot` of its length is.
+    pub at: vec3,
+    /// 0 at the lips, 1 at the root of the tail.
+    pub pivot: f32,
+    pub front: vec3,
+    pub up: vec3,
+    /// Metres from the lips to the tips of the tail.
+    pub length: f32,
+    /// How stout it is for its length, about 1.
+    pub girth: f32,
+    /// Phase and strength of the wave that runs down its body.
+    pub beat: f32,
+    pub power: f32,
+    /// Bend to its right side and downwards over the whole body, in radians.
+    pub curl: f32,
+    pub sag: f32,
+    /// How far its fins stand off, from 0 to 1.
+    pub flare: f32,
+    /// Added to the surface number, for a fish in the hand.
+    pub held: f32,
+}
+
+pub fn rest(at: vec3, front: vec3, up: vec3, length: f32) -> Pose {
+    Pose {
+        at,
+        pivot: 0.4,
+        front,
+        up,
+        length,
+        girth: 1.0,
+        beat: 0.0,
+        power: 0.0,
+        curl: 0.0,
+        sag: 0.0,
+        flare: 0.6,
+        held: 0.0,
+    }
+}
+
+const STATIONS: [f32; 9] = [0.0, 0.035, 0.1, 0.21, 0.38, 0.58, 0.77, 0.92, 1.0]
+
+/// Height, depth and half width at `s`, smooth over the stations.
+fn section(trunk: [vec3; 9], s: f32) -> vec3 {
+    let mut k = 0usize
+    while k < 7usize && s > STATIONS[k + 1usize] {
+        k += 1usize
+    }
+    let a = STATIONS[k]
+    let b = STATIONS[k + 1usize]
+    let t = (s - a) / (b - a)
+    let before = if k > 0usize {
+        (trunk[k + 1usize] - trunk[k - 1usize]) * ((b - a) / (b - STATIONS[k - 1usize]))
+    } else {
+        trunk[1usize] - trunk[0usize]
+    }
+    let after = if k < 7usize {
+        (trunk[k + 2usize] - trunk[k]) * ((b - a) / (STATIONS[k + 2usize] - a))
+    } else {
+        trunk[8usize] - trunk[7usize]
+    }
+    let t2 = t * t
+    let t3 = t2 * t
+    // The snout closes in a round front.
+    let nose = sqrt(1.0 - pow(1.0 - min(s / 0.026, 1.0), 2.0))
+    (trunk[k] * (2.0 * t3 - 3.0 * t2 + 1.0) + before * (t3 - 2.0 * t2 + t) + trunk[k + 1usize] * (3.0 * t2 - 2.0 * t3) + after * (t3 - t2)) * (0.001 * nose)
+}
+
+/// A fin along the body. Heights and lengths are parts of the body length.
+@copy
+struct Fin {
+    from: f32,
+    to: f32,
+    /// Where it stands: 0 along the back, 1 along the belly, and between them
+    /// one on each side.
+    seat: f32,
+    /// Its height at the front, at a third, at two thirds and at the end.
+    crest: vec4,
+    /// How far the rays lean back at the front and at the end.
+    lean: vec2,
+    part: f32,
+}
+
+const NONE: Fin = Fin {
+    from: 0.0,
+    to: 0.0,
+    seat: 0.0,
+    crest: vec4(0.0),
+    lean: vec2(0.0),
+    part: 0.0,
+}
+
+const BREAST: Fin = Fin {
+    from: 0.225,
+    to: 0.255,
+    seat: 0.74,
+    crest: vec4(0.09, 0.145, 0.13, 0.07),
+    lean: vec2(1.1, 2.3),
+    part: LOW_FIN,
+}
+
+const BELLY: Fin = Fin {
+    from: 0.525,
+    to: 0.56,
+    seat: 0.87,
+    crest: vec4(0.09, 0.115, 0.1, 0.055),
+    lean: vec2(1.0, 2.2),
+    part: LOW_FIN,
+}
+
+const VENT: Fin = Fin {
+    from: 0.745,
+    to: 0.845,
+    seat: 1.0,
+    crest: vec4(0.1, 0.118, 0.086, 0.045),
+    lean: vec2(0.75, 1.5),
+    part: LOW_FIN,
+}
+
+const FAT: Fin = Fin {
+    from: 0.83,
+    to: 0.865,
+    seat: 0.0,
+    crest: vec4(0.022, 0.045, 0.046, 0.024),
+    lean: vec2(1.7, 2.6),
+    part: FAT_FIN,
+}
+
+const SAIL: Fin = Fin {
+    from: 0.43,
+    to: 0.575,
+    seat: 0.0,
+    crest: vec4(0.09, 0.128, 0.1, 0.06),
+    lean: vec2(0.5, 1.4),
+    part: BACK_FIN,
+}
+
+/// What sets the body of one kind apart from another's.
+@copy
+struct Build {
+    /// Height above the spine, depth below it and half the width at each
+    /// station, in thousandths of the length from the lips to the root of the
+    /// tail.
+    trunk: [vec3; 9],
+    /// On the back, behind it, under the tail, then the pairs at the breast
+    /// and at the belly.
+    fins: [Fin; 5],
+    /// Length, half the spread of the tips, how deep the fork is, and how full
+    /// the corners are.
+    tail: vec4,
+    /// Where the eye sits, how high on the head, and how large.
+    eye: vec3,
+}
+
+const SALMONID: Build = Build {
+    trunk: [vec3(24.0, 27.0, 25.0), vec3(40.0, 41.0, 37.0), vec3(64.0, 61.0, 52.0), vec3(97.0, 88.0, 65.0), vec3(114.0, 112.0, 72.0), vec3(96.0, 97.0, 57.0), vec3(60.0, 58.0, 33.0), vec3(40.0, 39.0, 18.0), vec3(47.0, 45.0, 9.0)],
+    fins: [SAIL, FAT, VENT, BREAST, BELLY],
+    tail: vec4(0.175, 0.13, 0.24, 0.05),
+    eye: vec3(0.09, 0.35, 0.0175),
+}
+
+const SMALL: Build = Build {
+    trunk: [vec3(24.0, 22.0, 24.0), vec3(38.0, 34.0, 34.0), vec3(61.0, 52.0, 50.0), vec3(85.0, 78.0, 62.0), vec3(96.0, 98.0, 65.0), vec3(80.0, 84.0, 52.0), vec3(54.0, 52.0, 33.0), vec3(38.0, 36.0, 18.0), vec3(42.0, 40.0, 10.0)],
+    fins: [Fin {
+        from: 0.52,
+        to: 0.61,
+        seat: 0.0,
+        crest: vec4(0.07, 0.135, 0.12, 0.06),
+        lean: vec2(0.5, 1.5),
+        part: BACK_FIN,
+    }, NONE, Fin {
+        from: 0.68,
+        to: 0.77,
+        seat: 1.0,
+        crest: vec4(0.07, 0.12, 0.1, 0.05),
+        lean: vec2(0.6, 1.5),
+        part: LOW_FIN,
+    }, BREAST, BELLY],
+    tail: vec4(0.19, 0.12, 0.42, 0.0),
+    eye: vec3(0.082, 0.37, 0.026),
+}
+
+const HUMPED: Build = Build {
+    trunk: [vec3(20.0, 24.0, 24.0), vec3(38.0, 45.0, 40.0), vec3(72.0, 76.0, 58.0), vec3(136.0, 108.0, 71.0), vec3(165.0, 125.0, 76.0), vec3(126.0, 112.0, 60.0), vec3(68.0, 62.0, 36.0), vec3(42.0, 38.0, 20.0), vec3(48.0, 44.0, 10.0)],
+    fins: [Fin {
+        from: 0.29,
+        to: 0.6,
+        seat: 0.0,
+        crest: vec4(0.07, 0.17, 0.135, 0.03),
+        lean: vec2(0.35, 0.9),
+        part: BACK_FIN,
+    }, Fin {
+        from: 0.625,
+        to: 0.8,
+        seat: 0.0,
+        crest: vec4(0.085, 0.118, 0.095, 0.045),
+        lean: vec2(0.45, 1.3),
+        part: BACK_FIN,
+    }, Fin {
+        from: 0.7,
+        to: 0.82,
+        seat: 1.0,
+        crest: vec4(0.09, 0.125, 0.1, 0.045),
+        lean: vec2(0.6, 1.5),
+        part: LOW_FIN,
+    }, BREAST, Fin {
+        from: 0.31,
+        to: 0.345,
+        seat: 0.9,
+        crest: vec4(0.1, 0.145, 0.12, 0.06),
+        lean: vec2(1.0, 2.1),
+        part: LOW_FIN,
+    }],
+    tail: vec4(0.19, 0.125, 0.22, 0.1),
+    eye: vec3(0.098, 0.34, 0.023),
+}
+
+const SAILED: Build = Build {
+    trunk: [vec3(19.0, 15.0, 18.0), vec3(35.0, 28.0, 29.0), vec3(62.0, 48.0, 43.0), vec3(97.0, 76.0, 57.0), vec3(113.0, 95.0, 62.0), vec3(94.0, 86.0, 50.0), vec3(56.0, 53.0, 29.0), vec3(35.0, 34.0, 15.0), vec3(41.0, 39.0, 8.0)],
+    fins: [Fin {
+        from: 0.335,
+        to: 0.6,
+        seat: 0.0,
+        crest: vec4(0.09, 0.148, 0.205, 0.19),
+        lean: vec2(0.35, 1.25),
+        part: BACK_FIN,
+    }, FAT, VENT, BREAST, BELLY],
+    tail: vec4(0.2, 0.145, 0.46, 0.0),
+    eye: vec3(0.088, 0.36, 0.023),
+}
+
+const SILVER: Build = Build {
+    trunk: [vec3(18.0, 16.0, 18.0), vec3(31.0, 29.0, 28.0), vec3(57.0, 49.0, 41.0), vec3(101.0, 88.0, 56.0), vec3(126.0, 112.0, 64.0), vec3(99.0, 95.0, 50.0), vec3(54.0, 53.0, 28.0), vec3(33.0, 32.0, 14.0), vec3(39.0, 38.0, 8.0)],
+    fins: [Fin {
+        from: 0.44,
+        to: 0.555,
+        seat: 0.0,
+        crest: vec4(0.1, 0.142, 0.095, 0.045),
+        lean: vec2(0.6, 1.3),
+        part: BACK_FIN,
+    }, FAT, VENT, BREAST, BELLY],
+    tail: vec4(0.2, 0.145, 0.5, 0.0),
+    eye: vec3(0.083, 0.36, 0.021),
+}
+
+const STOUT: Build = Build {
+    trunk: [vec3(27.0, 27.0, 29.0), vec3(48.0, 46.0, 45.0), vec3(88.0, 70.0, 64.0), vec3(133.0, 106.0, 83.0), vec3(156.0, 132.0, 90.0), vec3(132.0, 122.0, 74.0), vec3(90.0, 86.0, 48.0), vec3(70.0, 66.0, 28.0), vec3(70.0, 67.0, 14.0)],
+    fins: [Fin {
+        from: 0.45,
+        to: 0.615,
+        seat: 0.0,
+        crest: vec4(0.1, 0.172, 0.172, 0.1),
+        lean: vec2(0.3, 1.0),
+        part: BACK_FIN,
+    }, NONE, Fin {
+        from: 0.72,
+        to: 0.82,
+        seat: 1.0,
+        crest: vec4(0.09, 0.14, 0.135, 0.075),
+        lean: vec2(0.4, 1.2),
+        part: LOW_FIN,
+    }, BREAST, Fin {
+        from: 0.45,
+        to: 0.49,
+        seat: 0.87,
+        crest: vec4(0.11, 0.165, 0.155, 0.08),
+        lean: vec2(1.0, 2.0),
+        part: LOW_FIN,
+    }],
+    tail: vec4(0.19, 0.12, -0.06, 0.5),
+    eye: vec3(0.092, 0.35, 0.013),
+}
+
+const ARROW: Build = Build {
+    trunk: [vec3(10.0, 17.0, 30.0), vec3(13.0, 23.0, 36.0), vec3(25.0, 35.0, 42.0), vec3(53.0, 56.0, 53.0), vec3(74.0, 78.0, 62.0), vec3(76.0, 80.0, 60.0), vec3(66.0, 66.0, 46.0), vec3(34.0, 34.0, 21.0), vec3(37.0, 36.0, 10.0)],
+    fins: [Fin {
+        from: 0.765,
+        to: 0.885,
+        seat: 0.0,
+        crest: vec4(0.075, 0.12, 0.115, 0.055),
+        lean: vec2(0.4, 1.2),
+        part: BACK_FIN,
+    }, NONE, Fin {
+        from: 0.785,
+        to: 0.885,
+        seat: 1.0,
+        crest: vec4(0.07, 0.112, 0.105, 0.05),
+        lean: vec2(0.4, 1.2),
+        part: LOW_FIN,
+    }, Fin {
+        from: 0.285,
+        to: 0.31,
+        seat: 0.8,
+        crest: vec4(0.07, 0.105, 0.095, 0.05),
+        lean: vec2(1.1, 2.2),
+        part: LOW_FIN,
+    }, Fin {
+        from: 0.545,
+        to: 0.575,
+        seat: 0.88,
+        crest: vec4(0.07, 0.1, 0.09, 0.05),
+        lean: vec2(1.0, 2.2),
+        part: LOW_FIN,
+    }],
+    tail: vec4(0.165, 0.118, 0.34, 0.1),
+    eye: vec3(0.128, 0.27, 0.013),
+}
+
+const EEL: Build = Build {
+    trunk: [vec3(17.0, 20.0, 46.0), vec3(28.0, 30.0, 66.0), vec3(48.0, 46.0, 88.0), vec3(68.0, 74.0, 90.0), vec3(71.0, 87.0, 74.0), vec3(60.0, 60.0, 47.0), vec3(45.0, 44.0, 27.0), vec3(27.0, 27.0, 14.0), vec3(18.0, 18.0, 8.0)],
+    fins: [Fin {
+        from: 0.36,
+        to: 0.43,
+        seat: 0.0,
+        crest: vec4(0.035, 0.06, 0.055, 0.02),
+        lean: vec2(0.6, 1.4),
+        part: BACK_FIN,
+    }, Fin {
+        from: 0.45,
+        to: 0.97,
+        seat: 0.0,
+        crest: vec4(0.045, 0.062, 0.066, 0.05),
+        lean: vec2(0.7, 1.6),
+        part: BACK_FIN,
+    }, Fin {
+        from: 0.53,
+        to: 0.965,
+        seat: 1.0,
+        crest: vec4(0.04, 0.055, 0.058, 0.045),
+        lean: vec2(0.7, 1.6),
+        part: LOW_FIN,
+    }, Fin {
+        from: 0.24,
+        to: 0.27,
+        seat: 0.66,
+        crest: vec4(0.07, 0.115, 0.115, 0.07),
+        lean: vec2(1.0, 2.1),
+        part: LOW_FIN,
+    }, Fin {
+        from: 0.2,
+        to: 0.215,
+        seat: 0.92,
+        crest: vec4(0.1, 0.09, 0.055, 0.03),
+        lean: vec2(1.1, 1.9),
+        part: LOW_FIN,
+    }],
+    tail: vec4(0.1, 0.052, -0.5, 0.9),
+    eye: vec3(0.072, 0.24, 0.011),
+}
+
+fn build(id: i32) -> Build {
+    match id {
+        MINNOW => SMALL,
+        PERCH => HUMPED,
+        GRAYLING => SAILED,
+        WHITEFISH => SILVER,
+        TENCH => STOUT,
+        PIKE => ARROW,
+        BURBOT => EEL,
+        TROUT => Build { tail: vec4(0.165, 0.128, 0.06, 0.15), ..SALMONID },
+        VEIL_CHAR => Build { eye: vec3(0.088, 0.35, 0.021), ..SALMONID },
+        _ => SALMONID,
+    }
+}
+
+/// A place on the bent spine and the axes there.
+@copy
+struct Bone {
+    p: vec3,
+    front: vec3,
+    up: vec3,
+    side: vec3,
+}
+
+const JOINTS: usize = 24
+
+/// The spine from the lips to the root of the tail, and one joint beyond it
+/// for the tail itself.
+fn spine(a: Pose, body: f32) -> [Bone; 26] {
+    let side = cross(a.front, a.up)
+    let none = Bone { p: vec3(0.0), front: a.front, up: a.up, side }
+    let mut bones = [none; 26]
+    let step = body / JOINTS.to_f32()
+    let mut p = vec3(0.0)
+    for i in 0usize..JOINTS + 2usize {
+        let s = i.to_f32() / JOINTS.to_f32()
+        // The wave starts behind the gills and grows towards the tail.
+        let swell = 0.06 + 0.94 * s * s
+        let turn = a.curl * (s - 0.35) + a.power * swell * (a.beat - 5.1 * s).sin()
+        let dip = a.sag * s
+        let level = a.front * turn.cos() - side * turn.sin()
+        let front = level * dip.cos() + a.up * dip.sin()
+        let up = a.up * dip.cos() - level * dip.sin()
+        bones[i] = Bone { p, front, up, side: cross(front, up) }
+        p -= front * step
+    }
+    let seat = clamp(a.pivot, 0.0, 1.0) * JOINTS.to_f32()
+    let k = min(seat.trunc_i32().to_usize(), JOINTS - 1usize)
+    let anchor = bones[k].p + (bones[k + 1usize].p - bones[k].p) * (seat - k.to_f32())
+    for i in 0usize..bones.len() {
+        bones[i].p += a.at - anchor
+    }
+    bones
+}
+
+fn bone(bones: [Bone; 26], s: f32) -> Bone {
+    let seat = clamp(s, 0.0, 1.04) * JOINTS.to_f32()
+    let k = seat.trunc_i32().to_usize()
+    let t = seat - k.to_f32()
+    let a = bones[k]
+    let b = bones[k + 1usize]
+    Bone {
+        p: a.p + (b.p - a.p) * t,
+        front: a.front + (b.front - a.front) * t,
+        up: a.up + (b.up - a.up) * t,
+        side: a.side + (b.side - a.side) * t,
+    }
+}
+
+/// A point on the skin at `s`, `seat` of the way from the back to the belly,
+/// on the right side or the left.
+fn skin(b: Bone, r: vec3, seat: f32, hand: f32) -> vec3 {
+    let a = seat * 3.14159265
+    let c = a.cos()
+    let high = if c > 0.0 {
+        r.x
+    } else {
+        r.y
+    }
+    b.p + b.up * (high * c) + b.side * (hand * r.z * pow(max(a.sin(), 0.0), 0.86))
+}
+
+/// `detail` is 2 in the hand, 1 near in the water and 0 far away.
+pub fn fish(mut v: [f32], mut ids: [u32], mut m: Mesh, id: i32, a: Pose, detail: i32) {
+    let own = build(id)
+    let form = own.trunk
+    let body = a.length / (1.0 + own.tail.x)
+    let bones = spine(a, body)
+    let kind = SKIN + id.to_f32() + a.held
+    let rings = [8usize, 14usize, 34usize][detail.to_usize()]
+    let sides = [8usize, 12usize, 24usize][detail.to_usize()]
+    let first = m.vertex
+    let mut last = vec3(0.0)
+    let mut before = 0.0
+    for i in 0usize..rings + 1usize {
+        // More rings about the head, where the shape turns quickest.
+        let t = i.to_f32() / rings.to_f32()
+        let s = max(t * (0.25 + 0.75 * t) * (1.0 + 0.3 * t * (1.0 - t)), 0.0001)
+        let b = bone(bones, s)
+        let r = section(form, s) * (body * a.girth)
+        let slope = (r.x + r.y + r.z - last.x - last.y - last.z) / (3.0 * body * max(s - before, 0.001))
+        last = r
+        before = s
+        for j in 0usize..sides + 1usize {
+            let round = j.to_f32() * 2.0 / sides.to_f32()
+            let hand = if round > 1.0 {
+                -1.0
+            } else {
+                1.0
+            }
+            let seat = if round > 1.0 {
+                2.0 - round
+            } else {
+                round
+            }
+            let turn = seat * 3.14159265
+            let n = b.side * (hand * turn.sin() * (r.x + r.y) * 0.5) + b.up * (turn.cos() * r.z)
+            let normal = (n.normalize() + b.front * clamp(slope, -0.4, 3.0)).normalize()
+            vertex(mut v, mut m, skin(b, r, seat, hand), normal, vec4(kind, BODY, s, seat))
+            if i < rings && j < sides {
+                cell(mut ids, mut m, first + i * (sides + 1usize) + j, sides + 1usize)
+            }
+        }
+    }
+    let rays = [3usize, 5usize, 10usize][detail.to_usize()]
+    for k in 0usize..own.fins.len() {
+        let f = own.fins[k]
+        if f.crest.y == 0.0 {
+            continue
+        }
+        let paired = f.seat > 0.0 && f.seat < 1.0
+        blade(mut v, mut ids, mut m, form, bones, f, a, body, kind, rays * if f.to - f.from > 0.2 {
+            3usize
+        } else {
+            1usize
+        }, 1.0)
+        if paired {
+            blade(mut v, mut ids, mut m, form, bones, f, a, body, kind, rays, -1.0)
+        }
+    }
+    rudder(mut v, mut ids, mut m, form, bones, own.tail, a, body, kind, rays)
+    if detail > 0 {
+        eye(mut v, mut ids, mut m, own.eye, form, bones, a, body, kind, detail, 1.0)
+        eye(mut v, mut ids, mut m, own.eye, form, bones, a, body, kind, detail, -1.0)
+    }
+    if detail == 2 && (id == BURBOT || id == TENCH) {
+        barbel(mut v, mut ids, mut m, id, form, bones, a, body, kind)
+    }
+}
+
+fn crest(c: vec4, t: f32) -> f32 {
+    let u = t * 3.0
+    let k = min(u, 2.0).floor()
+    let w = u - k
+    let ease = w * w * (3.0 - 2.0 * w)
+    let from = if k == 0.0 {
+        c.x
+    } else if k == 1.0 {
+        c.y
+    } else {
+        c.z
+    }
+    let to = if k == 0.0 {
+        c.y
+    } else if k == 1.0 {
+        c.z
+    } else {
+        c.w
+    }
+    from + (to - from) * ease
+}
+
+// One fin: rays along its foot, each a little curved back.
+fn blade(mut v: [f32], mut ids: [u32], mut m: Mesh, form: [vec3; 9], bones: [Bone; 26], f: Fin, a: Pose, body: f32, kind: f32, rays: usize, hand: f32) {
+    let first = m.vertex
+    let paired = f.seat > 0.0 && f.seat < 1.0
+    // The first fin of a perch is held up by spines, and the web sags between.
+    let sting = kind % 200.0 == SKIN + 1.0 && f.from < 0.3 && f.seat == 0.0
+    for i in 0usize..rays + 1usize {
+        let t = i.to_f32() / rays.to_f32()
+        let s = f.from + (f.to - f.from) * t
+        let b = bone(bones, s)
+        let r = section(form, s) * (body * a.girth * 0.93)
+        let foot = skin(b, r, f.seat, hand)
+        let out = if paired {
+            // Folded against the flank, or held out like a hand.
+            let open = 0.25 + 0.75 * a.flare
+            (b.side * (hand * open) - b.up * (0.85 - 0.3 * open)).normalize()
+        } else {
+            b.up * (1.0 - 2.0 * f.seat)
+        }
+        let lean = f.lean.x + (f.lean.y - f.lean.x) * t + if paired {
+            0.5 * (1.0 - a.flare)
+        } else {
+            0.6 * (1.0 - a.flare)
+        }
+        let ray = (out - b.front * lean).normalize()
+        let gap = i % 2usize == 1usize
+        let high = crest(f.crest, t) * body * if sting && gap {
+            0.8
+        } else if gap {
+            0.965
+        } else {
+            1.0
+        }
+        // The soft tips trail behind the beat of the body.
+        let trail = b.side * (a.power * 0.3 * (a.beat - 5.1 * s - 0.9).sin())
+        let face = cross(ray, b.front).normalize()
+        for j in 0usize..3usize {
+            let q = j.to_f32() * 0.5
+            let p = foot + (ray - b.front * (0.16 * q) + trail * q) * (high * q)
+            vertex(mut v, mut m, p, face, vec4(kind, f.part, t, q))
+            if i < rays && j < 2usize {
+                cell(mut ids, mut m, first + i * 3usize + j, 3usize)
+            }
+        }
+    }
+}
+
+// The tail: a fan from the root, forked or round.
+fn rudder(mut v: [f32], mut ids: [u32], mut m: Mesh, form: [vec3; 9], bones: [Bone; 26], shape: vec4, a: Pose, body: f32, kind: f32, rays: usize) {
+    let first = m.vertex
+    let b = bone(bones, 0.985)
+    let r = section(form, 1.0) * (body * a.girth)
+    let count = rays * 2usize
+    let whip = a.power * 1.25 * (a.beat - 5.1 - 0.8).sin() + a.curl * 0.3
+    let spread = shape.y * (0.62 + 0.38 * a.flare)
+    for i in 0usize..count + 1usize {
+        let y = i.to_f32() * 2.0 / count.to_f32() - 1.0
+        let edge = y * y
+        let long = shape.x * (1.0 - shape.z * (1.0 - edge) - shape.w * 0.42 * edge * edge)
+        let half = if y > 0.0 {
+            r.x
+        } else {
+            r.y
+        }
+        let foot = b.p + b.up * (y * half * 0.94)
+        let tip = b.up * (y * spread) - b.front * long
+        for j in 0usize..4usize {
+            let q = j.to_f32() / 3.0
+            let bow = b.side * (whip * long * q * q)
+            let p = foot + (tip - b.up * (y * half * 0.94 / body)) * (q * body) + bow * body - b.up * (y * 0.012 * body * q * (1.0 - q))
+            vertex(mut v, mut m, p, b.side, vec4(kind, TAIL, y * 0.5 + 0.5, q))
+            if i < count && j < 3usize {
+                cell(mut ids, mut m, first + i * 4usize + j, 4usize)
+            }
+        }
+    }
+}
+
+fn eye(mut v: [f32], mut ids: [u32], mut m: Mesh, place: vec3, form: [vec3; 9], bones: [Bone; 26], a: Pose, body: f32, kind: f32, detail: i32, hand: f32) {
+    let b = bone(bones, place.x)
+    let r = section(form, place.x) * (body * a.girth)
+    let turn = place.y * 3.14159265
+    let n = (b.side * (hand * turn.sin() * (r.x + r.y) * 0.5) + b.up * (turn.cos() * r.z) + b.front * (0.2 * r.z)).normalize()
+    let c = skin(b, r, place.y, hand)
+    let east = cross(b.up, n).normalize()
+    let north = cross(n, east)
+    let size = place.z * body
+    let sides = if detail == 2 {
+        16usize
+    } else {
+        8usize
+    }
+    let first = m.vertex
+    for i in 0usize..sides + 1usize {
+        let t = i.to_f32() * 6.2831853 / sides.to_f32()
+        let arm = east * t.cos() + north * t.sin()
+        for j in 0usize..4usize {
+            let q = j.to_f32() / 3.0
+            let dome = 0.44 * sqrt(max(0.0, 1.0 - 0.94 * q * q)) - 0.14
+            let p = c + arm * (size * q) + n * (size * dome)
+            vertex(mut v, mut m, p, (n + arm * (0.75 * q)).normalize(), vec4(kind, EYE, t / 6.2831853, q))
+            if i < sides && j < 3usize {
+                cell(mut ids, mut m, first + i * 4usize + j, 4usize)
+            }
+        }
+    }
+}
+
+// The single feeler under the chin of a burbot, the short pair of a tench.
+fn barbel(mut v: [f32], mut ids: [u32], mut m: Mesh, id: i32, form: [vec3; 9], bones: [Bone; 26], a: Pose, body: f32, kind: f32) {
+    let (count, seat, long) = if id == BURBOT {
+        (1usize, 1.0, 0.05)
+    } else {
+        (2usize, 0.72, 0.022)
+    }
+    for k in 0usize..count {
+        let hand = 1.0 - 2.0 * k.to_f32()
+        let b = bone(bones, 0.04)
+        let foot = skin(b, section(form, 0.04) * (body * a.girth), seat, hand)
+        let first = m.vertex
+        for i in 0usize..5usize {
+            let q = i.to_f32() * 0.25
+            let p = foot - b.up * (long * body * q) - b.front * (long * body * 0.5 * q * q) + b.side * (hand * long * 0.3 * q * body)
+            let thick = 0.0045 * body * (1.0 - 0.8 * q)
+            for j in 0usize..5usize {
+                let t = j.to_f32() * 1.5707963
+                let n = b.side * t.cos() + b.front * t.sin()
+                vertex(mut v, mut m, p + n * thick, n, vec4(kind, BODY, 0.2, 0.95))
+                if i < 4usize && j < 4usize {
+                    cell(mut ids, mut m, first + i * 5usize + j, 5usize)
+                }
+            }
+        }
+    }
+}
+
+/// Half the thickness at `s` from side to side, and the height there, in
+/// metres: what a hand has to close around.
+pub fn wrist(id: i32, length: f32, girth: f32, s: f32) -> vec2 {
+    let own = build(id)
+    let r = section(own.trunk, s) * (length * girth / (1.0 + own.tail.x))
+    vec2(r.z, r.x + r.y)
+}
+
+test "every fish is whole, bounded and as long as it should be" {
+    let mut v = [0.0; 40000]
+    let mut ids = [0u32; 20000]
+    for id in 0..11 {
+        for detail in 0..3 {
+            let mut m = Mesh { vertex: 0usize, index: 0usize, offset: vec2(0.0), realm: 0 }
+            let a = Pose {
+                power: 0.0,
+                ..rest(vec3(0.0), vec3(0.0, 0.0, -1.0), vec3(0.0, 1.0, 0.0), 0.5),
+            }
+            fish(mut v, mut ids, mut m, id, a, detail)
+            assert m.vertex < [700usize, 900usize, 1700usize][detail.to_usize()]
+            let mut low = vec3(9.0)
+            let mut high = vec3(-9.0)
+            for i in 0usize..m.vertex {
+                let k = i * 10usize
+                let p = vec3(v[k], v[k + 1usize], v[k + 2usize])
+                let n = vec3(v[k + 3usize], v[k + 4usize], v[k + 5usize])
+                assert abs(n.len() - 1.0) < 0.08
+                low = min(low, p)
+                high = max(high, p)
+            }
+            for i in 0usize..m.index {
+                assert ids[i].to_usize() < m.vertex
+            }
+            assert abs(high.z - low.z - 0.5) < 0.03
+            assert high.y - low.y < 0.26 && high.x - low.x < 0.2
+        }
+    }
+}
+
+test "a beating tail swings to both sides and the head stays" {
+    let mut a = rest(vec3(0.0), vec3(0.0, 0.0, -1.0), vec3(0.0, 1.0, 0.0), 0.5)
+    a.power = 0.5
+    let mut left = 0.0
+    let mut right = 0.0
+    for i in 0usize..20usize {
+        a.beat = i.to_f32() * 0.314159
+        let bones = spine(a, 0.42)
+        left = min(left, bones[24].p.x)
+        right = max(right, bones[24].p.x)
+        assert abs(bones[4].p.x) < 0.02
+    }
+    assert left < -0.02 && right > 0.02
+}

@@ -1,0 +1,452 @@
+//! What lives in the waters: where and when it feeds, what it takes, and how
+//! heavy and how long it grows. Both the fish one sees and the fish that bite
+//! are drawn from this table, so what one learns by looking holds.
+
+use crate.valley.{ramp}
+
+pub const MINNOW: i32 = 0
+
+pub const PERCH: i32 = 1
+
+pub const GRAYLING: i32 = 2
+
+pub const TROUT: i32 = 3
+
+pub const CHAR: i32 = 4
+
+pub const WHITEFISH: i32 = 5
+
+pub const TENCH: i32 = 6
+
+pub const PIKE: i32 = 7
+
+pub const BURBOT: i32 = 8
+
+pub const CAVE_CHAR: i32 = 9
+
+pub const VEIL_CHAR: i32 = 10
+
+pub const KINDS: usize = 11
+
+/// Baits in the order of their items.
+pub const WORM: usize = 0
+
+pub const GRUB: usize = 1
+
+pub const FLY: usize = 2
+
+pub const LIVE: usize = 3
+
+pub const SPOON: usize = 4
+
+pub const BAITS: usize = 5
+
+@copy
+pub struct Kind {
+    /// Kilograms: the lightest and heaviest usual fish, a great one, and the
+    /// greatest there is.
+    pub kg: vec4,
+    /// Metres from the lips to the tips of the tail of the greatest.
+    pub length: f32,
+    /// Metres of water over its bed: none at x, most from y to z, none at w.
+    pub bed: vec4,
+    /// Metres below the surface at which it looks for food by day.
+    pub level: vec2,
+    /// How well it likes each bait.
+    pub taste: [f32; 5],
+    /// Seconds in which a strike sets the hook.
+    pub strike: f32,
+    /// How long it fights and how hard for its weight.
+    pub vigour: f32,
+    /// How easily the hook tears out of its mouth.
+    pub soft: f32,
+}
+
+pub fn kind(id: i32) -> Kind {
+    match id {
+        MINNOW => Kind {
+            kg: vec4(0.004, 0.008, 0.011, 0.014),
+            length: 0.11,
+            bed: vec4(0.15, 0.4, 1.6, 2.6),
+            level: vec2(0.2, 1.0),
+            taste: [1.0, 0.2, 0.05, 0.0, 0.0],
+            strike: 0.9,
+            vigour: 0.3,
+            soft: 0.0,
+        },
+        PERCH => Kind {
+            kg: vec4(0.15, 0.5, 1.2, 1.9),
+            length: 0.51,
+            bed: vec4(0.8, 1.6, 5.0, 7.5),
+            level: vec2(1.0, 4.0),
+            taste: [1.0, 0.3, 0.04, 0.35, 0.7],
+            strike: 1.6,
+            vigour: 0.8,
+            soft: 0.2,
+        },
+        GRAYLING => Kind {
+            kg: vec4(0.3, 0.8, 1.3, 1.8),
+            length: 0.57,
+            bed: vec4(0.6, 1.0, 3.4, 4.6),
+            level: vec2(0.0, 2.5),
+            taste: [0.12, 1.0, 0.95, 0.0, 0.04],
+            strike: 0.9,
+            vigour: 1.0,
+            soft: 1.0,
+        },
+        TROUT => Kind {
+            kg: vec4(0.3, 1.2, 4.0, 7.5),
+            length: 0.88,
+            bed: vec4(1.2, 2.2, 8.0, 12.0),
+            level: vec2(1.0, 5.0),
+            taste: [0.7, 0.25, 1.0, 0.7, 0.6],
+            strike: 1.2,
+            vigour: 1.25,
+            soft: 0.3,
+        },
+        CHAR => Kind {
+            kg: vec4(0.4, 1.2, 2.6, 4.2),
+            length: 0.75,
+            bed: vec4(6.0, 9.0, 40.0, 60.0),
+            level: vec2(6.0, 14.0),
+            taste: [0.1, 1.0, 0.08, 0.9, 0.2],
+            strike: 2.0,
+            vigour: 1.2,
+            soft: 0.2,
+        },
+        WHITEFISH => Kind {
+            kg: vec4(0.3, 0.9, 1.6, 2.0),
+            length: 0.58,
+            bed: vec4(3.6, 5.0, 13.0, 40.0),
+            level: vec2(4.0, 9.0),
+            taste: [0.1, 1.0, 0.5, 0.0, 0.0],
+            strike: 1.1,
+            vigour: 0.9,
+            soft: 0.8,
+        },
+        TENCH => Kind {
+            kg: vec4(0.7, 1.6, 2.8, 3.9),
+            length: 0.62,
+            bed: vec4(0.15, 0.3, 2.0, 3.2),
+            level: vec2(0.2, 2.0),
+            taste: [1.0, 0.7, 0.0, 0.0, 0.0],
+            strike: 2.6,
+            vigour: 1.35,
+            soft: 0.0,
+        },
+        PIKE => Kind {
+            kg: vec4(1.5, 4.0, 9.0, 14.5),
+            length: 1.27,
+            bed: vec4(0.7, 1.2, 4.0, 6.0),
+            level: vec2(1.0, 3.0),
+            taste: [0.02, 0.0, 0.0, 1.0, 0.9],
+            strike: 4.0,
+            vigour: 1.1,
+            soft: 0.2,
+        },
+        BURBOT => Kind {
+            kg: vec4(0.5, 1.5, 3.5, 5.5),
+            length: 0.9,
+            bed: vec4(7.0, 9.0, 40.0, 60.0),
+            level: vec2(9.0, 15.0),
+            taste: [0.8, 0.1, 0.0, 1.0, 0.03],
+            strike: 3.5,
+            vigour: 0.7,
+            soft: 0.0,
+        },
+        CAVE_CHAR => Kind {
+            kg: vec4(0.2, 0.6, 0.9, 1.1),
+            length: 0.48,
+            bed: vec4(0.4, 0.9, 40.0, 60.0),
+            level: vec2(1.0, 5.0),
+            taste: [0.2, 1.0, 0.1, 0.0, 0.0],
+            strike: 1.3,
+            vigour: 0.8,
+            soft: 0.3,
+        },
+        _ => Kind {
+            kg: vec4(0.8, 2.2, 4.0, 5.2),
+            length: 0.8,
+            bed: vec4(0.8, 1.6, 40.0, 60.0),
+            level: vec2(0.3, 8.0),
+            taste: [0.0, 0.08, 1.0, 0.2, 0.9],
+            strike: 1.6,
+            vigour: 1.3,
+            soft: 0.3,
+        },
+    }
+}
+
+/// The water at one place.
+@copy
+pub struct Water {
+    /// Metres from the still surface to the bed. Not above zero on land.
+    pub depth: f32,
+    /// From open gravel, 0, to weed and reeds, 1.
+    pub weed: f32,
+    /// How far the waves work on a stony shore.
+    pub lap: f32,
+    /// Posts and sunk wood close by.
+    pub cover: f32,
+    /// The slow channels of the Cedarfen.
+    pub fen: f32,
+    /// The spring under Frostpine, 1, or the lake of the Veil, 2.
+    pub own: i32,
+}
+
+@copy
+pub struct Sky {
+    pub hour: f32,
+    /// Strength of the storm overhead.
+    pub storm: f32,
+}
+
+/// From 0 outside x and w to 1 between y and z.
+fn within(v: vec4, a: f32) -> f32 {
+    ramp(v.x, v.y, a) * ramp(v.w, v.z, a)
+}
+
+/// How near the hour is to another, 1 at it and 0 from `width` hours away.
+fn about(hour: f32, at: f32, width: f32) -> f32 {
+    let d = abs(hour - at)
+    ramp(width, 0.0, min(d, 24.0 - d))
+}
+
+/// Dark from about eight in the evening to four in the morning.
+pub fn dark(hour: f32) -> f32 {
+    max(ramp(18.6, 20.4, hour), ramp(5.4, 3.8, hour))
+}
+
+/// How eagerly a kind feeds at this hour, in this weather.
+pub fn hunger(id: i32, sky: Sky) -> f32 {
+    let h = sky.hour
+    let night = dark(h)
+    let day = 1.0 - night
+    // A few drops and a grey sky: a front that is coming or going.
+    let grey = within(vec4(0.01, 0.12, 0.5, 0.8), sky.storm)
+    let dawn = about(h, 6.4, 1.9)
+    let dusk = about(h, 18.0, 1.9)
+    match id {
+        MINNOW => day * (1.0 - 0.7 * sky.storm),
+        PERCH => day * (0.4 + 0.6 * max(about(h, 8.6, 2.6), about(h, 16.2, 2.8))) * (1.0 - 0.6 * sky.storm),
+        GRAYLING => day * max(within(vec4(7.5, 10.5, 15.0, 17.5), h), 0.85 * grey),
+        TROUT => sat(max(dawn, dusk) + 0.34 * night + 0.5 * grey * day + 0.07 * day),
+        CHAR => sat(max(about(h, 18.8, 2.0), about(h, 5.2, 1.8)) + 0.72 * night),
+        WHITEFISH => sat(dawn + 0.65 * grey * day + 0.55 * dusk + 0.06 * day),
+        TENCH => sat(max(dusk, about(h, 20.0, 2.6)) + 0.45 * night + 0.7 * about(h, 6.6, 2.2)) * ramp(0.7, 0.1, sky.storm),
+        PIKE => day * sat(max(about(h, 9.6, 2.6), about(h, 15.4, 2.8)) + 0.7 * grey + 0.06),
+        BURBOT => sat(0.85 * night + max(0.7 * about(h, 5.0, 1.8), 0.8 * about(h, 19.0, 1.9)) + 0.6 * ramp(0.45, 0.8, sky.storm)),
+        CAVE_CHAR => 0.7,
+        _ => 0.14 + 0.86 * night,
+    }
+}
+
+fn sat(v: f32) -> f32 {
+    clamp(v, 0.0, 1.0)
+}
+
+/// How well a place suits a kind.
+pub fn home(id: i32, w: Water) -> f32 {
+    if (w.own == 1) != (id == CAVE_CHAR) || (w.own == 2) != (id == VEIL_CHAR) {
+        return 0.0
+    }
+    let room = within(kind(id).bed, w.depth)
+    let still = 1.0 - w.fen
+    room * match id {
+        MINNOW => 1.0 - 0.5 * w.fen,
+        PERCH => still * (0.45 + 0.55 * max(w.cover, 0.6 * w.weed)),
+        GRAYLING => still * w.lap,
+        TROUT => still * (1.0 - 0.75 * w.weed),
+        TENCH => w.fen,
+        PIKE => max(w.weed, 0.8 * w.fen),
+        _ => 1.0,
+    }
+}
+
+/// The depths at which a kind looks for food now: from above to below.
+pub fn feeding_level(id: i32, sky: Sky, depth: f32) -> vec2 {
+    let k = kind(id).level
+    let low = about(sky.hour, 18.2, 2.0)
+    let night = dark(sky.hour)
+    let span = match id {
+        // Rises to flies in the dusk, and the char come up in the dark.
+        TROUT => vec2(k.x * (1.0 - low), k.y - 2.0 * low),
+        CHAR => vec2(k.x - 3.6 * night, k.y - 5.0 * night),
+        WHITEFISH => vec2(k.x * (1.0 - low), k.y),
+        TENCH | BURBOT => vec2(depth - 0.7, depth),
+        _ => k,
+    }
+    vec2(min(span.x, depth - 0.3), min(span.y, depth))
+}
+
+/// How well bait hangs in the depths that a kind searches.
+fn reach(id: i32, sky: Sky, depth: f32, bait: f32) -> f32 {
+    let span = feeding_level(id, sky, depth)
+    let miss = max(max(span.x - bait, bait - span.y), 0.0)
+    let ease = 0.35 + 0.16 * bait
+    ramp(ease, ease * 0.2, miss)
+}
+
+/// How likely a kind is to come to this bait here and now, from 0 to 1.
+pub fn chance(id: i32, w: Water, sky: Sky, bait: usize, depth: f32) -> f32 {
+    if w.depth <= 0.0 {
+        return 0.0
+    }
+    home(id, w) * hunger(id, sky) * kind(id).taste[bait] * reach(id, sky, w.depth, depth)
+}
+
+/// Weight of the `luck`th fish of a kind, from two even numbers of 0 to 1. One
+/// in twelve is great, one in a hundred and fifty close to the greatest.
+pub fn weigh(id: i32, luck: f32, spread: f32) -> f32 {
+    let k = kind(id).kg
+    if luck < 0.00667 {
+        k.z + (k.w - k.z) * (0.4 + 0.6 * spread)
+    } else if luck < 0.0833 {
+        k.y + (k.z - k.y) * spread
+    } else {
+        k.x + (k.y - k.x) * spread * (0.6 + 0.4 * spread)
+    }
+}
+
+/// Metres from the lips to the tips of the tail. Heavy fish are also thicker.
+pub fn long(id: i32, kg: f32) -> f32 {
+    let k = kind(id)
+    k.length * pow(kg / k.kg.w, 0.315)
+}
+
+/// Thirty-two steps of size from the lightest to the greatest, and back.
+pub fn size(id: i32, kg: f32) -> i32 {
+    let k = kind(id).kg
+    (sat(sqrt((kg - k.x) / (k.w - k.x))) * 31.0 + 0.5).trunc_i32()
+}
+
+pub fn sized(id: i32, step: i32) -> f32 {
+    let k = kind(id).kg
+    let t = step.to_f32() / 31.0
+    k.x + (k.w - k.x) * t * t
+}
+
+const OPEN: Water = Water { depth: 0.0, weed: 0.0, lap: 0.0, cover: 0.0, fen: 0.0, own: 0 }
+
+/// The water each kind is looked for in, and how deep the bait hangs there.
+pub fn best(id: i32) -> (Water, usize, f32) {
+    match id {
+        MINNOW => (Water { depth: 1.0, ..OPEN }, WORM, 0.5),
+        PERCH => (Water { depth: 3.0, cover: 1.0, ..OPEN }, WORM, 2.0),
+        GRAYLING => (Water { depth: 2.2, lap: 1.0, ..OPEN }, GRUB, 1.5),
+        TROUT => (Water { depth: 5.0, ..OPEN }, WORM, 2.5),
+        CHAR => (Water { depth: 13.0, ..OPEN }, GRUB, 9.0),
+        WHITEFISH => (Water { depth: 8.0, ..OPEN }, GRUB, 6.0),
+        TENCH => (Water { depth: 0.8, fen: 1.0, weed: 0.8, ..OPEN }, WORM, 0.7),
+        PIKE => (Water { depth: 2.6, weed: 1.0, ..OPEN }, LIVE, 1.5),
+        BURBOT => (Water { depth: 13.0, ..OPEN }, LIVE, 13.0),
+        CAVE_CHAR => (Water { depth: 4.0, own: 1, ..OPEN }, GRUB, 2.0),
+        _ => (Water { depth: 6.0, own: 2, ..OPEN }, FLY, 1.0),
+    }
+}
+
+/// The hour of a day, in quarters, at which a kind is likeliest at its place.
+fn peak(id: i32, storm: f32) -> vec2 {
+    let (w, bait, depth) = best(id)
+    let mut top = vec2(0.0)
+    for i in 0usize..96usize {
+        let hour = i.to_f32() * 0.25
+        let c = chance(id, w, Sky { hour, storm }, bait, depth)
+        if c > top.y {
+            top = vec2(hour, c)
+        }
+    }
+    top
+}
+
+test "each kind can be had at its place, at its hour, with its bait" {
+    for i in 0usize..KINDS {
+        let id = i.to_i32()
+        let top = peak(id, 0.0)
+        assert top.y > 0.55
+        let good = match id {
+            MINNOW => top.x > 5.0 && top.x < 18.5,
+            PERCH => top.x > 7.0 && top.x < 18.0,
+            GRAYLING => top.x > 9.0 && top.x < 16.0,
+            TROUT => top.x > 5.0 && top.x < 8.0 || top.x > 17.0 && top.x < 19.0,
+            CHAR | BURBOT => top.x > 18.0 || top.x < 6.0,
+            WHITEFISH => top.x > 5.0 && top.x < 8.0,
+            TENCH => top.x > 17.0 && top.x < 21.5,
+            PIKE => top.x > 8.0 && top.x < 17.0,
+            _ => true,
+        }
+        assert good
+    }
+}
+
+test "over a whole day each kind is taken mostly where, when and with what the table says" {
+    for i in 0usize..KINDS {
+        let id = i.to_i32()
+        let (w, bait, depth) = best(id)
+        let mut own = 0.0
+        let mut elsewhere = 0.0
+        let mut wrong = 0.0
+        for q in 0usize..96usize {
+            let sky = Sky { hour: q.to_f32() * 0.25, storm: 0.0 }
+            own += chance(id, w, sky, bait, depth)
+            for j in 0usize..KINDS {
+                let (other, _, _) = best(j.to_i32())
+                let shared = i == CHAR.to_usize() && j == BURBOT.to_usize() || i == BURBOT.to_usize() && j == CHAR.to_usize()
+                if i != j && !shared {
+                    elsewhere += chance(id, other, sky, bait, min(depth, other.depth)) * 0.1
+                }
+            }
+            let worst = match id {
+                PERCH | PIKE | CHAR | BURBOT => FLY,
+                VEIL_CHAR => WORM,
+                _ => SPOON,
+            }
+            wrong += chance(id, w, sky, worst, depth)
+        }
+        // Out of ninety-six quarters, most kinds feed in a third or less.
+        assert own > 12.0 && own < 72.0
+        assert elsewhere < own * 0.45
+        // Trout look at everything.
+        assert id == TROUT || wrong < own * 0.12
+    }
+}
+
+test "pike sleep at night, trout rise at dusk, and burbot wait for the dark" {
+    let (reeds, _, _) = best(PIKE)
+    assert chance(PIKE, reeds, Sky { hour: 1.0, storm: 0.0 }, LIVE, 1.5) == 0.0
+    let (open, _, _) = best(TROUT)
+    let dusk = Sky { hour: 18.0, storm: 0.0 }
+    let noon = Sky { hour: 12.0, storm: 0.0 }
+    assert chance(TROUT, open, dusk, FLY, 0.0) > 0.8
+    assert chance(TROUT, open, noon, FLY, 0.0) < 0.05
+    let (deep, _, _) = best(BURBOT)
+    assert chance(BURBOT, deep, noon, LIVE, 13.0) < 0.02
+    assert chance(BURBOT, deep, Sky { hour: 23.0, storm: 0.0 }, LIVE, 13.0) > 0.6
+    assert chance(PIKE, reeds, Sky { hour: 12.3, storm: 0.2 }, LIVE, 1.5) > 2.0 * chance(PIKE, reeds, Sky {
+        hour: 12.3,
+        storm: 0.0,
+    }, LIVE, 1.5)
+}
+
+test "weights keep to their bounds and great fish are rare" {
+    for i in 0usize..KINDS {
+        let id = i.to_i32()
+        let k = kind(id).kg
+        let mut great = 0
+        let mut greatest = 0
+        for n in 0usize..3000usize {
+            let kg = weigh(id, (n.to_f32() + 0.5) / 3000.0, (n % 97usize).to_f32() / 96.0)
+            assert kg >= k.x - 0.0001 && kg <= k.w + 0.0001
+            if kg > k.y {
+                great += 1
+            }
+            if kg > k.z {
+                greatest += 1
+            }
+            assert abs(sized(id, size(id, kg)) - kg) < k.w * 0.04 + 0.001
+        }
+        assert great > 220 && great < 262 && greatest == 20
+        assert abs(long(id, k.w) - kind(id).length) < 0.001
+        assert long(id, k.x) < 0.75 * kind(id).length
+    }
+}

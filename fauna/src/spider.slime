@@ -1,0 +1,303 @@
+//! Cave spider. The body is one soft hide. The limbs are what they are in
+//! life: hard tubes, each closed at both ends and hinged inside the next.
+
+use anatomy.{Plan, PROSOMA, ABDOMEN, LEGS, FANG_L, PALP_L}
+
+use anatomy.spider.{limb, SPREAD}
+
+use crate.{Model, Paint, put, triangle, COAT, SHELL}
+
+use crate.flesh.{Flesh, Lobe, add, pair, focus}
+
+use crate.growth.{sweep, eyeball, rigid}
+
+use crate.mottle.{mottle}
+
+use crate.muscle.{muscle}
+
+// Parts of the hide, and the kinds of tube in a limb.
+const CARAPACE: i32 = 0
+
+const STERNUM: i32 = 1
+
+const SAC: i32 = 2
+
+const COXA: i32 = 3
+
+const FEMUR: i32 = 4
+
+const PATELLA: i32 = 5
+
+const TIBIA: i32 = 6
+
+const TARSUS: i32 = 7
+
+const CHELA: i32 = 8
+
+const FLAT: vec3 = vec3(0.0, 1.0, 0.0)
+
+/// The pit in the carapace where the stomach muscles anchor. Every groove
+/// and stripe radiates from it.
+const FOVEA: vec3 = vec3(0.075, 0.398, 0.0)
+
+pub fn build(mut f: Flesh, p: Plan) {
+    f.lo = vec3(-0.68, 0.12, -0.23)
+    f.hi = vec3(0.42, 0.58, 0.23)
+    f.step = 0.009
+    f.yield_ = 0.012
+    focus(mut f, vec3(0.2, 0.28, -0.09), vec3(0.4, 0.44, 0.09), 0.0062)
+    let p2 = [PROSOMA, PROSOMA]
+    let a2 = [ABDOMEN, ABDOMEN]
+    let plate = |l: Lobe| Lobe { axis: FLAT, ..l }
+    // Carapace: a low broad thorax, and a head raised high in front of it.
+    add(mut f, plate(muscle(vec4(0.07, 0.322, 0.0, 0.168), vec4(0.2, 0.332, 0.0, 0.118), p2, 0.5, 0.02, CARAPACE)))
+    add(mut f, muscle(vec4(0.18, 0.342, 0.0, 0.082), vec4(0.288, 0.35, 0.0, 0.079), p2, 0.96, 0.05, CARAPACE))
+    // Mounts of the four great eyes.
+    pair(mut f, muscle(vec4(0.33, 0.378, 0.034, 0.026), vec4(0.345, 0.378, 0.036, 0.022), p2, 1.0, 0.014, CARAPACE))
+    pair(mut f, muscle(vec4(0.27, 0.402, 0.05, 0.026), vec4(0.285, 0.404, 0.054, 0.019), p2, 1.0, 0.014, CARAPACE))
+    // Sternum, lip and the endites that flank the mouth.
+    add(mut f, plate(muscle(vec4(0.075, 0.268, 0.0, 0.085), vec4(0.2, 0.27, 0.0, 0.08), p2, 0.38, 0.02, STERNUM)))
+    pair(mut f, muscle(vec4(0.255, 0.258, 0.05, 0.024), vec4(0.3, 0.235, 0.03, 0.017), p2, 0.9, 0.01, STERNUM))
+    add(mut f, muscle(vec4(0.26, 0.25, 0.0, 0.022), vec4(0.295, 0.238, 0.0, 0.014), p2, 1.0, 0.008, STERNUM))
+    // Grooves and pit.
+    let groove = |a: vec4, b: vec4| Lobe { carve: true, ..muscle(a, b, p2, 1.0, 0.014, CARAPACE) }
+    add(mut f, groove(vec4(FOVEA + vec3(0.02, 0.008, 0.0), 0.009), vec4(FOVEA + vec3(-0.03, 0.004, 0.0), 0.007)))
+    for i in 0usize..4usize {
+        let a = [0.62, 1.2, 1.85, 2.5][i]
+        let rise = [0.012, 0.003, 0.0, 0.0][i]
+        let at = |far: f32, y: f32, r: f32| vec4(FOVEA.x + a.cos() * far, y + rise * far * 8.0, a.sin() * far, r)
+        pair(mut f, groove(at(0.028, 0.405, 0.006), at(0.085, 0.397, 0.009)))
+        pair(mut f, groove(at(0.085, 0.397, 0.009), at(0.135, 0.368, 0.008)))
+    }
+    // The waist is no thicker than a thumb.
+    add(mut f, muscle(vec4(-0.03, 0.312, 0.0, 0.026), vec4(-0.11, 0.325, 0.0, 0.028), [PROSOMA, ABDOMEN], 1.0, 0.014, SAC))
+    // Abdomen, broadest behind the middle and overhanging the waist.
+    add(mut f, plate(muscle(vec4(-0.225, 0.352, 0.0, 0.125), vec4(-0.33, 0.362, 0.0, 0.17), a2, 0.92, 0.05, SAC)))
+    add(mut f, plate(muscle(vec4(-0.33, 0.362, 0.0, 0.17), vec4(-0.44, 0.36, 0.0, 0.172), a2, 0.92, 0.07, SAC)))
+    add(mut f, muscle(vec4(-0.45, 0.35, 0.0, 0.14), vec4(-0.595, 0.318, 0.0, 0.052), a2, 1.0, 0.12, SAC))
+}
+
+const BLACK: vec3 = vec3(0.013, 0.012, 0.0115)
+
+const UMBER: vec3 = vec3(0.07, 0.0615, 0.052)
+
+const DUST: vec3 = vec3(0.31, 0.275, 0.222)
+
+const RUST: vec3 = vec3(0.09, 0.05, 0.034)
+
+fn velvet(color: vec3, length: f32, lay: vec3) -> Paint {
+    Paint { color, length, lay, kind: COAT }
+}
+
+fn carapace(p: vec3, n: vec3) -> Paint {
+    let q = p - FOVEA
+    let far = vec2(q.x, q.z).len()
+    let a = atan2(abs(q.z), q.x)
+    // A dusty stripe down the middle and another round the rim, with dark
+    // rays between them.
+    let middle = smoothstep(0.034, 0.014, abs(q.z) + 0.008 * mottle(p, 0.02)) * smoothstep(-0.09, 0.0, q.x)
+    let rim = smoothstep(0.118, 0.142, abs(p.z) * 0.9 + max(0.0, -q.x) * 0.7) * smoothstep(0.29, 0.31, p.y)
+    let rays = smoothstep(0.35, 0.9, abs(sin(a * 3.7 + 0.35))) * smoothstep(0.02, 0.06, far)
+    let base = mix(BLACK * 1.6, UMBER, rays * 0.8 + 0.25 * mottle(p, 0.012))
+    let front = smoothstep(0.32, 0.36, p.x)
+    let color = mix(mix(base, DUST * 0.85, max(middle * 0.85, rim * 0.6)), UMBER * 1.5, front * 0.7)
+    velvet(color * 1.1, 0.005 + 0.004 * front, vec3(-q.x, -0.02, -q.z) * -0.4 + vec3(-0.1, 0.0, 0.0))
+}
+
+fn sac(p: vec3, n: vec3) -> Paint {
+    let u = (-0.1 - p.x) / 0.52
+    let z = abs(p.z) + 0.012 * (mottle(p, 0.03) - 0.5)
+    let top = smoothstep(0.05, 0.5, n.y)
+    // The heart shows through as a dark spearhead with a pale edge. Behind
+    // it the pattern breaks into chevrons.
+    let spear = 0.045 * sqrt(max(0.0, 1.0 - pow(abs(u - 0.26) / 0.27, 2.0)))
+    let heart = smoothstep(0.006, -0.004, z - spear)
+    let halo = smoothstep(0.026, 0.004, abs(z - spear - 0.011)) * smoothstep(0.62, 0.45, u)
+    let wave = fract(u * 6.6 + z * 7.5)
+    let chevron = smoothstep(0.12, 0.3, wave) * smoothstep(0.62, 0.42, wave) * smoothstep(0.42, 0.55, u) * smoothstep(0.13, 0.05, z)
+    let speck = smoothstep(0.62, 0.8, mottle(p, 0.017))
+    let ground = mix(BLACK * 1.8, UMBER * 1.15, mottle(p + vec3(7.0), 0.045))
+    let flank = mix(ground, DUST * 0.6, speck * 0.55)
+    let back = mix(mix(flank, DUST, max(halo * 0.75, chevron)), mix(BLACK, UMBER * 0.75, smoothstep(0.35, 0.8, mottle(p, 0.013)) * smoothstep(-0.004, -0.026, z - spear)), heart)
+    let under = smoothstep(-0.35, -0.75, n.y)
+    let color = mix(mix(flank, back, top), BLACK, under)
+    velvet(color, 0.011 + 0.005 * smoothstep(0.75, 1.0, u), vec3(-1.0, -0.25, 0.0))
+}
+
+pub fn coat(p: vec3, n: vec3, tag: i32) -> Paint {
+    match tag {
+        SAC => sac(p, n),
+        STERNUM => velvet(BLACK * 1.4, 0.006, vec3(-1.0, 0.0, 0.0)),
+        _ => carapace(p, n),
+    }
+}
+
+// Hair of a limb: `t` runs from its near end to its far end and `up` from
+// the pale underside to the back.
+fn sleeve(part: i32, p: vec3, t: f32, up: f32, along: vec3, n: vec3) -> Paint {
+    let grain = mottle(p, 0.011)
+    let lay = along + n * 0.3
+    let ends = smoothstep(0.24, 0.05, min(t, 1.0 - t))
+    // Hair is short where the segments turn inside each other.
+    let nap = 1.0 - 0.6 * smoothstep(0.12, 0.02, min(t, 1.0 - t))
+    match part {
+        COXA => Paint { kind: SHELL, ..velvet(UMBER * 0.7, 0.0, lay) },
+        FEMUR => {
+            // Dark saddles over the back of the thigh, dusty between.
+            let saddle = smoothstep(0.25, 0.6, sin(t * 19.0 + 0.4) + 0.5 * (grain - 0.5))
+            velvet(mix(mix(DUST * 0.62, UMBER * 0.7, saddle * smoothstep(-0.4, 0.3, up)), BLACK, max(smoothstep(-0.2, -0.7, up) * 0.5, ends * 0.6)), 0.0095 * nap, lay)
+        },
+        PATELLA => velvet(mix(DUST * 0.5, UMBER, smoothstep(0.25, 0.75, t) * 0.8 + 0.3 * (grain - 0.5)), 0.008 * nap, lay),
+        TIBIA => {
+            // Bands of the wolf spider's warning, seen when it rears.
+            let band = max(smoothstep(0.34, 0.22, t), smoothstep(0.72, 0.84, t))
+            velvet(mix(mix(UMBER, DUST * 0.8, smoothstep(0.25, 0.75, mottle(p, 0.019)) * 0.55 + grain * 0.4), BLACK, band * mix(0.55, 0.95, smoothstep(0.2, -0.5, up))), 0.0115 * nap, lay)
+        },
+        TARSUS => velvet(mix(UMBER * 0.75, BLACK, 0.4 + 0.5 * t), mix(0.0115, 0.007, t), lay + vec3(0.0, -0.2, 0.0)),
+        _ => velvet(mix(mix(RUST, UMBER, smoothstep(0.3, -0.3, up) * 0.7), BLACK, smoothstep(0.2, 0.75, t + 0.35 * (grain - 0.5))), 0.01 - 0.005 * t, lay),
+    }
+}
+
+// One hardened segment from a to b, rounded at both ends so it can turn
+// inside its neighbour. `bow` arches it toward `back`.
+fn segment(mut m: Model, bone: usize, part: i32, a: vec4, b: vec4, swell: f32, bow: f32, back: vec3) {
+    let rows = 14usize
+    let sides = 12usize
+    let base = m.vertices.to_u32()
+    let run = b.xyz - a.xyz
+    let long = run.len()
+    let along = run / long
+    let side = cross(along, back).normalize()
+    let up = cross(side, along)
+    let girth = |s: f32| {
+        let t = clamp(s / long, 0.0, 1.0)
+        let r = mix(a.w, b.w, t) + swell * 4.0 * t * (1.0 - t)
+        let end = clamp(min(s, long - s) / (0.55 * r), 0.0, 1.0)
+        r * sqrt(max(0.0, end * (2.0 - end)))
+    }
+    for i in 0usize..rows + 1usize {
+        let t = 0.5 - 0.5 * cos(3.1415927 * i.to_f32() / rows.to_f32())
+        let s = t * long
+        let r = girth(s)
+        let taper = clamp((girth(s + 0.0015) - girth(s - 0.0015)) / 0.003, -3.0, 3.0)
+        let heart = a.xyz + run * t + up * (bow * 4.0 * t * (1.0 - t))
+        for k in 0usize..sides {
+            let turn = k.to_f32() * 6.2831853 / sides.to_f32()
+            let out = side * turn.cos() + up * turn.sin()
+            let n = (out - along * taper).normalize()
+            let p = heart + out * r
+            put(mut m, p, n, rigid(bone), vec4(1.0, 0.0, 0.0, 0.0), 0.86 + 0.14 * turn.sin(), sleeve(part, p, t, turn.sin(), along, n))
+            if i > 0usize {
+                let at = base + (i * sides).to_u32()
+                let old = at - sides.to_u32()
+                let j = ((k + 1usize) % sides).to_u32()
+                let k = k.to_u32()
+                triangle(mut m, at + k, old + j, old + k)
+                triangle(mut m, at + k, at + j, old + j)
+            }
+        }
+    }
+}
+
+const HARD: Paint = Paint {
+    color: vec3(0.009, 0.007, 0.006),
+    length: 0.0,
+    lay: vec3(0.0, 1.0, 0.0),
+    kind: 5.0,
+}
+
+fn spine(mut m: Model, bone: usize, root: vec3, lean: vec3, long: f32) {
+    sweep(mut m, bone, [vec4(root, 0.0024), vec4(root + lean * (long * 0.5), 0.0017), vec4(root + lean * long, 0.0)], 4usize, 1usize, 0.0, HARD)
+}
+
+fn leg(mut m: Model, leg: usize) {
+    let i = leg / 2usize
+    let s = (leg % 2usize).to_f32() * 2.0 - 1.0
+    let at = limb(leg)
+    let bone = LEGS + leg * 4usize
+    let out = vec3(SPREAD[i].cos(), 0.0, SPREAD[i].sin() * s)
+    let side = vec3(-out.z, 0.0, out.x)
+    // Hind legs are the stoutest, the third pair the lightest.
+    let k = [1.24, 1.18, 1.1, 1.28][i]
+    let w = |p: vec3, r: f32| vec4(p, r * k)
+    let socket = vec3(at[0].x * 0.72 + 0.12 * 0.28, 0.272, at[0].z * 0.52)
+    let patella = mix(at[1], at[2], 0.33)
+    segment(mut m, PROSOMA, COXA, w(socket, 0.032), w(at[0] - out * 0.012, 0.037), 0.004, 0.0, FLAT)
+    segment(mut m, bone, FEMUR, w(at[0] - out * 0.024 - vec3(0.0, 0.004, 0.0), 0.031), w(at[1], 0.027), 0.0085, 0.012, FLAT)
+    segment(mut m, bone + 1usize, PATELLA, w(at[1] - (at[2] - at[1]).normalize() * 0.02 + vec3(0.0, 0.002, 0.0), 0.0245), w(patella, 0.0225), 0.003, 0.006, FLAT)
+    segment(mut m, bone + 1usize, TIBIA, w(patella - (at[2] - at[1]).normalize() * 0.016, 0.0225), w(at[2], 0.0185), 0.0035, 0.004, FLAT)
+    segment(mut m, bone + 2usize, TARSUS, w(at[2] - (at[3] - at[2]).normalize() * 0.014, 0.019), w(at[3], 0.0135), 0.001, -0.004, FLAT)
+    segment(mut m, bone + 3usize, TARSUS, w(at[3] - (at[4] - at[3]).normalize() * 0.009, 0.0132), w(mix(at[3], at[4], 0.94) + vec3(0.0, 0.006, 0.0), 0.0095), 0.001, 0.003, FLAT)
+    // Paired spines stand off the shin and the metatarsus, a few on the thigh.
+    for n in 0usize..14usize {
+        let q = n.to_f32()
+        let hand = (n % 2usize).to_f32() * 2.0 - 1.0
+        let link = if n < 4usize {
+            0usize
+        } else if n < 9usize {
+            1usize
+        } else {
+            2usize
+        }
+        let t = if n < 4usize {
+            0.3 + q * 0.17
+        } else if n < 9usize {
+            0.42 + (q - 4.0) * 0.115
+        } else {
+            0.12 + (q - 9.0) * 0.18
+        }
+        let along = (at[link + 1usize] - at[link]).normalize()
+        let up = cross(side, along) * sign(cross(side, along).y)
+        let face = if n < 4usize {
+            0.75
+        } else {
+            -0.45
+        }
+        let away = (side * hand + up * face).normalize()
+        let radius = [0.034, 0.02, 0.0145][link] * k
+        spine(mut m, bone + link, mix(at[link], at[link + 1usize], t) + away * radius, (away + along * 0.8).normalize(), 0.052 - 0.004 * link.to_f32())
+    }
+    for hand in 0usize..2usize {
+        let z = side * (hand.to_f32() * 2.0 - 1.0)
+        let root = mix(at[3], at[4], 0.93) + z * 0.0045 + vec3(0.0, 0.005, 0.0)
+        sweep(mut m, bone + 3usize, [vec4(root, 0.0032), vec4(root + out * 0.013 + z * 0.002 + vec3(0.0, 0.003, 0.0), 0.0026), vec4(root + out * 0.021 + z * 0.003 - vec3(0.0, 0.006, 0.0), 0.0)], 5usize, 2usize, 0.0, HARD)
+    }
+}
+
+// Chelicera with its fang half drawn, and the palp beside it.
+fn mouth(mut m: Model, p: Plan, side: usize) {
+    let s = side.to_f32() * 2.0 - 1.0
+    let v = |x: f32, y: f32, z: f32, r: f32| vec4(x, y, z * s, r)
+    let fang = FANG_L + side
+    segment(mut m, fang, CHELA, v(0.318, 0.328, 0.037, 0.034), v(0.38, 0.17, 0.045, 0.0255), 0.0095, 0.018, vec3(1.0, 0.3, 0.0))
+    sweep(mut m, fang, [v(0.38, 0.186, 0.05, 0.0145), v(0.394, 0.156, 0.056, 0.0125), v(0.392, 0.122, 0.048, 0.0085), v(0.372, 0.096, 0.03, 0.0)], 9usize, 4usize, 0.0, HARD)
+    let palp = PALP_L + side
+    let root = p.joint[palp]
+    let joint = [v(root.x, root.y, 0.082, 0.021), v(0.4, 0.33, 0.135, 0.0185), v(0.452, 0.318, 0.14, 0.018), v(0.52, 0.24, 0.13, 0.0155), v(0.56, 0.15, 0.118, 0.013)]
+    for i in 0usize..4usize {
+        let part = [PATELLA, PATELLA, TIBIA, TARSUS][i]
+        segment(mut m, palp, part, joint[i], joint[i + 1usize], 0.003, 0.004, FLAT)
+    }
+}
+
+pub fn finish(mut m: Model, p: Plan) {
+    for i in 0usize..8usize {
+        leg(mut m, i)
+    }
+    let glass = vec3(0.007, 0.0055, 0.005)
+    for side in 0usize..2usize {
+        let s = side.to_f32() * 2.0 - 1.0
+        mouth(mut m, p, side)
+        // Two great eyes forward, two on the corners of the head, and a row
+        // of four small ones above the jaws.
+        eyeball(mut m, PROSOMA, vec3(0.348, 0.38, 0.035 * s), 0.0245, vec3(1.0, 0.12, 0.22 * s), glass)
+        eyeball(mut m, PROSOMA, vec3(0.281, 0.413, 0.057 * s), 0.0205, vec3(0.1, 0.62, 0.8 * s), glass)
+        eyeball(mut m, PROSOMA, vec3(0.362, 0.341, 0.0125 * s), 0.0095, vec3(1.0, 0.0, 0.1 * s), glass)
+        eyeball(mut m, PROSOMA, vec3(0.355, 0.339, 0.037 * s), 0.0085, vec3(1.0, -0.05, 0.35 * s), glass)
+        // Spinnerets.
+        for i in 0usize..2usize {
+            let k = i.to_f32()
+            segment(mut m, ABDOMEN, CHELA, vec4(-0.615, 0.318 - 0.022 * k, 0.017 * s, 0.013), vec4(-0.672 + 0.014 * k, 0.314 - 0.034 * k, 0.024 * s, 0.0075), 0.0, 0.0, FLAT)
+        }
+    }
+}

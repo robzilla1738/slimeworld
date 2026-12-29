@@ -1,40 +1,18 @@
 //! Metric height field, nested mountain grids, and tileable material grain.
 
-use sandbox.{Tree, ground, Game, Block, climate}
+use sandbox.{Tree, ground, Game, climate}
 
-pub fn hash(key: u32) -> f32 {
-    let x = (key ^ key >> 16u32).wrapping_mul(0x7feb352du32)
-    let y = (x ^ x >> 15u32).wrapping_mul(0x846ca68bu32)
-    ((y ^ y >> 16u32) >> 8u32).to_f32() * 0.000000059604645
-}
+use sandbox.build.{place}
 
-fn lattice(x: i32, z: i32, mask: u32) -> f32 {
-    let a = (x + 65536).to_u32() & mask
-    let b = (z + 65536).to_u32() & mask
-    hash(a.wrapping_mul(45721u32) ^ b.wrapping_mul(296791u32))
-}
+use sandbox.catalogue.{LANTERN, PIER_DECK, PIER_POST}
 
-fn smooth(t: f32) -> f32 {
-    t * t * (3.0 - 2.0 * t)
-}
+use sandbox.journal.{clear}
 
-pub fn ramp(a: f32, b: f32, t: f32) -> f32 {
-    smooth(clamp((t - a) / (b - a), 0.0, 1.0))
-}
+use sandbox.piece.{corner, key, look, LIT}
 
-fn noise(p: vec2, mask: u32) -> f32 {
-    let x = p.x.floor().trunc_i32()
-    let z = p.y.floor().trunc_i32()
-    let u = smooth(p.x - x.to_f32())
-    let v = smooth(p.y - z.to_f32())
-    let a = mix(lattice(x, z, mask), lattice(x + 1, z, mask), u)
-    let b = mix(lattice(x, z + 1, mask), lattice(x + 1, z + 1, mask), u)
-    mix(a, b, v)
-}
+use sandbox.nature.{lattice, noise, smooth}
 
-pub fn field(p: vec2) -> f32 {
-    noise(p, 65535u32)
-}
+pub use sandbox.nature.{field, hash, ramp}
 
 fn ridge_noise(p: vec2) -> f32 {
     abs(field(p) - 0.5) * 2.0
@@ -206,9 +184,8 @@ fn grid_point(i: usize) -> vec2 {
 pub fn migrate_regions(mut g: Game, mut h: [f32]) {
     let old_floor = ground(h, g.eye.x, g.eye.z)
     let mut weight = [1.0; 2401]
-    for j in 0usize..g.count.to_usize() {
-        let b = g.blocks[j]
-        let p = (vec2(b.x.to_f32(), b.z.to_f32()) + vec2(192.5)) * 0.125
+    for j in 0usize..g.pieces.count {
+        let p = (corner(g.pieces.cells[j]).xz + vec2(192.5)) * 0.125
         for k in 0usize..64usize {
             let x = p.x.floor().trunc_i32() + (k % 8usize).to_i32() - 3
             let z = p.y.floor().trunc_i32() + (k / 8usize).to_i32() - 3
@@ -306,16 +283,19 @@ pub fn populate(mut heights: [f32], mut trees: [Tree]) -> usize {
     count
 }
 
-fn set(mut g: Game, x: i32, y: i32, z: i32, k: i32) {
-    g.blocks[g.count.to_usize()] = Block { x: x, y: y, z: z, kind: k }
-    g.count += 1
+fn set(mut g: Game, x: i32, y: i32, z: i32, id: i32) {
+    let _ = place(mut g, key(x, y, z), look(id, 0, 0, 0) | if id == LANTERN {
+        LIT
+    } else {
+        0u32
+    })
 }
 
 pub fn pier(mut g: Game, h: [f32]) {
     for i in 0usize..13usize {
         let z = -8 - i.to_i32()
-        set(mut g, -7, 0, z, 3)
-        set(mut g, -6, 0, z, 3)
+        set(mut g, -7, 0, z, PIER_DECK)
+        set(mut g, -6, 0, z, PIER_DECK)
         if i % 4usize != 0usize {
             continue
         }
@@ -323,14 +303,18 @@ pub fn pier(mut g: Game, h: [f32]) {
             let x = -8 + j.to_i32() * 3
             let mut y = ground(h, x.to_f32() + 0.5, z.to_f32() + 0.5).floor().trunc_i32()
             while y <= 1 {
-                set(mut g, x, y, z, 2);
+                set(mut g, x, y, z, PIER_POST);
                 y += 1
             }
             if i == 12usize {
-                set(mut g, x, 2, z, 7)
+                set(mut g, x, 2, z, LANTERN)
             }
         }
     }
+    // The pier was here first: nothing has been changed yet and nothing can
+    // be taken back.
+    clear(mut g.journal)
+    g.revision = 0
 }
 
 fn byte(v: f32) -> u32 {

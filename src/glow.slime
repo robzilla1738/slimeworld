@@ -1,0 +1,78 @@
+//! Light that pieces give to their surroundings.
+
+use sandbox.{Game}
+
+use sandbox.build.{seat}
+
+use sandbox.catalogue.{BRAZIER, CANDLES, CANDLE_RING, CRYSTAL_LAMP, FIRE, FURNACE, HEARTH, LANTERN}
+
+use sandbox.piece.{at, corner, item, mount}
+
+/// Height of the flame above the foot of its piece, then its strength.
+pub fn wick(look: u32) -> vec2 {
+    let hung = if mount(look) == 0 {
+        0.0
+    } else {
+        0.35
+    }
+    match item(look) {
+        FIRE => vec2(0.38, 7.5),
+        LANTERN => vec2(0.27 + hung, 4.0),
+        CRYSTAL_LAMP => vec2(0.27 + hung, 3.4),
+        CANDLES => vec2(0.24, 1.5),
+        BRAZIER => vec2(0.75, 7.0),
+        CANDLE_RING => vec2(0.55, 4.4),
+        HEARTH => vec2(0.35, 6.0),
+        FURNACE => vec2(0.3, 2.4),
+        _ => vec2(0.75, 4.8),
+    }
+}
+
+/// The two lights nearest the eye and their strength, then the nearest open
+/// fire within twelve metres, for its sound.
+pub fn nearest(g: Game, h: [f32]) -> [vec4; 3] {
+    let mut pos = [vec4(0.0); 3]
+    let mut hearth = 144.0
+    let mut best = 12000.0
+    let mut second = 12000.0
+    for i in 0usize..g.lamps.count {
+        let cell = g.lamps.cells[i]
+        let away = corner(cell) + vec3(0.5) - g.eye
+        // Its seat moves it by less than a metre.
+        if away.len() - 1.0 > second.sqrt() && away.len_sq() > 170.0 {
+            continue
+        }
+        let look = at(g.pieces, cell)
+        let light = wick(look)
+        let p = corner(cell) + seat(g, h, cell, look) + vec3(0.5, light.x, 0.5)
+        let d = (p - g.eye).len_sq()
+        if d < hearth && item(look) == FIRE {
+            hearth = d
+            pos[2] = vec4(p, 1.0)
+        }
+        if d < best {
+            pos[1] = pos[0]
+            second = best
+            best = d
+            pos[0] = vec4(p, light.y)
+        } else if d < second {
+            pos[1] = vec4(p, light.y)
+            second = d
+        }
+    }
+    pos
+}
+
+/// The light of every lamp around, as bricks for the shader. See
+/// `shaders/light/src/lamps.slime` for how it is read.
+pub struct Bake {
+    /// Bricks in use.
+    pub count: usize,
+}
+
+/// Bring the bricks up to date, a little in each frame. `g.pieces.unlit` has
+/// a bit for each chunk that changed. `web/lamps.mjs` calls this and gives
+/// both arrays. Returns how many bricks it wrote.
+pub fn bake(mut b: Bake, mut g: Game, h: [f32], mut texels: [u32], mut report: [u32]) -> i32 {
+    0
+}

@@ -1,0 +1,102 @@
+//! What the water is like at a place: how deep, over weed or stones, by posts,
+//! in the fen, in the spring under Frostpine or in the lake of the Veil.
+
+use sandbox.{biome, ground, level, swell, Game}
+
+use sandbox.game.{vertex}
+
+use sandbox.piece.{at, key}
+
+use sandbox.volume.{natural}
+
+use crate.rod.species.{Water}
+
+use crate.valley.{field, ramp}
+
+/// Where there is no water.
+const LAND: Water = Water { depth: 0.0, weed: 0.0, lap: 0.0, cover: 0.0, fen: 0.0, own: 0 }
+
+const SPRING: vec2 = vec2(-137.0, -151.0)
+
+/// Height of the still water that one looks down on from here, or far below
+/// everything where there is none.
+pub fn still(g: Game, h: [f32], p: vec3) -> f32 {
+    level(g, h, p)
+}
+
+/// Height of the moving surface.
+pub fn surface(rest: f32, p: vec2, time: f32, gust: f32) -> f32 {
+    rest + swell(p, time, gust)
+}
+
+/// The bed under still water at `rest`.
+pub fn bed(h: [f32], p: vec2, rest: f32) -> f32 {
+    if rest > 1.0 {
+        let q = clamp(p, vec2(-191.0), vec2(191.0))
+        natural(h, vertex(q.x.floor().trunc_i32(), q.y.floor().trunc_i32())).x
+    } else {
+        ground(h, p.x, p.y)
+    }
+}
+
+/// Metres of water at a point. Not above zero on land and outside the map.
+pub fn depth(h: [f32], p: vec2, rest: f32) -> f32 {
+    if max(abs(p.x), abs(p.y)) > 190.0 || rest > 1.0 && (p - SPRING).len() > 9.0 {
+        return -1.0
+    }
+    rest - bed(h, p, rest)
+}
+
+/// Everything about the water at one place, for the table of the fish.
+pub fn water(g: Game, h: [f32], p: vec2, rest: f32) -> Water {
+    let deep = depth(h, p, rest)
+    if deep <= 0.05 {
+        return LAND
+    }
+    if rest > 1.0 {
+        return Water { depth: deep, own: 1, ..LAND }
+    }
+    if g.realm == 2 {
+        return Water { depth: deep, own: 2, ..LAND }
+    }
+    let far = p + g.offset
+    let fen = if biome(far) == 5 {
+        1.0
+    } else {
+        0.0
+    }
+    // In the first valley weed fills the west bay and the waves work on the
+    // north shore. Elsewhere each bay is one or the other.
+    let bay = field(far * 0.013 + vec2(3.7, 9.1))
+    let valley = g.region_x == 0 && g.region_z == 0
+    let weed = if valley {
+        ramp(-52.0, -66.0, p.x)
+    } else {
+        ramp(0.5, 0.62, bay)
+    }
+    let lap = if valley {
+        ramp(-146.0, -158.0, p.y)
+    } else {
+        ramp(0.46, 0.34, bay)
+    }
+    Water { depth: deep, weed: max(weed, fen), lap, cover: cover(g, p), fen, own: 0 }
+}
+
+/// Whether posts or walls stand in the water within three metres.
+fn cover(g: Game, p: vec2) -> f32 {
+    if g.pieces.count == 0usize {
+        return 0.0
+    }
+    let x = p.x.floor().trunc_i32()
+    let z = p.y.floor().trunc_i32()
+    for u in x - 3..x + 4 {
+        for w in z - 3..z + 4 {
+            for y in -2..1 {
+                if at(g.pieces, key(u, y, w)) != 0u32 {
+                    return 1.0
+                }
+            }
+        }
+    }
+    0.0
+}

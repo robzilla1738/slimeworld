@@ -1,0 +1,411 @@
+//! The fight between a fish and a rod. The rod is a spring, the line has a
+//! strength, and the fish has a weight, a temper and only so much breath. It
+//! runs and rests, and tires by what it pulls against. Line gives way when it
+//! is wound against a run, and a hook falls out when the line hangs slack.
+
+use crate.rod.habitat.{depth, surface}
+
+use crate.rod.shoal.{specimen, Fish}
+
+use crate.rod.species.{
+    kind,
+    long,
+    BURBOT,
+    CHAR,
+    CAVE_CHAR,
+    GRAYLING,
+    PERCH,
+    PIKE,
+    TENCH,
+    TROUT,
+    VEIL_CHAR,
+    WHITEFISH,
+}
+
+use crate.valley.{hash, ramp}
+
+/// A rod, its line and its reel.
+@copy
+pub struct Tackle {
+    /// Kilograms at which the line parts.
+    pub strength: f32,
+    /// Metres that the tip gives at that pull.
+    pub give: f32,
+    /// Metres of line wound in a second. A pole has no reel: one lifts it.
+    pub wind: f32,
+    pub reel: bool,
+    /// Kilograms at which the reel lets line go.
+    pub drag: f32,
+}
+
+/// The two rods one can make.
+pub const REEL: Tackle = Tackle { strength: 6.0, give: 1.1, wind: 1.2, reel: true, drag: 2.7 }
+
+pub const POLE: Tackle = Tackle { strength: 2.0, give: 1.3, wind: 0.6, reel: false, drag: 2.0 }
+
+@copy
+pub struct Hands {
+    pub wind: bool,
+    pub loose: bool,
+    /// How far the rod is laid over to the right, from -1 to 1.
+    pub lean: f32,
+}
+
+@copy
+pub struct Fight {
+    /// Metres of line out.
+    pub out: f32,
+    /// Kilograms on the line.
+    pub pull: f32,
+    /// Breath left, from 1 to 0.
+    pub breath: f32,
+    /// Seconds left of the run, or of the rest when negative.
+    pub run: f32,
+    pub way: vec3,
+    pub speed: vec3,
+    /// How long the line has been over its strength, and how long slack.
+    pub strain: f32,
+    pub slack: f32,
+    /// How fast line leaves the reel, in metres per second.
+    pub slip: f32,
+    /// Shakes of the head, from 1 to 0.
+    pub shake: f32,
+    pub leaps: i32,
+    /// It came through the surface in this step.
+    pub burst: bool,
+    pub time: f32,
+    seed: u32,
+}
+
+pub const ON: i32 = 0
+
+/// The line parted.
+pub const BROKE: i32 = 1
+
+/// The hook fell out.
+pub const OFF: i32 = 2
+
+pub fn begin(f: Fish, tip: vec3) -> Fight {
+    let leaps = match f.kind {
+        TROUT => 2 + (hash(f.seed) * 2.0).trunc_i32(),
+        VEIL_CHAR | PIKE => 1,
+        _ => 0,
+    }
+    Fight {
+        out: (f.at - tip).len(),
+        pull: 0.0,
+        breath: 1.0,
+        run: 1.6 + 1.4 * hash(f.seed + 1u32),
+        way: vec3(f.face.x, -0.2, f.face.y),
+        speed: vec3(f.face.x, 0.0, f.face.y) * 0.6,
+        strain: 0.0,
+        slack: 0.0,
+        slip: 0.0,
+        shake: 0.0,
+        leaps,
+        burst: false,
+        time: 0.0,
+        seed: f.seed,
+    }
+}
+
+/// The most a fish of this weight can pull, in kilograms.
+pub fn might(id: i32, kg: f32) -> f32 {
+    1.1 * pow(kg, 0.75) * (0.7 + 0.3 * kind(id).vigour)
+}
+
+/// Seconds against full pressure after which it has no breath left.
+fn stamina(id: i32, kg: f32) -> f32 {
+    kind(id).vigour * (3.0 + 11.0 * pow(kg, 0.9))
+}
+
+/// How it runs: how deep it bores, how fast it is, and how it swerves.
+fn temper(id: i32) -> vec3 {
+    match id {
+        TROUT => vec3(-0.1, 3.6, 0.7),
+        PIKE => vec3(-0.12, 4.2, 0.5),
+        PERCH => vec3(-0.5, 1.7, 1.0),
+        GRAYLING => vec3(0.12, 2.0, 1.1),
+        CHAR => vec3(-0.75, 2.2, 0.9),
+        TENCH => vec3(-0.35, 1.4, 0.5),
+        BURBOT => vec3(-0.8, 1.0, 0.3),
+        VEIL_CHAR => vec3(-0.15, 3.4, 1.0),
+        CAVE_CHAR => vec3(-0.3, 2.4, 1.2),
+        WHITEFISH => vec3(-0.2, 2.4, 0.9),
+        _ => vec3(-0.1, 1.2, 1.0),
+    }
+}
+
+fn draw(mut s: Fight) -> f32 {
+    s.seed = s.seed.wrapping_add(7u32)
+    hash(s.seed)
+}
+
+/// Choose where the next run goes.
+fn turn(mut s: Fight, f: Fish, away: vec2, lean: f32) {
+    let own = temper(f.kind)
+    let a = (draw(mut s) - 0.5) * 2.4 * own.z
+    // A rod laid over turns the head of the fish to that side.
+    let side = vec2(-away.y, away.x)
+    let way = away * a.cos() + side * (a.sin() + 0.8 * lean)
+    let dive = own.x + 0.3 * (draw(mut s) - 0.5)
+    s.way = vec3(way.x, dive, way.y).normalize()
+}
+
+/// One frame of the fight. It moves the fish and tells how it stands.
+pub fn step(mut s: Fight, mut f: Fish, h: [f32], tip: vec3, gear: Tackle, hands: Hands, rest: f32, time: f32, gust: f32, dt: f32) -> i32 {
+    let size = long(f.kind, f.kg)
+    let top = temper(f.kind).y * (0.6 + 0.55 * size)
+    let mass = 1.35 * f.kg + 0.06
+    s.burst = false
+    s.slip = 0.0
+    s.shake = max(0.0, s.shake - dt * 0.7)
+    let away = f.at.xz - tip.xz
+    let flat = if away.len() > 0.1 {
+        away / away.len()
+    } else {
+        f.face
+    }
+    if s.time == 0.0 {
+        turn(mut s, f, flat, hands.lean)
+    }
+    s.time += dt
+    if s.run > 0.0 {
+        s.run -= dt
+        if s.run <= 0.0 {
+            // The less breath, the longer it rests.
+            s.run = -(1.2 + 2.6 * draw(mut s) + 2.4 * (1.0 - s.breath))
+            if draw(mut s) < 0.5 {
+                s.shake = 1.0
+            }
+        }
+    } else {
+        s.run += dt
+        if s.run >= 0.0 {
+            s.run = 1.0 + 2.4 * draw(mut s) * (0.35 + 0.65 * s.breath)
+            turn(mut s, f, flat, hands.lean)
+        }
+    }
+    let running = s.run > 0.0
+    let full = might(f.kind, f.kg)
+    let effort = full * (0.3 + 0.7 * s.breath) * if running {
+        1.0
+    } else {
+        0.24
+    }
+    let still = depth(h, f.at.xz, rest)
+    let steps = (dt / 0.006).ceil().trunc_i32().to_usize()
+    let part = dt / steps.to_f32()
+    let mut lost = ON
+    let mut risk = 0.0
+    for i in 0usize..steps {
+        let line = tip - f.at
+        let far = max(line.len(), 0.01)
+        let mut stretch = far - s.out
+        if hands.loose {
+            // Nothing holds the reel but a thumb. A pole is only lowered.
+            let free = if gear.reel {
+                0.05
+            } else {
+                0.35
+            }
+            let more = max(0.0, stretch - free * gear.give) + 0.25 * part
+            s.out += more
+            s.slip = max(s.slip, more / part)
+            stretch = far - s.out
+        } else if hands.wind {
+            // The harder it pulls, the slower the crank turns.
+            let load = s.pull / (gear.strength * 0.92)
+            s.out -= gear.wind * max(0.0, 1.0 - load * load) * part
+            stretch = far - s.out
+        } else if gear.reel {
+            let hold = gear.drag / gear.strength * gear.give
+            if stretch > hold {
+                s.slip = max(s.slip, (stretch - hold) / part)
+                s.out += stretch - hold
+                stretch = hold
+            }
+        }
+        s.out = max(s.out, 1.0)
+        s.pull = clamp(stretch / gear.give, 0.0, 1.7) * gear.strength
+        let high = surface(rest, f.at.xz, time, gust)
+        let airborne = f.at.y > high
+        let mut force = line / far * (s.pull * 9.8 / mass)
+        if airborne {
+            force.y -= 9.8
+        } else {
+            force += s.way * (effort * 9.8 / mass)
+            // It cannot be dragged faster than the water lets it.
+            let drag = full * 9.8 / (mass * top * top)
+            s.speed = s.speed / (1.0 + (drag * s.speed.len() + 0.5) * part)
+        }
+        s.speed += force * part
+        let next = f.at + s.speed * part
+        if depth(h, next.xz, rest) > 0.12 + 0.2 * size {
+            f.at = next
+        } else {
+            f.at.y = next.y
+            s.speed = vec3(s.speed.x * -0.2, s.speed.y, s.speed.z * -0.2)
+            s.way = vec3(-flat.x, s.way.y, -flat.y)
+        }
+        if s.pull >= gear.strength {
+            s.strain += part
+        } else {
+            s.strain = max(0.0, s.strain - part * 1.5)
+        }
+        if stretch < -0.3 {
+            s.slack += part
+        } else {
+            s.slack = max(0.0, s.slack - part * 4.0)
+        }
+        if airborne && s.pull > gear.strength * 0.4 {
+            risk += part * 0.55
+        }
+    }
+    if s.strain > 0.6 {
+        lost = BROKE
+    }
+    // A slack line lets a shaken hook fall, sooner from a soft mouth.
+    let soft = kind(f.kind).soft
+    if s.slack > 1.5 {
+        risk += dt * (0.16 + 0.3 * soft + 0.3 * s.shake)
+    }
+    if soft > 0.6 && s.pull > gear.strength * 0.8 {
+        risk += dt * 0.35
+    }
+    if risk > 0.0 && draw(mut s) < risk {
+        lost = OFF
+    }
+    s.breath = max(0.0, s.breath - dt / stamina(f.kind, f.kg) * (0.12 + 1.15 * min(1.2, s.pull / full)) * (1.0 + 0.3 * abs(hands.lean)))
+    // Keep it off the bed and, unless it leaps, under the surface.
+    let high = surface(rest, f.at.xz, time, gust) - 0.03 - 0.09 * size
+    let floor = rest - max(still, 0.15) + 0.05 + 0.1 * size
+    if f.at.y > high {
+        let leaping = running && s.leaps > 0 && s.breath > 0.2 && s.breath < 0.93
+        if leaping && s.speed.y < 1.0 {
+            s.leaps -= 1
+            s.speed = vec3(s.way.x * 1.6, 3.1 + 0.9 * hash(s.seed), s.way.z * 1.6)
+            s.burst = true
+        } else if s.speed.y > -1.0 && f.at.y < high + 0.12 || f.at.y < high + 0.02 {
+            f.at.y = min(f.at.y, max(high, floor))
+            s.speed.y = min(s.speed.y, 0.0)
+        }
+    } else if running && s.leaps > 0 && s.breath < 0.85 && s.breath > 0.2 && s.run < 0.8 {
+        // On its way up, before it comes through.
+        s.way.y = 0.9
+    }
+    f.at.y = max(f.at.y, min(floor, high))
+    let swift = s.speed.xz.len()
+    let head = if swift > 0.35 && running {
+        s.speed.xz / swift
+    } else {
+        // Worn out, it comes in with its head to the rod.
+        let blend = ramp(0.5, 0.1, s.breath)
+        s.way.xz * (1.0 - blend) - flat * blend
+    }
+    let long = max(head.len(), 0.001)
+    let turn = f.face + (head / long - f.face) * min(1.0, dt * 6.0)
+    let cross = f.face.x * turn.y - f.face.y * turn.x
+    f.bend += (clamp(cross / max(dt, 0.001) * 0.35, -1.0, 1.0) - f.bend) * min(1.0, dt * 8.0)
+    f.face = turn / max(turn.len(), 0.001)
+    f.speed = swift
+    f.rise = s.speed.y
+    f.beat = (f.beat + dt * (5.0 + if running {
+        17.0 * (0.4 + 0.6 * s.breath)
+    } else {
+        2.0
+    } / (0.5 + size))) % 6.2831853
+    lost
+}
+
+/// Whether it can be lifted out, or taken hold of at the bank.
+pub fn beaten(s: Fight, f: Fish, tip: vec3, eye: vec3, foot: f32, rest: f32) -> bool {
+    let near = (f.at.xz - eye.xz).len()
+    if f.kg < 0.1 {
+        return s.time > 0.7 && near < 12.0
+    }
+    if s.breath > 0.24 || f.at.y < rest - 1.6 {
+        return false
+    }
+    if f.kg <= 2.5 {
+        near < 3.4
+    } else {
+        near < 3.0 && foot - rest < 1.25
+    }
+}
+
+/// What a trial ends with when the fish is landed, and when it never ends.
+const LANDED: i32 = 9
+
+const ENDLESS: i32 = 8
+
+/// Fight a fish of this kind and weight over deep water, by a rule for the
+/// hands. Returns how it ended and after how long.
+fn duel(id: i32, kg: f32, gear: Tackle, seed: u32, rule: i32) -> (i32, f32) {
+    let h = [-14.0; 148225]
+    let mut f = specimen(id, kg, vec3(0.0, -1.5, -12.0), seed)
+    let tip = vec3(0.0, 2.6, -1.4)
+    let eye = vec3(0.0, 1.7, 0.0)
+    let mut s = begin(f, tip)
+    let mut time = 0.0
+    while time < 400.0 {
+        time += 1.0 / 60.0
+        let running = s.run > 0.0
+        let hands = match rule {
+            // Wind whatever happens.
+            0 => Hands { wind: true, loose: false, lean: 0.0 },
+            // Wind while it rests, hold while it runs, give line before it
+            // breaks.
+            1 => Hands {
+                wind: s.pull < gear.strength * if running {
+                    0.25
+                } else {
+                    0.8
+                },
+                loose: s.pull > gear.strength * 0.88,
+                lean: 0.0,
+            },
+            // Never hold on to it.
+            _ => Hands { wind: false, loose: true, lean: 0.0 },
+        }
+        let end = step(mut s, mut f, h, tip, gear, hands, 0.0, time, 0.0, 1.0 / 60.0)
+        if end != ON {
+            return (end, time)
+        }
+        if beaten(s, f, tip, eye, 0.2, 0.0) {
+            return (LANDED, time)
+        }
+    }
+    (ENDLESS, time)
+}
+
+test "patience lands every kind on the reel rod, and in a fitting time" {
+    for i in 0usize..11usize {
+        let id = i.to_i32()
+        let k = kind(id)
+        let (end, small) = duel(id, k.kg.x, REEL, 911u32, 1)
+        let (last, great) = duel(id, k.kg.z, REEL, 1822u32, 1)
+        assert end == LANDED && last == LANDED
+        assert small < 28.0 && great < 160.0 && small < great + 1.0
+    }
+    let (_, trout) = duel(TROUT, 2.0, REEL, 5u32, 1)
+    let (_, pike) = duel(PIKE, 9.0, REEL, 5u32, 1)
+    assert trout > 12.0 && trout < 36.0
+    assert pike > 80.0 && pike < 150.0
+}
+
+test "force breaks the line on a strong fish and lands a small one" {
+    let (perch, _) = duel(PERCH, 0.3, POLE, 3u32, 0)
+    let (trout, _) = duel(TROUT, 2.0, POLE, 3u32, 0)
+    let (pike, _) = duel(PIKE, 9.0, REEL, 3u32, 0)
+    assert perch == LANDED && trout == BROKE && pike == BROKE
+}
+
+test "a line that is never held tight lands nothing" {
+    for id in 1..11 {
+        for k in 0u32..3u32 {
+            let (end, _) = duel(id, kind(id).kg.y, REEL, k * 31u32, 2)
+            assert end != LANDED
+        }
+    }
+}
