@@ -3,7 +3,7 @@
 
 use crate.mesh.{Mesh, vertex, cell, tube}
 
-use crate.rod.form.{fish, rest, Pose}
+use crate.rod.form.{fish, rest, turned, Pose}
 
 use crate.rod.species.{FLY, LIVE, MINNOW, SPOON, WORM}
 
@@ -188,8 +188,8 @@ fn guide(mut v: [f32], mut ids: [u32], mut m: Mesh, j: Joint, k: usize, radius: 
     let c = j.p + down * (blank + radius + 0.003)
     let first = m.vertex
     for i in 0usize..11usize {
-        let a = i.to_f32() * 0.6283185
-        let arm = side * a.sin() + down * a.cos()
+        let a = turned(i.to_f32() * 0.6283185)
+        let arm = side * a.y + down * a.x
         tube(mut v, mut ids, mut m, first, c + arm * radius, arm, j.way, vec4(BRASS, 0.92, 0.0009, 0.0))
     }
     let foot = m.vertex
@@ -206,8 +206,8 @@ fn lathe(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, axis: vec3, side: v
     let up = cross(axis, side)
     let first = m.vertex
     for i in 0usize..17usize {
-        let a = i.to_f32() * 0.3926991
-        let arm = side * a.cos() + up * a.sin()
+        let a = turned(i.to_f32() * 0.3926991)
+        let arm = side * a.x + up * a.y
         for j in 0usize..profile.len() {
             let own = profile[j]
             let slope = profile[min(j + 1usize, profile.len() - 1usize)] - profile[j.saturating_sub(1usize)]
@@ -252,7 +252,8 @@ fn drum(mut v: [f32], mut ids: [u32], mut m: Mesh, j: Joint, crank: f32) {
         let a = i.to_f32() * 1.5707963 + 0.6
         post(mut v, mut ids, mut m, c + (j.way * a.cos() + down * a.sin()) * 0.0295 - side * 0.016, side * 0.032, 0.0017, BRASS)
     }
-    let arm = j.way * crank.cos() + down * crank.sin()
+    let turn = turned(crank)
+    let arm = j.way * turn.x + down * turn.y
     let hub = c + side * 0.02
     lathe(mut v, mut ids, mut m, hub, side, j.way, [vec3(0.0065, -0.002, 0.8), vec3(0.0065, 0.004, 1.1), vec3(0.004, 0.006, 1.0), vec3(0.0, 0.0066, 0.9)], BRASS)
     post(mut v, mut ids, mut m, hub + side * 0.003 - arm * 0.01, arm * 0.041, 0.0026, IRON)

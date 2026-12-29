@@ -16,7 +16,7 @@ use sandbox.piece.{key, look}
 
 use sandbox.volume.{GRID}
 
-use crate.rod.form.{fish as body, rest, Pose}
+use crate.rod.form.{fish as body, rest, turned, Pose}
 
 use crate.rod.habitat.{depth, still, water}
 
@@ -714,7 +714,8 @@ fn swim(mut s: Shoal, h: [f32], i: usize, rest: f32, dt: f32) {
         2.6 + 1.4 / (0.3 + size)
     }
     let turn = clamp(sharp * 3.0, -nimble, nimble) * dt
-    f.face = unit(vec2(f.face.x * turn.cos() - f.face.y * turn.sin(), f.face.x * turn.sin() + f.face.y * turn.cos()))
+    let way = turned(turn)
+    f.face = unit(vec2(f.face.x * way.x - f.face.y * way.y, f.face.x * way.y + f.face.y * way.x))
     f.bend += (clamp(turn / max(dt, 0.0001) * 0.28, -0.9, 0.9) - f.bend) * min(1.0, dt * 7.0)
     let gain = if f.mood == FLEE {
         11.0

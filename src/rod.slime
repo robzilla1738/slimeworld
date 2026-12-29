@@ -69,7 +69,7 @@ use crate.rod.gear.{
     JOINTS,
 }
 
-use crate.rod.grip.{into, inward, out, seen, view, world, Grip, View}
+use crate.rod.grip.{into, inward, out, raise, seen, view, world, Grip, View}
 
 use crate.rod.habitat.{depth, still, surface, water}
 
@@ -291,7 +291,7 @@ fn novice() -> Angler {
         out: 0.0,
         pose: vec2(0.0),
         lean: vec2(0.0),
-        grip: Grip { guard: 0.0, aim: 0.0, aspect: 1.6, touch: false },
+        grip: raise(0.0, 0.0, 1.6, false),
         view: view(vec3(0.0), 0.0, 0.0, 1.6),
         load,
         joints: curve(true, load),
@@ -523,12 +523,7 @@ fn hold(mut s: Angler, g: Game, keys: [f32], now: Moment) {
     let was = vec2(s.lean.x, s.lean.y + 2.2 * s.pose.y)
     s.pose = vec2(to(s.pose.x, wish.x, rate, dt), to(s.pose.y, wish.y, rate, dt))
     s.lean = vec2(to(s.lean.x, lean.x, rate, dt), to(s.lean.y, lean.y, rate, dt))
-    s.grip = Grip {
-        guard: s.pose.x,
-        aim: s.pose.y,
-        aspect: keys[1] / max(1.0, keys[2]),
-        touch: keys[9] > 0.0,
-    }
+    s.grip = raise(s.pose.x, s.pose.y, keys[1] / max(1.0, keys[2]), keys[9] > 0.0)
     s.view = view(g.eye, g.yaw, g.pitch, s.grip.aspect)
     // The tip lags behind the hand and swings after it.
     if now.motion && dt > 0.0 {

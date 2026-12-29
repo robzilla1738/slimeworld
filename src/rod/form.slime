@@ -100,7 +100,8 @@ fn section(trunk: [vec3; 9], s: f32) -> vec3 {
     let t2 = t * t
     let t3 = t2 * t
     // The snout closes in a round front.
-    let nose = sqrt(1.0 - pow(1.0 - min(s / 0.026, 1.0), 2.0))
+    let blunt = 1.0 - min(s / 0.026, 1.0)
+    let nose = sqrt(1.0 - blunt * blunt)
     (trunk[k] * (2.0 * t3 - 3.0 * t2 + 1.0) + before * (t3 - 2.0 * t2 + t) + trunk[k + 1usize] * (3.0 * t2 - 2.0 * t3) + after * (t3 - t2)) * (0.001 * nose)
 }
 
@@ -424,11 +425,11 @@ fn spine(a: Pose, body: f32) -> [Bone; 26] {
         let s = i.to_f32() / JOINTS.to_f32()
         // The wave starts behind the gills and grows towards the tail.
         let swell = 0.06 + 0.94 * s * s
-        let turn = a.curl * (s - 0.35) + a.power * swell * (a.beat - 5.1 * s).sin()
-        let dip = a.sag * s
-        let level = a.front * turn.cos() - side * turn.sin()
-        let front = level * dip.cos() + a.up * dip.sin()
-        let up = a.up * dip.cos() - level * dip.sin()
+        let turn = turned(a.curl * (s - 0.35) + a.power * swell * (a.beat - 5.1 * s).sin())
+        let dip = turned(a.sag * s)
+        let level = a.front * turn.x - side * turn.y
+        let front = level * dip.x + a.up * dip.y
+        let up = a.up * dip.x - level * dip.y
         bones[i] = Bone { p, front, up, side: cross(front, up) }
         p -= front * step
     }
@@ -455,17 +456,41 @@ fn bone(bones: [Bone; 26], s: f32) -> Bone {
     }
 }
 
-/// A point on the skin at `s`, `seat` of the way from the back to the belly,
-/// on the right side or the left.
-fn skin(b: Bone, r: vec3, seat: f32, hand: f32) -> vec3 {
-    let a = seat * 3.14159265
-    let c = a.cos()
-    let high = if c > 0.0 {
+/// Cosine and sine. The language rounds both to the last digit, and where the
+/// answer is a plain 0 or 1, as at each quarter turn, that takes it a thousand
+/// times as long.
+pub fn turned(angle: f32) -> vec2 {
+    let quarter = (angle * 0.63661977 + 0.5).floor()
+    let rest = angle - quarter * 1.5707963
+    let c = if abs(rest) < 0.0003 {
+        vec2(1.0, rest)
+    } else {
+        vec2(rest.cos(), rest.sin())
+    }
+    match quarter.trunc_i32() & 3 {
+        0 => c,
+        1 => vec2(-c.y, c.x),
+        2 => -c,
+        _ => vec2(c.y, -c.x),
+    }
+}
+
+/// The way from the spine to the skin, `seat` of the way from the back to the
+/// belly on the right side or the left: how far up, how far to the side, and
+/// how far to the side the full flank reaches there.
+fn round(seat: f32, hand: f32) -> vec3 {
+    let a = turned(seat * 3.14159265)
+    vec3(a.x, hand * a.y, hand * pow(max(a.y, 0.0), 0.86))
+}
+
+/// The point of the skin that lies that way.
+fn skin(b: Bone, r: vec3, way: vec3) -> vec3 {
+    let high = if way.x > 0.0 {
         r.x
     } else {
         r.y
     }
-    b.p + b.up * (high * c) + b.side * (hand * r.z * pow(max(a.sin(), 0.0), 0.86))
+    b.p + b.up * (high * way.x) + b.side * (r.z * way.z)
 }
 
 /// `detail` is 2 in the hand, 1 near in the water and 0 far away.
@@ -477,6 +502,17 @@ pub fn fish(mut v: [f32], mut ids: [u32], mut m: Mesh, id: i32, a: Pose, detail:
     let kind = SKIN + id.to_f32() + a.held
     let rings = [8usize, 14usize, 34usize][detail.to_usize()]
     let sides = [8usize, 12usize, 24usize][detail.to_usize()]
+    let mut seats = [0.0; 25]
+    let mut ways = [vec3(0.0); 25]
+    for j in 0usize..sides + 1usize {
+        let t = j.to_f32() * 2.0 / sides.to_f32()
+        seats[j] = min(t, 2.0 - t)
+        ways[j] = round(seats[j], if t > 1.0 {
+            -1.0
+        } else {
+            1.0
+        })
+    }
     let first = m.vertex
     let mut last = vec3(0.0)
     let mut before = 0.0
@@ -490,21 +526,9 @@ pub fn fish(mut v: [f32], mut ids: [u32], mut m: Mesh, id: i32, a: Pose, detail:
         last = r
         before = s
         for j in 0usize..sides + 1usize {
-            let round = j.to_f32() * 2.0 / sides.to_f32()
-            let hand = if round > 1.0 {
-                -1.0
-            } else {
-                1.0
-            }
-            let seat = if round > 1.0 {
-                2.0 - round
-            } else {
-                round
-            }
-            let turn = seat * 3.14159265
-            let n = b.side * (hand * turn.sin() * (r.x + r.y) * 0.5) + b.up * (turn.cos() * r.z)
+            let n = b.side * (ways[j].y * (r.x + r.y) * 0.5) + b.up * (ways[j].x * r.z)
             let normal = (n.normalize() + b.front * clamp(slope, -0.4, 3.0)).normalize()
-            vertex(mut v, mut m, skin(b, r, seat, hand), normal, vec4(kind, BODY, s, seat))
+            vertex(mut v, mut m, skin(b, r, ways[j]), normal, vec4(kind, BODY, s, seats[j]))
             if i < rings && j < sides {
                 cell(mut ids, mut m, first + i * (sides + 1usize) + j, sides + 1usize)
             }
@@ -564,12 +588,13 @@ fn blade(mut v: [f32], mut ids: [u32], mut m: Mesh, form: [vec3; 9], bones: [Bon
     let paired = f.seat > 0.0 && f.seat < 1.0
     // The first fin of a perch is held up by spines, and the web sags between.
     let sting = kind % 200.0 == SKIN + 1.0 && f.from < 0.3 && f.seat == 0.0
+    let way = round(f.seat, hand)
     for i in 0usize..rays + 1usize {
         let t = i.to_f32() / rays.to_f32()
         let s = f.from + (f.to - f.from) * t
         let b = bone(bones, s)
         let r = section(form, s) * (body * a.girth * 0.93)
-        let foot = skin(b, r, f.seat, hand)
+        let foot = skin(b, r, way)
         let out = if paired {
             // Folded against the flank, or held out like a hand.
             let open = 0.25 + 0.75 * a.flare
@@ -639,9 +664,9 @@ fn rudder(mut v: [f32], mut ids: [u32], mut m: Mesh, form: [vec3; 9], bones: [Bo
 fn eye(mut v: [f32], mut ids: [u32], mut m: Mesh, place: vec3, form: [vec3; 9], bones: [Bone; 26], a: Pose, body: f32, kind: f32, detail: i32, hand: f32) {
     let b = bone(bones, place.x)
     let r = section(form, place.x) * (body * a.girth)
-    let turn = place.y * 3.14159265
-    let n = (b.side * (hand * turn.sin() * (r.x + r.y) * 0.5) + b.up * (turn.cos() * r.z) + b.front * (0.2 * r.z)).normalize()
-    let c = skin(b, r, place.y, hand)
+    let way = round(place.y, hand)
+    let n = (b.side * (way.y * (r.x + r.y) * 0.5) + b.up * (way.x * r.z) + b.front * (0.2 * r.z)).normalize()
+    let c = skin(b, r, way)
     let east = cross(b.up, n).normalize()
     let north = cross(n, east)
     let size = place.z * body
@@ -652,13 +677,14 @@ fn eye(mut v: [f32], mut ids: [u32], mut m: Mesh, place: vec3, form: [vec3; 9], 
     }
     let first = m.vertex
     for i in 0usize..sides + 1usize {
-        let t = i.to_f32() * 6.2831853 / sides.to_f32()
-        let arm = east * t.cos() + north * t.sin()
+        let t = i.to_f32() / sides.to_f32()
+        let a = turned(t * 6.2831853)
+        let arm = east * a.x + north * a.y
         for j in 0usize..4usize {
             let q = j.to_f32() / 3.0
             let dome = 0.44 * sqrt(max(0.0, 1.0 - 0.94 * q * q)) - 0.14
             let p = c + arm * (size * q) + n * (size * dome)
-            vertex(mut v, mut m, p, (n + arm * (0.75 * q)).normalize(), vec4(kind, EYE, t / 6.2831853, q))
+            vertex(mut v, mut m, p, (n + arm * (0.75 * q)).normalize(), vec4(kind, EYE, t, q))
             if i < sides && j < 3usize {
                 cell(mut ids, mut m, first + i * 4usize + j, 4usize)
             }
@@ -676,15 +702,15 @@ fn barbel(mut v: [f32], mut ids: [u32], mut m: Mesh, id: i32, form: [vec3; 9], b
     for k in 0usize..count {
         let hand = 1.0 - 2.0 * k.to_f32()
         let b = bone(bones, 0.04)
-        let foot = skin(b, section(form, 0.04) * (body * a.girth), seat, hand)
+        let foot = skin(b, section(form, 0.04) * (body * a.girth), round(seat, hand))
         let first = m.vertex
         for i in 0usize..5usize {
             let q = i.to_f32() * 0.25
             let p = foot - b.up * (long * body * q) - b.front * (long * body * 0.5 * q * q) + b.side * (hand * long * 0.3 * q * body)
             let thick = 0.0045 * body * (1.0 - 0.8 * q)
             for j in 0usize..5usize {
-                let t = j.to_f32() * 1.5707963
-                let n = b.side * t.cos() + b.front * t.sin()
+                let turn = turned(j.to_f32() * 1.5707963)
+                let n = b.side * turn.x + b.front * turn.y
                 vertex(mut v, mut m, p + n * thick, n, vec4(kind, BODY, 0.2, 0.95))
                 if i < 4usize && j < 4usize {
                     cell(mut ids, mut m, first + i * 5usize + j, 5usize)
@@ -746,4 +772,12 @@ test "a beating tail swings to both sides and the head stays" {
         assert abs(bones[4].p.x) < 0.02
     }
     assert left < -0.02 && right > 0.02
+}
+
+test "a turn is the same as its cosine and sine" {
+    for i in -400..400 {
+        let a = i.to_f32() * 0.0261799
+        assert (turned(a) - vec2(a.cos(), a.sin())).len() < 0.000003
+    }
+    assert turned(0.0) == vec2(1.0, 0.0)
 }

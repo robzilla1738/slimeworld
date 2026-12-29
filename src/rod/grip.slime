@@ -4,74 +4,71 @@
 
 use crate.moment.{lens}
 
+use crate.rod.form.{turned}
+
 use crate.valley.{ramp}
 
-/// How the hand is held: up to guard, where a shaft lies across the view, and
-/// out to aim, where it points ahead.
+/// The frame of the hand, seen from the eye.
 @copy
 pub struct Grip {
-    pub guard: f32,
-    pub aim: f32,
+    /// Its axes, to the right, up and back.
+    x: vec3,
+    y: vec3,
+    z: vec3,
+    /// Where the point is about which it turns.
+    at: vec3,
+    /// How large the hand is drawn.
+    pub size: f32,
     /// Width of the view to its height.
     pub aspect: f32,
-    pub touch: bool,
 }
 
-/// The point about which the frame turns.
 const PIVOT: vec3 = vec3(0.0, 0.1, 0.0)
 
-/// How large the hand is drawn.
-pub fn scale(g: Grip) -> f32 {
-    min(0.96, g.aspect * 0.72) * if g.touch {
-        0.895
-    } else {
-        1.0
+/// The hand goes up to guard, where a shaft lies across the view, and out to
+/// aim, where it points ahead. Keep this equal to `pose` and `equipment` in the
+/// shaders.
+pub fn raise(guard: f32, aim: f32, aspect: f32, touch: bool) -> Grip {
+    let far = ramp(0.0, 0.37, aim)
+    let a = turned(0.535)
+    let b = turned(-0.047 - 0.29 * guard - 1.16 * far)
+    let c = turned(0.294 + 1.01 * guard + 0.47 * far)
+    let rest = vec3(0.344 * aspect, -0.42, -0.781)
+    let across = vec3(0.151 * aspect, -0.157, -0.611)
+    let ahead = vec3(0.268 * aspect, -0.27, -0.891 + 0.149 * min(1.0, aim))
+    let raised = rest + (across - rest) * guard
+    Grip {
+        x: vec3(c.x * a.x + c.y * b.y * a.y, c.y * a.x - c.x * b.y * a.y, b.x * a.y),
+        y: vec3(-c.y * b.x, c.x * b.x, b.y),
+        z: vec3(c.y * b.y * a.x - c.x * a.y, -c.x * b.y * a.x - c.y * a.y, b.x * a.x),
+        at: raised + (ahead - raised) * far,
+        size: min(0.96, aspect * 0.72) * if touch {
+            0.895
+        } else {
+            1.0
+        },
+        aspect,
     }
-}
-
-/// Keep these equal to `pose` and `equipment` in the shaders.
-fn angles(g: Grip) -> vec3 {
-    let aim = ramp(0.0, 0.37, g.aim)
-    vec3(0.535, -0.047 - 0.29 * g.guard - 1.16 * aim, 0.294 + 1.01 * g.guard + 0.47 * aim)
-}
-
-fn place(g: Grip) -> vec3 {
-    let aim = ramp(0.0, 0.37, g.aim)
-    let rest = vec3(0.344 * g.aspect, -0.42, -0.781)
-    let across = vec3(0.151 * g.aspect, -0.157, -0.611)
-    let ahead = vec3(0.268 * g.aspect, -0.27, -0.891 + 0.149 * min(1.0, g.aim))
-    let raised = rest + (across - rest) * g.guard
-    raised + (ahead - raised) * aim
 }
 
 /// A direction in the frame of the hand, seen from the eye: to the right, up
 /// and back.
 pub fn out(g: Grip, v: vec3) -> vec3 {
-    let a = angles(g)
-    let x = v.x * a.x.cos() - v.z * a.x.sin()
-    let z = v.x * a.x.sin() + v.z * a.x.cos()
-    let y = v.y * a.y.cos() - z * a.y.sin()
-    let depth = v.y * a.y.sin() + z * a.y.cos()
-    vec3(a.z.cos() * x - a.z.sin() * y, a.z.sin() * x + a.z.cos() * y, depth)
+    g.x * v.x + g.y * v.y + g.z * v.z
 }
 
 /// The other way: from what the eye sees to the frame of the hand.
 pub fn into(g: Grip, w: vec3) -> vec3 {
-    let a = angles(g)
-    let x = a.z.cos() * w.x + a.z.sin() * w.y
-    let y = a.z.cos() * w.y - a.z.sin() * w.x
-    let height = y * a.y.cos() + w.z * a.y.sin()
-    let z = w.z * a.y.cos() - y * a.y.sin()
-    vec3(x * a.x.cos() + z * a.x.sin(), height, z * a.x.cos() - x * a.x.sin())
+    vec3(dot(g.x, w), dot(g.y, w), dot(g.z, w))
 }
 
 pub fn seen(g: Grip, p: vec3) -> vec3 {
-    place(g) + out(g, p - PIVOT) * scale(g)
+    g.at + out(g, p - PIVOT) * g.size
 }
 
 /// The point of the frame of the hand that is seen at `w`.
 pub fn held(g: Grip, w: vec3) -> vec3 {
-    into(g, (w - place(g)) / scale(g)) + PIVOT
+    into(g, (w - g.at) / g.size) + PIVOT
 }
 
 /// The view of the player: three axes and the lens.
@@ -104,7 +101,7 @@ pub fn inward(v: View, g: Grip, d: vec3) -> vec3 {
 }
 
 test "into the hand and out again is the same way" {
-    let g = Grip { guard: 0.7, aim: 0.2, aspect: 1.6, touch: false }
+    let g = raise(0.7, 0.2, 1.6, false)
     let v = vec3(0.3, -0.7, 0.4)
     assert (into(g, out(g, v)) - v).len() < 0.0001
     assert (held(g, seen(g, v)) - v).len() < 0.0001

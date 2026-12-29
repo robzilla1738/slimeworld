@@ -4,6 +4,8 @@
 
 use crate.mesh.{Mesh, vertex, cell}
 
+use crate.rod.form.{turned}
+
 use crate.rod.habitat.{surface}
 
 pub const POINTS: usize = 26
@@ -194,10 +196,10 @@ pub fn mesh(mut v: [f32], mut ids: [u32], mut m: Mesh, l: Line, tip: vec3, sing:
 /// A thin ring that lies on the waves.
 pub fn circle(mut v: [f32], mut ids: [u32], mut m: Mesh, c: vec3, radius: f32, time: f32, gust: f32) {
     for i in 0usize..33usize {
-        let a = i.to_f32() * 0.19634954
-        let p = c.xz + vec2(a.cos(), a.sin()) * radius
+        let a = turned(i.to_f32() * 0.19634954)
+        let p = c.xz + a * radius
         let at = vec3(p.x, surface(c.y, p, time, gust) + 0.012, p.y)
-        pair(mut v, mut ids, mut m, at, vec3(-a.sin(), 0.0, a.cos()), THREAD, 1.3, i > 0usize)
+        pair(mut v, mut ids, mut m, at, vec3(-a.y, 0.0, a.x), THREAD, 1.3, i > 0usize)
     }
 }
 

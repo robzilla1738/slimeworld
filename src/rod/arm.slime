@@ -4,7 +4,7 @@
 
 use crate.mesh.{vertex, Mesh}
 
-use crate.rod.grip.{held, into, out, scale, Grip}
+use crate.rod.grip.{held, into, out, Grip}
 
 use crate.valley.{ramp}
 
@@ -31,8 +31,7 @@ pub fn carry(mut v: [f32], mut ids: [u32], mut m: Mesh, g: Grip, to: vec3, along
     } else {
         along
     }
-    let size = scale(g)
-    let wrist = to + turn(mirror(out(g, WRIST - FIST)), shaft, rod) * size
+    let wrist = to + turn(mirror(out(g, WRIST - FIST)), shaft, rod) * g.size
     let arm = turn(mirror(out(g, FOREARM)), shaft, rod)
     let elbow = (vec3(-0.36 * g.aspect, -0.7, -0.3) - wrist).normalize()
     for i in 0usize..first {
@@ -50,7 +49,7 @@ pub fn carry(mut v: [f32], mut ids: [u32], mut m: Mesh, g: Grip, to: vec3, along
             // the shader that the sleeve is bent already.
             data.y = -data.y
         }
-        vertex(mut v, mut m, held(g, wrist + d * size), into(g, n), data)
+        vertex(mut v, mut m, held(g, wrist + d * g.size), into(g, n), data)
     }
     // A mirror turns every face about.
     for i in 0usize..count {
